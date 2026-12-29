@@ -187,7 +187,7 @@ final class ShortcutCoordinator {
         case .toggleClipboardSync:
             env.clipboard.autoSyncEnabled.toggle()
             let on = env.clipboard.autoSyncEnabled
-            phone.toast.show(icon: "content_paste", title: "Clipboard Sync \(on ? "on" : "off")")
+            phone.toast.show(icon: "content_paste", title: "Shared clipboard \(on ? "on" : "off")")
         case .toggleMount:
             if env.mounts.mountedURL != nil { env.mounts.unmount() } else { env.mounts.mount() }
         case .takeScreenshot:

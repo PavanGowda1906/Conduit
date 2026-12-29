@@ -155,13 +155,13 @@ impl Panel {
         }
         self.last_recovery.set(Some(Instant::now()));
         self.recovering.set(true);
-        let (weak, lit) = (self.me.clone(), self.env.light(serial, false));
+        let (weak, lit) = (self.me.clone(), self.env.light(serial.clone(), false));
         glib::spawn_future_local(async move {
             let lit = lit.await;
             let Some(p) = weak.upgrade() else { return };
             p.recovering.set(false);
             if lit && !p.running.get() {
-                p.remember(false);
+                p.remember(&serial, false);
             }
         });
     }
@@ -190,9 +190,9 @@ impl Panel {
         self.serial.borrow().clone()
     }
 
-    fn remember(&self, dark: bool) {
+    fn remember(&self, phone: &Serial, dark: bool) {
         self.remembered.set(dark);
-        self.env.remember_dark(dark);
+        self.env.remember_dark(phone, dark);
     }
 
     fn signal(&self, on: bool) {
@@ -216,7 +216,12 @@ impl Panel {
 
     fn perform(&self, effect: Effect) {
         match effect {
-            Effect::RememberDark => self.remember(true),
+            Effect::RememberDark => {
+                let phone = self.serial.borrow().clone();
+                if let Some(phone) = phone {
+                    self.remember(&phone, true);
+                }
+            }
             Effect::Signal { on } => self.signal(on),
             Effect::AwaitConfirmation { token } => {
                 let weak = self.me.clone();
@@ -235,26 +240,27 @@ impl Panel {
                         glib::timeout_future(CLEANUP_SETTLE).await;
                     }
                     let Some(p) = weak.upgrade() else { return };
-                    let ok = p.relight().await;
-                    if ok {
-                        p.remember(false);
+                    let lit = p.relight().await;
+                    if let Some(phone) = &lit {
+                        p.remember(phone, false);
                     }
-                    p.handle(Event::Relit(ok));
+                    p.handle(Event::Relit(lit.is_some()));
                 });
             }
             Effect::Announce(outcome) => self.env.panel_outcome(outcome),
         }
     }
 
-    async fn relight(&self) -> bool {
+    /// The phone that is lit now.
+    async fn relight(&self) -> Option<Serial> {
         loop {
-            let Some(serial) = self.serial.borrow().clone() else { return false };
+            let serial = self.serial.borrow().clone()?;
             if self.env.light(serial.clone(), true).await {
-                return true;
+                return Some(serial);
             }
             // The cable went and the view goes on over Wi-Fi: the same phone, another way to it.
             if self.serial.borrow().as_ref() == Some(&serial) {
-                return false;
+                return None;
             }
         }
     }

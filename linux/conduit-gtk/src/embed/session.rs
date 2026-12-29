@@ -1456,7 +1456,7 @@ impl Session {
 
     // ---- For `Surface` ---------------------------------------------------------------------------
 
-    pub(super) fn host(&self) -> &Rc<dyn Host> {
+    pub(crate) fn host(&self) -> &Rc<dyn Host> {
         &self.host
     }
 }

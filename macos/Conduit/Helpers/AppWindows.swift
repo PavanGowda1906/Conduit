@@ -74,7 +74,7 @@ public enum WorkspaceSection: String, CaseIterable, Identifiable, Sendable {
     case files = "Files"
     case apps = "Apps"
     case alerts = "Alerts"
-    case mirror = "Mirror & Camera"
+    case mirror = "Mirror"
     case activity = "Activity"
 
     public var id: String { rawValue }

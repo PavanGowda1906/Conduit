@@ -1,4 +1,4 @@
-//! The desktop sizes PC Mode offers next to "Match Screen": the Mac's five in its order
+//! The desktop sizes PC Mode offers next to "Match screen": the Mac's five in its order
 //! (`UI/MirrorCameraView.swift`), then the ones only Linux has.
 
 use conduit_scrcpy::pcmode::Resolution;
@@ -26,11 +26,11 @@ pub fn choices(current: Resolution) -> Vec<Resolution> {
     v
 }
 
-/// `matched`: width, height and dpi that "Match Screen" gives here, when that is known.
+/// `matched`: width, height and dpi that "Match screen" gives here, when that is known.
 pub fn label(r: Resolution, matched: Option<(u32, u32, u32)>) -> String {
     let size = |(w, h, d): (u32, u32, u32)| format!("{w} × {h} · {d} dpi");
     match r {
-        Resolution::MatchScreen => matched.map_or_else(|| "Match Screen".to_owned(), |m| format!("Match Screen · {}", size(m))),
+        Resolution::MatchScreen => matched.map_or_else(|| "Match screen".to_owned(), |m| format!("Match screen · {}", size(m))),
         Resolution::Fixed { width, height, dpi } => size((width, height, dpi)),
     }
 }
@@ -45,7 +45,7 @@ mod tests {
         assert_eq!(
             all[..6],
             [
-                "Match Screen · 1920 × 1024 · 120 dpi",
+                "Match screen · 1920 × 1024 · 120 dpi",
                 "1920 × 1080 · 160 dpi",
                 "1920 × 1080 · 240 dpi",
                 "2560 × 1440 · 280 dpi",
@@ -53,7 +53,7 @@ mod tests {
                 "1280 × 720 · 160 dpi",
             ]
         );
-        assert_eq!(label(Resolution::MatchScreen, None), "Match Screen");
+        assert_eq!(label(Resolution::MatchScreen, None), "Match screen");
     }
 
     #[test]

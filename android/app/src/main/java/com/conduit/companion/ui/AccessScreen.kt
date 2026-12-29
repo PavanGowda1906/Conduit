@@ -33,6 +33,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.conduit.companion.PhoneSetup
 import com.conduit.companion.R
@@ -48,16 +51,14 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
     ScreenHeader(
         "Setup",
         if (status.attentionCount == 0) "Everything Conduit needs is allowed." else "What Conduit can do on this phone, as Android reports it.",
-    ) { ProgressRing(status.readyCount, status.access.size) }
+    ) { ProgressRing(status.required.size - status.attentionCount, status.required.size) }
 
     // First of all what saves the user every step below it.
     val computerHelps = status.attentionCount > 0
     if (computerHelps) UsbSetupCard(status, actions)
 
-    val required = status.access.filter { it.required }
-    val optional = status.access.filter { !it.required }
-    AccessGroup("Required", required, actions)
-    AccessGroup("Optional", optional, actions)
+    AccessGroup("Required", status.required, actions)
+    AccessGroup("Optional", status.access - status.required.toSet(), actions)
 
     if (status.showRestrictedHelp(Build.VERSION.SDK_INT)) {
         RestrictedSettingsCard(status, actions)
@@ -73,9 +74,9 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
                     if (saver != null) PixelText(stringResource(R.string.makers_saver_hint), PixelType.bodySmall, p.onSurfaceVariant)
                     Steps(*keepRunningSteps(status).toTypedArray())
                     if (saver != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PixelPillButton("Open it", icon = "open_in_new", role = PillRole.Primary, height = 40.dp, onClick = actions::openMakersSaver)
-                            PixelPillButton("Done", role = PillRole.Surface, height = 40.dp, onClick = actions::makersSaverDone)
+                        ButtonFlow {
+                            PixelPillButton("Open it", icon = "open_in_new", role = PillRole.Primary, onClick = actions::openMakersSaver)
+                            PixelPillButton("Done", role = PillRole.Surface, onClick = actions::makersSaverDone)
                         }
                     }
                 }
@@ -86,7 +87,7 @@ fun AccessScreen(status: CompanionStatus, actions: CompanionActions) {
     if (!computerHelps) UsbSetupCard(status, actions)
 }
 
-/** "3/6" inside a ring that fills on the default spatial spring. */
+/** "3/4" inside a ring that fills on the default spatial spring; a tick once it is full. */
 @Composable
 private fun ProgressRing(ready: Int, total: Int) {
     val p = LocalPixelPalette.current
@@ -94,7 +95,7 @@ private fun ProgressRing(ready: Int, total: Int) {
     val track = p.surfaceContainerHighest
     val fill = p.primary
     Box(
-        Modifier.size(52.dp).drawBehind {
+        Modifier.size(52.dp).semantics(mergeDescendants = true) { contentDescription = "$ready of $total allowed" }.drawBehind {
             val w = 4.dp.toPx()
             val s = Size(size.width - w, size.height - w)
             val o = Offset(w / 2, w / 2)
@@ -103,7 +104,8 @@ private fun ProgressRing(ready: Int, total: Int) {
         },
         contentAlignment = Alignment.Center,
     ) {
-        PixelText("$ready/$total", PixelType.numeric(12, 600), p.onSurface)
+        if (ready == total) PixelIcon("check", tint = p.primary, size = 24.dp, weight = 700)
+        else PixelText("$ready/$total", PixelType.numeric(12, 600), p.onSurface, Modifier.clearAndSetSemantics { })
     }
 }
 
@@ -116,6 +118,13 @@ private fun AccessGroup(title: String, items: List<AccessItem>, actions: Compani
             items.forEachIndexed { i, item ->
                 var open by rememberSaveable(item.id) { mutableStateOf(false) }
                 val steps = accessSteps(item.id)
+                val allow = @Composable {
+                    PixelPillButton(item.actionLabel ?: "Open", role = if (item.required) PillRole.Primary else PillRole.Tonal) {
+                        actions.openAccess(item.id)
+                    }
+                }
+                // Beside the words of a narrow row a button would break them after every few letters.
+                val below = oneColumn && !item.granted
                 Column(Modifier.fillMaxWidth()) {
                     PixelGroupRow(
                         SegmentPosition.of(i, items.size),
@@ -138,7 +147,9 @@ private fun AccessGroup(title: String, items: List<AccessItem>, actions: Compani
                             ) {
                                 Column(Modifier.padding(top = 10.dp)) { Steps(*steps.toTypedArray()) }
                             }
+                            if (below) Box(Modifier.padding(top = 8.dp)) { allow() }
                         }
+                        if (below) return@PixelGroupRow
                         Spacer(Modifier.width(10.dp))
                         AnimatedContent(
                             targetState = item.granted,
@@ -151,9 +162,7 @@ private fun AccessGroup(title: String, items: List<AccessItem>, actions: Compani
                             if (granted) {
                                 PixelIcon("check_circle", tint = p.primary, size = 24.dp, filled = true)
                             } else {
-                                PixelPillButton(item.actionLabel ?: "Open", role = PillRole.Primary, height = 36.dp) {
-                                    actions.openAccess(item.id)
-                                }
+                                allow()
                             }
                         }
                     }
@@ -190,7 +199,8 @@ internal fun accessSteps(id: AccessId, sdkInt: Int = Build.VERSION.SDK_INT): Lis
         "Tap Allow and choose “While using the app”.",
     )
     AccessId.Input -> listOf(
-        "Tap Settings › Installed apps (or Downloaded apps) › Conduit Input › switch it on.",
+        "Tap Settings, then Installed apps (or Downloaded apps).",
+        "In the list, choose “Conduit Input” and switch it on.",
         "If the switch is greyed out, follow “Blocked by Restricted settings?” below.",
     )
     AccessId.Nearby -> listOf(
@@ -201,13 +211,13 @@ internal fun accessSteps(id: AccessId, sdkInt: Int = Build.VERSION.SDK_INT): Lis
 
 /** Numbered steps. */
 @Composable
-private fun Steps(vararg steps: String) {
+internal fun Steps(vararg steps: String) {
     val p = LocalPixelPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         steps.forEachIndexed { i, step ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.size(18.dp).drawBehind { drawCircle(p.primaryContainer) }, contentAlignment = Alignment.Center) {
-                    PixelText("${i + 1}", PixelType.numeric(10, 700), p.onPrimaryContainer)
+                    PixelText("${i + 1}", PixelType.numeric(10, 700).upTo(12.dp), p.onPrimaryContainer)
                 }
                 PixelText(step, PixelType.bodySmall, p.onSurfaceVariant, Modifier.weight(1f))
             }
@@ -228,30 +238,18 @@ private fun RestrictedSettingsCard(status: CompanionStatus, actions: CompanionAc
                 Steps(
                     "Tap Open next to Notification access once. When Android shows “Restricted setting”, tap OK.",
                     "Tap App info below, then ⋮ (top right) › “Allow restricted settings”, and confirm with your PIN or fingerprint.",
-                    "Come back here and tap Open again: the switch now works. Do the same for Conduit Input if you want remote touch.",
+                    "Come back here and tap Open again: the switch now works. For ${Names.CONTROL_FROM} it is the same.",
                     "App info is also at Settings › Apps › Conduit. The ⋮ option only appears after step 1.",
                 )
-                PixelPillButton("App info", icon = "open_in_new", role = PillRole.Primary, height = 40.dp, onClick = actions::openAppInfo)
-                PixelText(stringResource(R.string.notif_restricted_hint), PixelType.labelSmall, p.onSurfaceVariant)
+                PixelPillButton("App info", icon = "open_in_new", role = PillRole.Primary, onClick = actions::openAppInfo)
             }
         }
     }
 }
 
-internal fun restrictedSummary(status: CompanionStatus): String {
-    val how = when (status.installSource) {
-        PhoneSetup.InstallSource.Usb -> "Installed over USB (adb)."
-        PhoneSetup.InstallSource.Store -> "Installed from an app store."
-        PhoneSetup.InstallSource.Sideloaded -> "Installed by ${status.installer ?: "another app"}, so Android may restrict it."
-        PhoneSetup.InstallSource.Unknown -> "Android didn't say how Conduit was installed."
-    }
-    val state = when (status.restricted) {
-        PhoneSetup.RestrictedState.Allowed -> "Android reports restricted settings as allowed for Conduit."
-        PhoneSetup.RestrictedState.Blocked -> "Android reports restricted settings as blocked for Conduit."
-        PhoneSetup.RestrictedState.Unknown -> "Android doesn't report whether restricted settings are blocked."
-    }
-    return "$how $state"
-}
+internal fun restrictedSummary(status: CompanionStatus): String =
+    if (status.restricted == PhoneSetup.RestrictedState.Blocked) "Android says it blocks these switches for Conduit. This allows them:"
+    else "If a switch is greyed out, or Android says “Restricted setting”:"
 
 /**
  * The USB route: Conduit on the computer grants what Android allows granting over adb, by itself for a new
@@ -268,18 +266,20 @@ private fun UsbSetupCard(status: CompanionStatus, actions: CompanionActions) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 PixelText("Let your computer do this", PixelType.labelLarge, p.onSurface)
                 PixelText(
-                    if (status.paired) {
-                        "Plug this phone into your computer with USB debugging on. In Conduit there, open Settings and press Set up everything: it allows what is missing here."
-                    } else {
-                        "Plug this phone into your computer with USB debugging on, and open Conduit there. It pairs by itself and allows what is missing here."
-                    },
+                    if (status.paired) "With the cable, Conduit on the computer allows what is missing here."
+                    else "With the cable, Conduit on the computer pairs by itself and allows what is missing here.",
                     PixelType.bodySmall, p.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PixelPillButton(if (showCommands) "Hide commands" else "Show commands", icon = "key", role = PillRole.Tonal, height = 36.dp) {
+                Steps(
+                    USB_DEBUGGING,
+                    "Plug this phone into the computer and open Conduit there.",
+                    if (status.paired) "In its Settings, press Set up everything." else "Wait a moment, then look here again.",
+                )
+                ButtonFlow {
+                    PixelPillButton(if (showCommands) "Hide commands" else "Show commands", icon = "key", role = PillRole.Tonal) {
                         showCommands = !showCommands
                     }
-                    PixelPillButton("Copy", icon = "content_copy", role = PillRole.Surface, height = 36.dp) {
+                    PixelPillButton("Copy", icon = "content_copy", role = PillRole.Surface) {
                         actions.copyText("Conduit adb setup", adbScript(), sensitive = false)
                         feedback.showHint("Commands copied")
                     }

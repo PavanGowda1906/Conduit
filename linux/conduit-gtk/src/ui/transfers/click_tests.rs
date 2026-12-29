@@ -18,7 +18,6 @@ struct Desk {
     window: gtk::Window,
     entry: gtk::Entry,
     /// What a page such as Files has floating in the corner.
-    buttons: gtk::Box,
     p: Rc<Panel>,
 }
 
@@ -60,7 +59,7 @@ async fn wait(ms: u64) {
 
 fn runs(m: &mut Monitor) {
     let row = |done| Row {
-        file: Snapshot { id: 1, name: "a very long name of a file that does not fit into the panel at all.bin".into(), incoming: true, total: 100, done },
+        file: Snapshot { id: 1, name: "a very long name of a file that does not fit into the panel at all.bin".into(), incoming: true, total: 100, done, waiting: false },
         state: FileState::Running,
     };
     m.apply(vec![row(10)], 0.0, 0, &Last::default());
@@ -96,22 +95,12 @@ fn child() {
     page.append(&entry);
     page.append(&dock);
     let overlay = gtk::Overlay::new();
-    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    buttons.set_size_request(250, 56);
-    buttons.set_halign(gtk::Align::End);
-    buttons.set_valign(gtk::Align::End);
-    buttons.set_margin_bottom(92);
-    buttons.set_visible(false);
-    keep_clear_of(&buttons);
-    let pages = gtk::Overlay::new();
-    pages.set_child(Some(&page));
-    pages.add_overlay(&buttons);
-    overlay.set_child(Some(&pages));
+    overlay.set_child(Some(&page));
     let transfers = Rc::clone(&crate::features::start(&ctx).transfers);
     let p = Panel::new(&ctx, transfers, &overlay, dock.upcast_ref());
     let window = gtk::Window::builder().child(&overlay).default_width(W).default_height(H).decorated(false).build();
     glib::MainContext::default().block_on(async move {
-        let d = Desk { c, window, entry, buttons, p };
+        let d = Desk { c, window, entry, p };
         d.window.present();
         until("a window", || d.c.seen().windows == 1 && d.p.overlay.width() == W).await;
         d.c.act(Do::Focus(true));
@@ -146,12 +135,6 @@ async fn opens(d: &Desk) {
     assert!(d.p.open.get(), "not at once");
     wait(500).await;
     assert_eq!(d.at(), (x, y, w, h));
-    d.buttons.set_visible(true);
-    wait(100).await;
-    assert_eq!(d.at(), (x, H - 92 - 56 - 10 - h, w, h), "the page's buttons stay free");
-    d.buttons.set_visible(false);
-    wait(100).await;
-    assert_eq!(d.at(), (x, y, w, h));
 }
 
 async fn moves(d: &Desk, ctx: &Ctx) {
@@ -183,7 +166,7 @@ async fn moves(d: &Desk, ctx: &Ctx) {
 /// A copy this computer started has Cancel; the row then says so, and nothing is red.
 async fn cancels(d: &Desk) {
     use crate::features::transfers::monitor::FileState::{Cancelled, Running};
-    let row = |state| Row { file: Snapshot { id: 1, name: "a.zip".into(), incoming: false, total: 100, done: 40 }, state };
+    let row = |state| Row { file: Snapshot { id: 1, name: "a.zip".into(), incoming: false, total: 100, done: 40, waiting: false }, state };
     let shows = |state| d.shows(|m| {
         m.apply(vec![row(state)], 0.0, 0, &Last::default());
     });

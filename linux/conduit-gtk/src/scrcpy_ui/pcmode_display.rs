@@ -76,7 +76,7 @@ impl DesktopDisplay for ExternalDisplay {
                 let _ = tx.try_send(r);
                 drop(done);
             });
-            let r = rx.recv().await.unwrap_or_else(|_| Err("scrcpy did not start".into()));
+            let r = rx.recv().await.unwrap_or_else(|_| Err("The window did not open".into()));
             match r {
                 Ok(pid) => {
                     let me = self.owner.clone();

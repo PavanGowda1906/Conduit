@@ -1,19 +1,16 @@
-//! The Mirror & Camera page (the Mac's `MirrorCameraView.swift`): a card each for the phone's screen,
-//! PC Mode, the camera and the full view over Wi-Fi, in two columns where there is room. The phone
-//! itself is in the pane beside every page (`page.rs`), not in here.
+//! The Mirror page (the Mac's `MirrorCameraView.swift`): a card each for the phone's screen, PC Mode and
+//! the camera, with Start in its head and the rest under Options. The phone itself is in the pane beside
+//! every page (`page.rs`), not in here.
 
 use super::cards::{CameraCard, Links, ScreenCard};
 use super::model::*;
-use super::no_adb::NoAdbRow;
 use super::page;
 use super::parts;
-use super::popovers::{ConnectionPanel, Panel};
-use super::rail::set_class;
+use super::popovers::Panel;
 use crate::design::icon::sym;
 use crate::design::tokens::PAGE_BOTTOM;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::shell::clear_of_fade;
-use crate::design::widgets::text;
 use crate::design::{demo, snapshot, GlassSurface};
 use crate::ui::{Ctx, Section};
 use adw::prelude::*;
@@ -23,10 +20,10 @@ use std::rc::{Rc, Weak};
 
 const MARGIN: i32 = 28;
 const NARROW_MARGIN: i32 = 16;
-/// Two columns need this much inside the margins.
+/// Options in two columns need this much inside the margins.
 const TWO_COLUMNS: i32 = 860;
 
-/// A card of the page that something else in the app leads to.
+/// What something else in the app leads to: a card, or the way over Wi-Fi among the screen's options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Screen,
@@ -65,39 +62,31 @@ struct Advice {
     step: Option<(String, Step)>,
 }
 
-fn advice(m: &StageModel) -> Option<Advice> {
-    let new = |symbol, text: String, step| Some(Advice { symbol, text, step });
+fn advice(m: &StageModel, paired: bool) -> Option<Advice> {
     if m.phase == Phase::NoPhone {
-        let text = m.note.clone().unwrap_or_else(|| "Connect your phone by USB or paired Wi-Fi to start.".into());
-        return new(sym::LINK_OFF, text, Some(("Connect".into(), Step::Connect)));
+        let words = match (&m.note, paired) {
+            (Some(note), _) => note.as_str(),
+            (None, true) => "Your phone isn't connected. Plug in the cable, or bring it onto the same Wi-Fi.",
+            (None, false) => "Set up your phone once, then its screen, apps and camera open here.",
+        };
+        let step = if paired { "Connect" } else { "Set up your phone" };
+        return Some(Advice { symbol: sym::LINK_OFF, text: words.into(), step: Some((step.into(), Step::Connect)) });
     }
     let r = m.route.as_ref()?;
-    match &r.limit {
-        Some(limit) => new(sym::INFO, limit.clone(), r.step.clone().map(|s| (s, Step::Improve))),
-        // The camera goes over Wi-Fi without the full view as well.
-        None if r.kind == RouteKind::Wifi && m.mode == StageMode::Screen => new(
-            sym::LOCK,
-            format!("No cable needed: Mirror, PC Mode, App Windows, Camera, sound and keyboard all run over the encrypted {} connection.", r.link),
-            None,
-        ),
-        None => None,
-    }
+    let step = r.step.clone().map(|s| (s, Step::Improve));
+    r.limit.clone().map(|text| Advice { symbol: sym::INFO, text, step })
 }
 
 struct Hub {
     root: adw::BreakpointBin,
     scroll: gtk::ScrolledWindow,
     links: Links,
-    dot: gtk::Box,
-    status: gtk::Label,
+    sample: gtk::Label,
     advice_box: gtk::Box,
     advice: RefCell<Option<Advice>>,
-    no_adb: NoAdbRow,
     screen: ScreenCard,
     pcmode: GlassSurface,
     camera: CameraCard,
-    wifi: ConnectionPanel,
-    wifi_card: GlassSurface,
     stale: Cell<bool>,
     /// The page was just opened, and what for.
     opened: Cell<bool>,
@@ -107,7 +96,7 @@ struct Hub {
 
 thread_local!(static HUB: RefCell<Weak<Hub>> = const { RefCell::new(Weak::new()) });
 
-/// Brings a card of the open page into view: `"pcmode"`, `"camera"`, `"wifi"`, else the first one.
+/// Brings a part of the open page into view: `"pcmode"`, `"camera"`, `"wifi"`, else the first card.
 pub fn show_part(name: &str) {
     if let Some(h) = HUB.with(|h| h.borrow().upgrade()) {
         h.target.set(Some(Part::named(name)));
@@ -125,56 +114,22 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let links = Links { env: mirror.env, scrcpy: mirror.scrcpy, controller: mirror.controller, actions };
     let m = links.controller.model();
 
-    let head = PageHead::new("Mirror & Camera", "See and use the phone here, its apps on a desktop of their own, and its camera as a webcam.");
-    let state = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    state.add_css_class("mp-state");
-    state.set_halign(gtk::Align::Start);
-    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    dot.add_css_class("cm-dot");
-    dot.set_valign(gtk::Align::Center);
-    let status = text("", &["cg-label", "cg-ink"]);
-    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    status.set_max_width_chars(40);
-    state.append(&dot);
-    state.append(&status);
-    head.actions.append(&state);
-
-    let screen = ScreenCard::new(&links, &m.quality);
-    let pcmode = crate::ui::pcmode::card(ctx);
+    let head = PageHead::new("Mirror", "See and use the phone here, its apps on a desktop of their own, and its camera as a webcam.");
+    let screen = ScreenCard::new(&links, &m);
+    let (pcmode, pc_columns) = crate::ui::pcmode::card(ctx);
     let camera = CameraCard::new(&links, &m);
-    let (wifi_card, wifi_box) = parts::card();
-    let wifi = ConnectionPanel::new(&m, &links.actions);
-    let panel = wifi.root();
-    // As wide as the card, not as a popover.
-    panel.set_size_request(-1, -1);
-    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    line.append(&parts::tile(sym::WIFI).0);
-    line.append(&panel);
-    wifi_box.append(&line);
-
-    // Below each other in one column this is the Mac's order.
-    let columns = gtk::Box::new(gtk::Orientation::Horizontal, 20);
-    columns.set_homogeneous(true);
-    for pair in [[&screen.root, &pcmode], [&camera.root, &wifi_card]] {
-        let c = gtk::Box::new(gtk::Orientation::Vertical, 20);
-        c.set_hexpand(true);
-        for w in pair {
-            c.append(w);
-        }
-        columns.append(&c);
-    }
     let advice_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     advice_box.set_visible(false);
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 20);
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 16);
     page.set_margin_start(MARGIN);
     page.set_margin_end(MARGIN);
     page.set_margin_top(12);
     page.set_margin_bottom(PAGE_BOTTOM);
     page.append(&head.root);
     page.append(&advice_box);
-    let no_adb = NoAdbRow::new(&links.controller);
-    page.append(&no_adb.root);
-    page.append(&columns);
+    for card in [&screen.root, &pcmode, &camera.root] {
+        page.append(card);
+    }
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_vexpand(true);
@@ -190,13 +145,13 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             f64::from(width),
             adw::LengthUnit::Px,
         ));
-        b.add_setter(&columns, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-        b.add_setter(&columns, "homogeneous", Some(&false.to_value()));
+        for columns in [&screen.columns, &pc_columns, &camera.columns] {
+            b.add_setter(columns, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
+            b.add_setter(columns, "homogeneous", Some(&false.to_value()));
+        }
         if narrow {
             b.add_setter(&page, "margin-start", Some(&NARROW_MARGIN.to_value()));
             b.add_setter(&page, "margin-end", Some(&NARROW_MARGIN.to_value()));
-            b.add_setter(&head.root, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
-            b.add_setter(&no_adb.root, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
         }
         for check in screen.preset_checks().iter().filter(|_| tiny) {
             b.add_setter(check, "visible", Some(&false.to_value()));
@@ -208,16 +163,12 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         root: root.clone(),
         scroll,
         links,
-        dot,
-        status,
+        sample: head.count,
         advice_box,
         advice: RefCell::default(),
-        no_adb,
         screen,
         pcmode,
         camera,
-        wifi,
-        wifi_card,
         stale: Cell::new(true),
         opened: Cell::new(false),
         target: Cell::new(None),
@@ -267,33 +218,26 @@ impl Hub {
     }
 
     fn reveal(self: &Rc<Self>, part: Part) {
-        if self.scroll.vadjustment().page_size() > 1.0 {
-            return self.scroll_to(part);
-        }
-        // A new page has its sizes after its first frame.
-        let (weak, first) = (Rc::downgrade(self), Cell::new(true));
-        self.scroll.add_tick_callback(move |_, _| {
+        let to: gtk::Widget = match part {
+            Part::Screen => return self.scroll.vadjustment().set_value(0.0),
+            Part::PcMode => self.pcmode.clone().upcast(),
+            Part::Camera => self.camera.root.clone().upcast(),
+            Part::Wifi => self.screen.wifi.root(),
+        };
+        parts::unfold(&to);
+        // A new page, and options that just opened, have their sizes after the next frame.
+        let first = Cell::new(true);
+        self.scroll.add_tick_callback(move |scroll, _| {
             if first.replace(false) {
                 return glib::ControlFlow::Continue;
             }
-            if let Some(h) = weak.upgrade() {
-                h.scroll_to(part);
+            let view = scroll.vadjustment();
+            if let Some(b) = to.compute_bounds(scroll) {
+                let (top, bottom) = (f64::from(b.y()), f64::from(b.y() + b.height()));
+                view.set_value(view.value() + clear_of_fade(top, bottom, view.page_size()));
             }
             glib::ControlFlow::Break
         });
-    }
-
-    fn scroll_to(&self, part: Part) {
-        let view = self.scroll.vadjustment();
-        let card = match part {
-            Part::Screen => return view.set_value(0.0),
-            Part::PcMode => &self.pcmode,
-            Part::Camera => &self.camera.root,
-            Part::Wifi => &self.wifi_card,
-        };
-        let Some(b) = card.compute_bounds(&self.scroll) else { return };
-        let (top, bottom) = (f64::from(b.y()), f64::from(b.y() + b.height()));
-        view.set_value(view.value() + clear_of_fade(top, bottom, view.page_size()));
     }
 
     fn follow(self: &Rc<Self>) {
@@ -312,22 +256,12 @@ impl Hub {
             m.sample = true;
             phases = [Phase::Idle, Phase::Idle];
         }
-        let (tone, line) = m.status();
-        let line = match &m.phone {
-            Some(p) => format!("{p} · {line}"),
-            None => line,
-        };
-        let line = if m.sample { format!("{line} · sample data") } else { line };
-        self.status.set_text(&line);
-        self.status.set_tooltip_text(Some(&line));
-        for (class, t) in [("live", Tone::Live), ("busy", Tone::Busy), ("problem", Tone::Problem)] {
-            set_class(&self.dot, class, tone == t);
-        }
-        self.advise(advice(&m));
-        self.links.env.ctx().state.with(|d| self.no_adb.update(d, c));
+        self.sample.set_text(if m.sample { "Sample data" } else { "" });
+        self.sample.set_visible(m.sample);
+        let paired = self.links.env.ctx().state.with(|d| d.is_paired());
+        self.advise(advice(&m, paired));
         self.screen.update(&m, &phases[0]);
         self.camera.update(&m, &phases[1]);
-        self.wifi.update(&m);
     }
 
     fn advise(self: &Rc<Self>, now: Option<Advice>) {
@@ -356,13 +290,13 @@ impl Hub {
         self.advice.replace(now);
     }
 
-    fn take(&self, step: Step) {
+    fn take(self: &Rc<Self>, step: Step) {
         match step {
             Step::Connect => (self.links.actions.connect_phone)(()),
             // Without a step of its own it is up to the connection.
             Step::Improve => {
                 if !self.links.controller.improve_route() {
-                    self.scroll_to(Part::Wifi);
+                    self.reveal(Part::Wifi);
                 }
             }
         }
@@ -386,16 +320,16 @@ mod tests {
 
     #[test]
     fn the_page_says_what_holds_the_phone_back() {
+        let step = |m: &StageModel, paired| advice(m, paired).and_then(|a| a.step);
         let m = StageModel::default();
-        assert_eq!(advice(&m).and_then(|a| a.step), Some(("Connect".into(), Step::Connect)));
+        assert_eq!(step(&m, true), Some(("Connect".into(), Step::Connect)));
+        assert_eq!(step(&m, false), Some(("Set up your phone".into(), Step::Connect)));
         let paused = StageModel { note: Some("Paused on the phone.".into()), ..m };
-        assert_eq!(advice(&paused).map(|a| a.text), Some("Paused on the phone.".into()));
-        let on = |route, mode| advice(&StageModel { phase: Phase::Idle, route: Some(route), mode, ..StageModel::default() });
-        assert_eq!(on(Route::usb(), StageMode::Screen), None);
-        let basic = on(Route::companion(), StageMode::Screen).and_then(|a| a.step);
-        assert_eq!(basic, Some(("Set up the full view".into(), Step::Improve)));
-        // Only the screen's route knows that everything works.
-        assert_eq!(on(Route::wifi(), StageMode::Screen).map(|a| a.symbol), Some(sym::LOCK));
-        assert_eq!(on(Route::wifi(), StageMode::Camera), None);
+        assert_eq!(advice(&paused, true).map(|a| a.text), Some("Paused on the phone.".into()));
+        let on = |route| advice(&StageModel { phase: Phase::Idle, route: Some(route), ..StageModel::default() }, true);
+        assert_eq!(on(Route::companion()).and_then(|a| a.step), Some(("Set up the full view".into(), Step::Improve)));
+        // Nothing holds these back, so there is nothing to say.
+        assert_eq!(on(Route::usb()), None);
+        assert_eq!(on(Route::wifi()), None);
     }
 }

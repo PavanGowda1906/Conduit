@@ -16,6 +16,8 @@ final class PhoneSoundController: ObservableObject {
     private(set) var problem: String?
 
     var isReachable: () -> Bool = { false }
+    /// What it takes, as Home says it; nil: it passes by itself.
+    var whyNot: () -> String? = { nil }
     var onProblem: (() -> Void)?
 
     var hasItsOwnStream: Bool { sound.hasItsOwnStream(now) }

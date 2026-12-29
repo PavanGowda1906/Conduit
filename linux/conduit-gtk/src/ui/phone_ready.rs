@@ -12,7 +12,7 @@ use crate::ui::Ctx;
 use conduit_adb::Serial;
 use conduit_platform::settings::SetupCard;
 use conduit_scrcpy::phone_maker::Kind;
-use conduit_scrcpy::shell::phone_ready::{self as rules, Card, Facts, Mark};
+use conduit_scrcpy::shell::phone_ready::{self as rules, Card, Facts, Line, Mark};
 use conduit_scrcpy::shell::phone_setup::{Granted, Wanted};
 use conduit_scrcpy::shell::stays_allowed::{self, Trouble};
 use gtk::{glib, prelude::*};
@@ -40,6 +40,8 @@ struct Setup {
     stays_allowed: Cell<Option<bool>>,
     /// The user asked for it, and it did not work.
     stays_trouble: Cell<Option<Trouble>>,
+    /// The user asked for it since the card opened.
+    stays_asked: Cell<bool>,
     /// Asked for while the phone was busy with something else: done right after that.
     wants_to_stay: Cell<bool>,
     /// The cable it was paired over, until Conduit's own connection names the phone.
@@ -67,6 +69,7 @@ fn get(ctx: &Ctx) -> Rc<Setup> {
         kind: Cell::new(None),
         stays_allowed: Cell::new(None),
         stays_trouble: Cell::new(None),
+        stays_asked: Cell::new(false),
         wants_to_stay: Cell::new(false),
         cable: RefCell::default(),
         waits: Cell::new(false),
@@ -150,6 +153,7 @@ impl Setup {
         self.kind.set(None);
         self.stays_allowed.set(None);
         self.stays_trouble.set(None);
+        self.stays_asked.set(false);
         self.wants_to_stay.set(false);
     }
 
@@ -181,6 +185,7 @@ impl Setup {
     /// The offer "Keep this computer allowed": only ever this click.
     fn keep_allowed(self: &Rc<Self>) {
         self.wants_to_stay.set(true);
+        self.stays_asked.set(true);
         self.quiet.set(false);
         self.go_on_keeping();
         self.changed.emit();
@@ -285,6 +290,7 @@ impl Setup {
             calls,
             stays_allowed: self.stays_allowed.get(),
             stays_trouble: self.stays_trouble.get(),
+            stays_asked: self.stays_asked.get(),
         };
         Some(rules::card(&phone, facts))
     }
@@ -322,18 +328,31 @@ fn row(symbol: &str, soft: bool, title: &str, detail: &str) -> (gtk::Box, gtk::B
     (line, words)
 }
 
-pub fn build(ctx: &Ctx) -> gtk::Widget {
+/// adb reaches the phone: what is left can go on, also while Conduit's own connection is not there yet.
+pub fn in_reach(ctx: &Ctx) -> bool {
+    get(ctx).target().is_some()
+}
+
+/// The card, with `gap` above it. It slides in and out.
+pub fn build(ctx: &Ctx, gap: i32) -> gtk::Widget {
     let setup = get(ctx);
     let root = pixel::group();
-    root.set_visible(false);
+    root.set_margin_top(gap);
+    let slide = pixel::slide(&root);
     let shown: Rc<RefCell<Option<Card>>> = Rc::default();
+    let open_all = Rc::new(Cell::new(false));
     let render = {
-        let (root, setup) = (root.downgrade(), Rc::downgrade(&setup));
+        let (root, slide, setup) = (root.downgrade(), slide.downgrade(), Rc::downgrade(&setup));
         move || {
-            let Some((root, setup)) = root.upgrade().zip(setup.upgrade()) else { return };
+            let Some(((root, slide), setup)) = root.upgrade().zip(slide.upgrade()).zip(setup.upgrade()) else { return };
             let card = setup.view();
             if *shown.borrow() != card {
-                draw(&root, &setup, card.as_ref());
+                // A card that goes keeps its rows while it slides.
+                match &card {
+                    Some(c) => draw(&root, &setup, c, &open_all),
+                    None => open_all.set(false),
+                }
+                pixel::set_open(&slide, card.is_some());
                 shown.replace(card);
             }
         }
@@ -362,17 +381,28 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     });
     let s = Rc::clone(&setup);
     glib::idle_add_local_once(move || s.go_on());
-    root.upcast()
+    slide.upcast()
 }
 
-fn draw(root: &gtk::Box, setup: &Rc<Setup>, card: Option<&Card>) {
+/// Which row ends the block: the corners there are round.
+fn mark_last(root: &gtk::Box, all: &gtk::Box, open: bool) {
+    let (inner, outer) = (all.last_child(), root.last_child().and_then(|w| w.prev_sibling()));
+    for (w, on) in [(inner, open), (outer, !open)] {
+        if let Some(w) = w {
+            pixel::toggle_class(&w, "px-last", on);
+        }
+    }
+}
+
+fn draw(root: &gtk::Box, setup: &Rc<Setup>, card: &Card, open_all: &Rc<Cell<bool>>) {
     while let Some(old) = root.first_child() {
         root.remove(&old);
     }
-    root.set_visible(card.is_some());
-    let Some(card) = card else { return };
     let done = card.close == "Done";
     let (head, words) = row(if done { "check_circle" } else { sym::PHONE }, true, &card.title, &card.detail);
+    if let Some(title) = words.first_child() {
+        title.set_accessible_role(gtk::AccessibleRole::Heading);
+    }
     for (i, to_do) in card.to_do.iter().enumerate() {
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let n = text(&format!("{}.", i + 1), &["cg-body", "cg-numeric", "cg-ink-muted"]);
@@ -412,32 +442,74 @@ fn draw(root: &gtk::Box, setup: &Rc<Setup>, card: Option<&Card>) {
         head.append(&spinner);
     }
     root.append(&head);
-    for l in &card.lines {
-        let (symbol, soft) = match l.mark {
-            Mark::Ready => (sym::CHECK, false),
-            Mark::YourYes => ("touch_app", true),
-            Mark::OnPhone => ("warning", true),
-            Mark::Optional => (sym::INFO, false),
-        };
-        let (line, words) = row(symbol, soft, l.title, &l.detail);
-        if let Some(label) = l.button {
-            let b = PillButton::new("", label, Role::Surface).button;
-            b.set_sensitive(!card.busy);
-            b.set_halign(gtk::Align::Start);
-            b.set_margin_top(4);
-            let weak = Rc::downgrade(setup);
-            b.connect_clicked(move |_| {
-                if let Some(s) = weak.upgrade() {
-                    s.keep_allowed();
-                }
-            });
-            words.append(&b);
+    head.add_css_class("px-first");
+    for l in card.lines.iter().filter(|l| l.in_view) {
+        root.append(&line_row(setup, card, l));
+    }
+
+    // What works needs no answer: one line, and all of it behind a click.
+    let all = pixel::group();
+    all.set_margin_top(2);
+    for l in card.lines.iter().filter(|l| !l.in_view) {
+        all.append(&line_row(setup, card, l));
+    }
+    let slide = pixel::slide(&all);
+    if all.first_child().is_some() {
+        let more = pixel::link("", false);
+        if done {
+            buttons.append(&more);
+        } else {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+            line.add_css_class("px-row");
+            let works = wrapped(&card.works().unwrap_or_else(|| "Good to know".to_owned()), &["cg-body", "cg-ink-muted"]);
+            works.set_hexpand(true);
+            line.append(&works);
+            line.append(&more);
+            root.append(&line);
         }
-        root.append(&line);
+        let show = {
+            let (root, all, slide) = (root.downgrade(), all.downgrade(), slide.downgrade());
+            move |more: &gtk::Button, open: bool| {
+                more.set_label(if open { "Show less" } else { "Show all" });
+                if let Some(((root, all), slide)) = root.upgrade().zip(all.upgrade()).zip(slide.upgrade()) {
+                    pixel::set_open(&slide, open);
+                    mark_last(&root, &all, open);
+                }
+            }
+        };
+        root.append(&slide);
+        show(&more, open_all.get());
+        let open_all = Rc::clone(open_all);
+        more.connect_clicked(move |b| {
+            open_all.set(!open_all.get());
+            show(b, open_all.get());
+        });
+    } else {
+        root.append(&slide);
+        mark_last(root, &all, false);
     }
-    // Not `pixel::mark_ends`: it leaves out what cannot be seen yet.
-    if let Some((first, last)) = root.first_child().zip(root.last_child()) {
-        first.add_css_class("px-first");
-        last.add_css_class("px-last");
+}
+
+fn line_row(setup: &Rc<Setup>, card: &Card, l: &Line) -> gtk::Box {
+    let (symbol, soft) = match l.mark {
+        Mark::Ready => (sym::CHECK, false),
+        Mark::YourYes => ("touch_app", true),
+        Mark::OnPhone => ("warning", true),
+        Mark::Optional => (sym::INFO, false),
+    };
+    let (line, words) = row(symbol, soft, l.title, &l.detail);
+    if let Some(label) = l.button {
+        let b = PillButton::new("", label, Role::Surface).button;
+        b.set_sensitive(!card.busy);
+        b.set_halign(gtk::Align::Start);
+        b.set_margin_top(4);
+        let weak = Rc::downgrade(setup);
+        b.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.keep_allowed();
+            }
+        });
+        words.append(&b);
     }
+    line
 }

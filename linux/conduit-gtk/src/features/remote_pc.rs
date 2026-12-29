@@ -2,7 +2,7 @@
 //! screen lock, and a live view of the screen with tap-to-click).
 //!
 //! Safety model:
-//! * Off by default. Nothing is applied unless the user turned on "Allow this phone to control
+//! * Off by default. Nothing is applied unless the user turned on "Let this phone control
 //!   this computer" here ([`remote_pc_row`], `Settings::extra["remote_pc_allow"]`). Turning it
 //!   off drops the virtual input devices at once.
 //! * Everything rides the existing encrypted, authenticated control tunnel: input arrives as
@@ -82,7 +82,7 @@ pub fn build_status(allowed: bool, controlling: bool, probe: Option<&Probe>) -> 
             controlling: false,
             caps: 0,
             backend: String::new(),
-            detail: "Remote control is off. On the computer, open Conduit Settings and turn on \"Allow this phone to control this computer\"."
+            detail: "Remote control is off. On the computer, open Conduit Settings and turn on \"Let this phone control this computer\"."
                 .to_owned(),
         };
     }
@@ -1005,10 +1005,10 @@ fn monitors() -> Vec<Monitor> {
         .collect()
 }
 
-/// The Settings switch "Allow this phone to control this computer" (off by default). The
+/// The Settings switch "Let this phone control this computer" (off by default). The
 /// subtitle reports honestly which input method works here and what is missing.
 pub fn remote_pc_row(ctx: &Ctx, service: &Rc<RemotePc>) -> gtk::ListBoxRow {
-    const TITLE: &str = "Allow this phone to control this computer";
+    const TITLE: &str = "Let this phone control this computer";
     const SUBTITLE: &str =
         "Touchpad, keyboard, media keys and a view of this screen from the phone's Remote PC page, over the paired, encrypted link only.";
     let r = crate::ui::settings::SettingRow::new(Some("touch_app"), TITLE, SUBTITLE);
@@ -1164,7 +1164,7 @@ mod tests {
         let s = build_status(false, true, Some(&probe(true, true, true, true)));
         assert!(!s.enabled && !s.controlling);
         assert_eq!(s.caps, 0);
-        assert!(s.detail.contains("Allow this phone to control this computer"));
+        assert!(s.detail.contains("Let this phone control this computer"));
     }
 
     #[test]

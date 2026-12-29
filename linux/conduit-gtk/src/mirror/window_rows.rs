@@ -1,5 +1,4 @@
-//! Rotation lock, Turn Screen Off, Always on Top, Borderless Window, Game Mode and Flex Display on the
-//! screen's card, with what each can do on this desktop.
+//! The switches for the phone's window on the screen's card, with what each can do on this desktop.
 
 use super::cards::Links;
 use super::controller::Env;
@@ -12,7 +11,7 @@ use crate::scrcpy_ui::prefs::MirrorSwitch;
 use gtk::prelude::*;
 use std::rc::Rc;
 
-pub(super) const NEEDS_FULL: &str = "Needs the full view (USB, or full Wi-Fi)";
+pub(super) const NEEDS_FULL: &str = "Needs the cable or Screen over Wi-Fi";
 
 /// Who can keep a window above the others here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,16 +38,16 @@ impl OnTop {
 
     fn words(self) -> &'static str {
         match self {
-            OnTop::Both => "Float mirror window above other apps",
-            OnTop::ScrcpyWindow => "Float mirror window above other apps. Here only a scrcpy window can do that",
+            OnTop::Both => "The phone's window stays above the others",
+            OnTop::ScrcpyWindow => "The phone's window stays above the others. Here only a separate window can do that",
             OnTop::Nobody => "This desktop lets no app do that. The window's own menu (Alt+Space) may have it",
         }
     }
 }
 
-const SCREEN_OFF: &str = "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs";
+const SCREEN_OFF: &str = "While you use it here. The phone stays unlocked";
 /// Conduit cannot reach the panel through scrcpy's own window.
-const SCREEN_OFF_LATER: &str = "Phone screen dark while mirroring; it stays unlocked. A scrcpy window takes it from its next start";
+const SCREEN_OFF_LATER: &str = "While you use it here. The phone stays unlocked. A separate window takes it from its next start";
 
 pub(super) struct WindowRows {
     pub rotation_box: gtk::Box,
@@ -85,17 +84,17 @@ impl WindowRows {
             (s, SwitchRow::new(symbol, title, detail, flip), detail)
         };
         let rows = [
-            row(MirrorSwitch::AlwaysOnTop, "select_window", "Always on Top", on_top.words()),
+            row(MirrorSwitch::AlwaysOnTop, "select_window", "Always on top", on_top.words()),
             row(
                 MirrorSwitch::Borderless,
                 "crop_square",
-                "Borderless Window",
-                "Hide window title bar chrome of a scrcpy window. Conduit's own phone window never has one",
+                "No window frame",
+                "For a separate window. Conduit's own phone window never has one",
             ),
-            row(MirrorSwitch::FlexDisplay, "fullscreen", "Flex Display", "Resizable virtual display mirror"),
+            row(MirrorSwitch::FlexDisplay, "fullscreen", "Flex display", "Apps fill the window in any size, on a screen of their own"),
         ];
         let c = Rc::clone(&links.controller);
-        let screen_off = SwitchRow::new("mobile_off", "Turn Screen Off", SCREEN_OFF, move |off| c.set_screen_off(off));
+        let screen_off = SwitchRow::new("mobile_off", "Turn the phone's screen off", SCREEN_OFF, move |off| c.set_screen_off(off));
         let (game, links) = (GameRow::new(links), links.clone());
         WindowRows {
             rotation_box, rotation, rotation_note, screen_off, rows, game, links, can_float: on_top != OnTop::Nobody,
@@ -173,6 +172,6 @@ mod tests {
     #[test]
     fn a_desktop_that_cannot_float_windows_says_so() {
         assert!(OnTop::Nobody.words().contains("lets no app"));
-        assert!(OnTop::Both.words() == "Float mirror window above other apps");
+        assert!(!OnTop::Both.words().contains("scrcpy"));
     }
 }

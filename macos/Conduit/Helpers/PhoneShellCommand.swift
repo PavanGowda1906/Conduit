@@ -66,8 +66,12 @@ public enum PhoneShellCommand {
     /// component as the trampoline's launch, so Android reuses that task instead of stacking a
     /// second root activity on it.
     public static func focusLauncher(component: String, display: Int) throws -> [String] {
+        try front(componentArg(component), display: display)
+    }
+
+    private static func front(_ component: String, display: Int) throws -> [String] {
         try ["cmd", "activity", "start-activity", "--display", displayArg(display), "-a", "android.intent.action.MAIN",
-             "-c", "android.intent.category.LAUNCHER", "-n", componentArg(component)]
+             "-c", "android.intent.category.LAUNCHER", "-n", component]
     }
 
     /// Opens an app as a window without the trampoline, with the intent the raises use, so Android finds
@@ -118,7 +122,7 @@ public enum PhoneShellCommand {
     /// V2437), which would also read as a drag to the tiler. Bounds with a negative edge (a window
     /// pushed partly off the display) are not re-sent, since `task resize` refuses them.
     public static func raise(_ target: RaiseTarget, display: Int) throws -> [String] {
-        var tokens = try focusLauncher(component: target.component, display: display)
+        var tokens = try front(listedComponentArg(target.component), display: display)
         if let b = target.bounds, b.left >= 0, b.top >= 0 {
             tokens.append(";")
             tokens += try ["cmd", "activity", "task", "resize", taskArg(target.taskId),
@@ -422,6 +426,12 @@ public enum PhoneShellCommand {
         return String(id)
     }
 
+    /// Also an inner class, in quotes: the device shell would expand its `$`. The check lets no quote through.
+    private static func listedComponentArg(_ component: String) throws -> String {
+        guard AndroidName.isListedComponent(component) else { throw Failure.invalidArgument("component") }
+        return component.contains("$") ? "'\(component)'" : component
+    }
+
     private static func componentArg(_ component: String) throws -> String {
         guard AndroidName.isValidComponent(component) else { throw Failure.invalidArgument("component") }
         return component
@@ -440,5 +450,10 @@ public enum PhoneShellOutput {
     /// The phone's shell does not know the command at all (an older Android release).
     public static func isUnknown(_ line: String) -> Bool {
         ["Unknown command", "No shell command implementation", "cmd: Can't find service"].contains { line.hasPrefix($0) }
+    }
+
+    /// The app has no such activity (any more). `Error type 3` comes first, the sentence after it.
+    public static func isMissingActivity(_ line: String) -> Bool {
+        line == "Error type 3" || (line.hasPrefix("Error: Activity class {") && line.hasSuffix("does not exist."))
     }
 }

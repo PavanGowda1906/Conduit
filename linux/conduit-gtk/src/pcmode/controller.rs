@@ -287,7 +287,7 @@ fn read_quick(old: &QuickState, new: pcmode::QuickState) -> QuickState {
 /// `latency` is that of Conduit's own link.
 fn link(serial: Option<&Serial>, live: bool, latency: Option<u64>) -> Link {
     let Some(s) = serial.filter(|_| live) else { return Link::default() };
-    let (kind, name) = if s.is_bridge() { (LinkKind::Wifi, "Wi-Fi, encrypted") } else { (LinkKind::Usb, "USB") };
+    let (kind, name) = if s.is_bridge() { (LinkKind::Wifi, "Wi-Fi") } else { (LinkKind::Usb, "Cable") };
     let detail = latency.map_or_else(|| name.to_owned(), |ms| format!("{name}, {ms} ms"));
     Link { kind, detail, latency_ms: latency }
 }
@@ -559,6 +559,7 @@ impl Controller {
         let area = shell.display().downgrade();
         let place = move || area.upgrade().map(|a| a.placement()).unwrap_or_default();
         let input = Input::attach(shell.display(), &session, InputOptions::desktop(s.right_click), place);
+        input.take_drops();
         let weak = self.me.clone();
         let watch = session.connect_changed(move || {
             if let Some(c) = weak.upgrade() {
@@ -1617,7 +1618,7 @@ mod tests {
     fn the_link_is_named_only_while_it_works() {
         let usb = Serial::parse("PHONE1").expect("usb");
         let bridge = Serial::bridge(40_001).expect("bridge");
-        assert_eq!(link(Some(&usb), true, Some(4)), Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into(), latency_ms: Some(4) });
+        assert_eq!(link(Some(&usb), true, Some(4)), Link { kind: LinkKind::Usb, detail: "Cable, 4 ms".into(), latency_ms: Some(4) });
         assert_eq!(link(Some(&bridge), true, None).kind, LinkKind::Wifi);
         assert_eq!(link(Some(&usb), false, Some(4)), Link::default());
         assert_eq!(link(None, true, None), Link::default());

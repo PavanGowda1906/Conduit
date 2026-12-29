@@ -12,11 +12,11 @@
 //!
 //! # Look
 //!
-//! Both windows are the Mac app's (`PairingQRPanel.swift`): one narrow column with a head, the
-//! networks as chips, the code on a white card (its contrast must not follow the theme) with the time
-//! left under it, then the security code to compare. Problems say what to do and offer a way out: try
-//! again, or pair with a code. The few classes the design system does not have (`cg-pair-*`) live in a
-//! small provider at the bottom of this file.
+//! Both windows are the Mac app's (`PairingQRPanel.swift`): one narrow column with a head, the networks
+//! as chips when there are several, the code on a white card (its contrast must not follow the theme)
+//! with the time left beside what to do, then the security code to compare. Problems say what to do and
+//! offer a way out: try again, or pair with a code. The buttons stand under the part that scrolls. The
+//! few classes the design system does not have (`cg-pair-*`) live in a small provider at the bottom.
 
 use crate::client::error_text;
 use crate::design::icon::sym;
@@ -309,12 +309,12 @@ impl StepRail {
 
 /// The window both flows share: the ambient backdrop, only a close button on top, the head, and a
 /// scrolling column.
-fn dialog_frame(name: &str, symbol: &str, line: &str) -> (adw::Dialog, gtk::Box) {
+/// The window, what scrolls in it, and the place of the buttons, which are always in sight.
+fn dialog_frame(name: &str, symbol: &str, line: &str) -> (adw::Dialog, gtk::Box, gtk::Box) {
     install_css();
     let dialog = adw::Dialog::new();
     dialog.set_title(name);
     dialog.set_content_width(WIDTH);
-    // Below this it scrolls.
     dialog.set_width_request(340);
     dialog.set_height_request(420);
     dialog.add_css_class("cg-pair-dialog");
@@ -326,9 +326,13 @@ fn dialog_frame(name: &str, symbol: &str, line: &str) -> (adw::Dialog, gtk::Box)
     toolbar.add_top_bar(&header);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
     body.set_margin_top(30);
-    body.set_margin_bottom(24);
-    body.set_margin_start(SIDE_PAD);
-    body.set_margin_end(SIDE_PAD);
+    let foot = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    foot.set_margin_top(14);
+    foot.set_margin_bottom(24);
+    for b in [&body, &foot] {
+        b.set_margin_start(SIDE_PAD);
+        b.set_margin_end(SIDE_PAD);
+    }
 
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     // The close button is beside it.
@@ -350,8 +354,9 @@ fn dialog_frame(name: &str, symbol: &str, line: &str) -> (adw::Dialog, gtk::Box)
     scroll.set_propagate_natural_height(true);
     scroll.set_child(Some(&body));
     toolbar.set_content(Some(&scroll));
+    toolbar.add_bottom_bar(&foot);
     dialog.set_child(Some(&AmbientLayer::wrap(&toolbar)));
-    (dialog, body)
+    (dialog, body, foot)
 }
 
 fn closes(b: &gtk::Button, d: &adw::Dialog) {
@@ -415,7 +420,9 @@ impl Problem {
 }
 
 const QR_LEAD: &str =
-    "On the phone, open Conduit and tap Pair, then scan this code. Both devices must be on this network.";
+    "On the phone, open Conduit, tap Pair and scan this code. Both must be on the same network.";
+const NO_NETWORK: &str =
+    "Bring this computer onto the phone's Wi-Fi or hotspot, or pair with a code over the cable.";
 const EXPIRED_TEXT: &str = "Codes last two minutes, so a photo of this screen can’t be used later. Make a new one when the phone is ready.";
 
 /// Guidance when `fw` blocks inbound connections: the phone's pairing connection never arrives.
@@ -535,7 +542,7 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
             }
         });
     }
-    // "Pair over USB instead": close this flow, then open the code dialog.
+    // Pair with a code instead: close this flow, then open the code dialog.
     for b in [&flow.view.usb_link, &flow.view.usb_alt] {
         let weak = Rc::downgrade(&flow);
         b.connect_clicked(move |_| {
@@ -567,8 +574,7 @@ fn open_qr(ctx: &Ctx, again: Option<String>) {
                 return;
             }
             if d.session.state == ConnState::Active {
-                let badge = d.route_badge().unwrap_or_default();
-                f.view.set_connection(&format!("Connected · {badge}"), true);
+                f.view.set_connection(&crate::ui::home::face::connected_words(d), true);
                 f.awaiting_connect.set(false);
             } else if let Some(p) = d.problem_text() {
                 f.view.set_connection(&p, false);
@@ -597,7 +603,7 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
     if mac::enabled() {
         return sheet::qr();
     }
-    let (dialog, body) = dialog_frame("Pair via QR", "qr_code_2", "Encrypted, straight to this computer");
+    let (dialog, body, foot) = dialog_frame("Pair with a QR code", "qr_code_2", "Encrypted, straight to this computer");
 
     // ---- The networks: the dropdown holds the choice, the chips show it ----
     let ifaces = gtk::DropDown::from_strings(&[]);
@@ -647,9 +653,17 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
     spinner.set_size_request(32, 32);
     spinner.set_hexpand(true);
     spinner.set_halign(gtk::Align::Center);
+    set_accessible_label(&spinner, "Making a one-time code", false);
     wait.set_center_widget(Some(&spinner));
     loading.append(&wait);
-    loading.append(&centred("Making a one-time code…", &["cg-body", "cg-ink-muted"]));
+    // The same words in the same place as beside the code: nothing moves when it comes.
+    let todo = || {
+        let l = says(&lead, text("", &["cg-body", "cg-ink-muted"]));
+        l.set_hexpand(true);
+        l.set_max_width_chars(34);
+        l
+    };
+    loading.append(&todo());
 
     let code = page("qr");
     let picture = gtk::Picture::new();
@@ -663,13 +677,16 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
     code.append(&white);
     let timer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     timer.add_css_class("cg-pair-timer");
-    timer.set_halign(gtk::Align::Center);
+    timer.set_valign(gtk::Align::Center);
+    timer.set_tooltip_text(Some("Time left to scan this code"));
     timer.append(&icon("schedule", 14, true));
     let countdown = gtk::Label::new(Some(&countdown_text(QR_TTL_SECS)));
     countdown.add_css_class("cg-numeric");
     timer.append(&countdown);
-    code.append(&timer);
-    code.append(&says(&lead, centred("", &["cg-body", "cg-ink-muted"])));
+    let what = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    what.append(&todo());
+    what.append(&timer);
+    code.append(&what);
 
     let numbers = page("sas");
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -720,30 +737,30 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
         r
     };
     let listen_actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    let copy = wide(sym::COPY, "Copy Code", Role::Tonal);
+    let copy = wide(sym::COPY, "Copy code", Role::Tonal);
     copy.button.set_sensitive(false);
     let cancel = wide(sym::CLOSE, "Cancel", Role::Surface).button;
     closes(&cancel, &dialog);
     listen_actions.append(&pair_of(&copy.button, &cancel));
-    let usb_link = pixel::link("Pair via code or USB cable", false);
+    let usb_link = pixel::link("Pair with a code or the cable instead", false);
     usb_link.set_halign(gtk::Align::Center);
     listen_actions.append(&usb_link);
-    body.append(&listen_actions);
+    foot.append(&listen_actions);
 
     let problem_actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    let retry = wide("refresh", "Retry", Role::Primary).button;
+    let retry = wide("refresh", "Try again", Role::Primary).button;
     // `qr.retry` is installed once the networks are known. Not an action-name binding: the button
     // must look ready whenever it is shown.
     retry.connect_clicked(|b| {
         let _ = b.activate_action("qr.retry", None);
     });
     problem_actions.append(&retry);
-    let usb_alt = wide("key", "Pair via Code", Role::Tonal).button;
+    let usb_alt = wide("key", "Pair with a code", Role::Tonal).button;
     let leave = wide(sym::CLOSE, "Close", Role::Surface).button;
     closes(&leave, &dialog);
     problem_actions.append(&pair_of(&usb_alt, &leave));
     problem_actions.set_visible(false);
-    body.append(&problem_actions);
+    foot.append(&problem_actions);
 
     let done_actions = gtk::Box::new(gtk::Orientation::Vertical, 16);
     let state = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -760,16 +777,17 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
     let same_question = text("", &["cg-row-title", "cg-ink"]);
     same_box.append(&same_question);
     same_box.append(&text(SAME_PHONE_BODY, &["cg-label", "cg-ink-muted"]));
-    let same_yes = wide("", "Same Phone", Role::Tonal).button;
-    let same_no = wide("", "Another Phone", Role::Tonal).button;
+    let same_yes = wide("", "Same phone", Role::Tonal).button;
+    let same_no = wide("", "Another phone", Role::Tonal).button;
     same_box.append(&pair_of(&same_yes, &same_no));
     same_box.set_visible(false);
     done_actions.append(&same_box);
     let done = wide(sym::CHECK, "Done", Role::Primary).button;
     closes(&done, &dialog);
-    done_actions.append(&done);
     done_actions.set_visible(false);
+    done_actions.bind_property("visible", &done, "visible").sync_create().build();
     body.append(&done_actions);
+    foot.append(&done);
 
     (
         QrView {
@@ -803,6 +821,15 @@ fn build_qr_parts() -> (QrView, Vec<adw::Breakpoint>) {
         },
         Vec::new(),
     )
+}
+
+/// "Wi-Fi", "Ethernet"; with the address when two are of a kind.
+fn network_names(list: &[LocalInterfaceEndpoint]) -> Vec<String> {
+    let alone = |i: &LocalInterfaceEndpoint| list.iter().filter(|o| o.kind == i.kind).count() == 1;
+    let name = |i: &LocalInterfaceEndpoint| {
+        if alone(i) { i.kind.label().to_owned() } else { format!("{} · {}", i.kind.label(), i.ip) }
+    };
+    list.iter().map(name).collect()
 }
 
 /// One chip for every network of `dd`; a click chooses it.
@@ -848,7 +875,8 @@ impl QrView {
         self.listen_actions.set_visible(which == "listen");
         self.problem_actions.set_visible(which == "problem");
         self.done_actions.set_visible(which == "done");
-        self.network_row.set_visible(which != "done");
+        // With one network there is nothing to choose.
+        self.network_row.set_visible(which != "done" && self.ifaces.model().is_some_and(|m| m.n_items() > 1));
         if let Some(f) = &self.footnote {
             f.set_visible(which != "done");
         }
@@ -859,7 +887,7 @@ impl QrView {
     fn set_firewall(&self, fw: Option<Firewall>) {
         let msg = fw.map(firewall_text).unwrap_or_default();
         self.firewall_note.set_text(&msg);
-        self.firewall_note.set_visible(!msg.is_empty() && self.network_row.is_visible());
+        self.firewall_note.set_visible(!msg.is_empty() && !self.done_actions.is_visible());
     }
 
     /// A new code is being made.
@@ -878,8 +906,8 @@ impl QrView {
         self.set_step(Step::Scan, false);
         self.title.set_text("Pair your phone");
         self.lead.set_text(QR_LEAD);
-        self.copy_label.set_text("Copy Code");
-        set_accessible_label(&self.copy, "Copy Code", false);
+        self.copy_label.set_text("Copy code");
+        set_accessible_label(&self.copy, "Copy code", false);
         self.copy.set_sensitive(true);
         self.show_actions("listen");
         self.stack.set_visible_child_name("qr");
@@ -953,8 +981,6 @@ impl QrView {
         }
         self.copy.set_sensitive(false);
         self.show_actions("problem");
-        // With no interface there is nothing to choose between.
-        self.network_row.set_visible(problem != Problem::NoNetwork);
         self.stack.set_visible_child_name("problem");
     }
 }
@@ -968,7 +994,7 @@ impl QrFlow {
             move |(list, name): (Vec<LocalInterfaceEndpoint>, String)| {
                 *f.host_name.borrow_mut() = name;
                 f.filling.set(true);
-                let labels: Vec<String> = list.iter().map(LocalInterfaceEndpoint::badge).collect();
+                let labels = network_names(&list);
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                 f.view.ifaces.set_model(Some(&gtk::StringList::new(&refs)));
                 f.view.ifaces.set_sensitive(list.len() > 1);
@@ -977,11 +1003,7 @@ impl QrFlow {
                 *f.interfaces.borrow_mut() = list;
                 match first {
                     Some(i) => f.start_on(i),
-                    None => f.show_error(
-                        Problem::NoNetwork,
-                        "Connect this computer to Wi-Fi, Ethernet or the phone's hotspot / USB tethering, \
-                         or use Pair via Code over USB.",
-                    ),
+                    None => f.show_error(Problem::NoNetwork, NO_NETWORK),
                 }
                 f.install_retry();
             },
@@ -1051,7 +1073,7 @@ impl QrFlow {
         let uri = Zeroizing::new(handle.uri());
         let Some(texture) = texture_for(&uri) else {
             handle.cancel();
-            self.show_error(Problem::Failed, "Couldn't draw the QR code. Use Copy code or Pair via Code instead.");
+            self.show_error(Problem::Failed, "Couldn't draw the QR code. Use Copy code or pair with a code instead.");
             return;
         };
         self.finder.replace(crate::by_bluetooth::find_for_pairing(&self.ctx, &uri, Arc::clone(&handle)));
@@ -1220,8 +1242,8 @@ enum CodeStatus {
 }
 
 const CODE_STEPS: [(&str, &str); 3] = [
-    ("On the phone", "Open Conduit and choose Pair with code."),
-    ("Over USB", "Plug it in with USB debugging allowed; skip this on Wi-Fi."),
+    ("On the phone", "Open Conduit and tap Pair another way. Paired before: ⋮ › Pair again with a code."),
+    ("With the cable", "Plug it in, with USB debugging allowed. Not needed on the same Wi-Fi."),
     ("On this computer", "Paste the conduit://pair code and press Pair."),
 ];
 
@@ -1229,7 +1251,7 @@ fn build_code_view() -> CodeView {
     if mac::enabled() {
         return sheet::code();
     }
-    let (dialog, body) = dialog_frame("Pair via Code", "key", "Without the camera, or over a USB cable");
+    let (dialog, body, foot) = dialog_frame("Pair with a code", "key", "Without the camera, or over the cable");
 
     let steps = pixel::group();
     for (symbol, (place, what)) in ["smartphone", sym::USB, sym::DESKTOP].into_iter().zip(CODE_STEPS) {
@@ -1271,9 +1293,9 @@ fn build_code_view() -> CodeView {
     pair.set_sensitive(false);
     let cancel = wide(sym::CLOSE, "Cancel", Role::Surface).button;
     closes(&cancel, &dialog);
-    buttons.append(&pair);
     buttons.append(&cancel);
-    body.append(&buttons);
+    buttons.append(&pair);
+    foot.append(&buttons);
     body.append(&centred("The code works once and leaves this window as soon as pairing starts.", &["cg-caption", "cg-ink-muted"]));
 
     CodeView { dialog, entry, field_ring, pair, status, status_icon, status_spinner, status_label }
@@ -1721,7 +1743,7 @@ async fn pair_via_code(
     let over_usb = parsed.host == "127.0.0.1";
     let mut forward: Option<(conduit_adb::Adb, conduit_adb::Serial, String)> = None;
     if over_usb {
-        let adb = adb.ok_or("This code needs USB, but adb wasn't found. Install android-tools (Arch) or adb (Ubuntu).".to_owned())?;
+        let adb = adb.ok_or("This code works over the cable, and that needs adb. Install android-tools (Arch, Fedora) or adb (Ubuntu).".to_owned())?;
         let serial = match serial {
             Some(s) => s,
             None => adb.resolve_phone().await.map_err(|e| e.to_string())?,
@@ -1730,7 +1752,7 @@ async fn pair_via_code(
         adb.run(Some(&serial), &["forward", &spec, &spec], ADB_FORWARD_TIMEOUT)
             .await
             .and_then(|o| o.check())
-            .map_err(|e| format!("Couldn't reach the phone over USB: {e}"))?;
+            .map_err(|e| format!("Couldn't reach the phone over the cable: {e}"))?;
         forward = Some((adb, serial, spec));
     }
     let result = conduit_ffi::pair_from_uri(String::clone(&uri), host_name()).await;
@@ -1779,8 +1801,8 @@ pub fn confirm_unpair(ctx: &Ctx, peer: &str) {
 /// After pairing with a code: is it the phone that is already in the list?
 pub fn ask_same_phone(ctx: &Ctx, old: String, old_name: &str, new: String) {
     let alert = adw::AlertDialog::new(Some(&same_phone_question(old_name)), Some(SAME_PHONE_BODY));
-    alert.add_response("other", "Another Phone");
-    alert.add_response("same", "Same Phone");
+    alert.add_response("other", "Another phone");
+    alert.add_response("same", "Same phone");
     alert.set_response_appearance("same", adw::ResponseAppearance::Suggested);
     alert.set_close_response("other");
     let ctx2 = ctx.clone();
@@ -1883,16 +1905,13 @@ pub(crate) fn sample_dialogs() -> Vec<(&'static str, adw::Dialog)> {
             "qr-paired" | "qr-connected" | "qr-same" => {
                 v.show_paired("My phone", "482913");
                 if name != "qr-paired" {
-                    v.set_connection("Connected · Wi-Fi · 38 ms", true);
+                    v.set_connection("Connected over Wi-Fi", true);
                 }
                 if name == "qr-same" {
                     v.ask_same("Work");
                 }
             }
-            "qr-no-network" => v.show_problem(
-                Problem::NoNetwork,
-                "Connect this computer to Wi-Fi, Ethernet or the phone's hotspot / USB tethering, or use Pair via Code over USB.",
-            ),
+            "qr-no-network" => v.show_problem(Problem::NoNetwork, NO_NETWORK),
             _ => v.show_problem(Problem::Expired, EXPIRED_TEXT),
         }
         out.push((name, v.dialog));
@@ -1901,7 +1920,7 @@ pub(crate) fn sample_dialogs() -> Vec<(&'static str, adw::Dialog)> {
     out.push(("code", v.dialog));
     let v = build_code_view();
     v.entry.set_text("conduit://pair?v=3");
-    v.set_status(CodeStatus::Problem, "This code needs USB, but adb wasn't found. Install android-tools (Arch) or adb (Ubuntu).");
+    v.set_status(CodeStatus::Problem, "This code works over the cable, and that needs adb. Install android-tools (Arch, Fedora) or adb (Ubuntu).");
     out.push(("code-error", v.dialog));
     out
 }
@@ -1918,6 +1937,16 @@ mod tests {
         assert_eq!(&px[0..3], &[0xff, 0xff, 0xff]);
         let o = (4 * 4 * side + 4 * 4) * 3;
         assert_eq!(&px[o..o + 3], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn networks_are_named_by_what_people_know() {
+        use conduit_platform::lan::InterfaceKind::{Ethernet, Wifi};
+        let on = |name: &str, last, kind| LocalInterfaceEndpoint { name: name.into(), ip: [192, 168, 1, last].into(), kind };
+        assert_eq!(network_names(&[on("wlan0", 20, Wifi), on("enp3s0", 21, Ethernet)]), ["Wi-Fi", Ethernet.label()]);
+        let two = network_names(&[on("wlan0", 20, Wifi), on("wlan1", 21, Wifi)]);
+        assert_eq!(two, ["Wi-Fi · 192.168.1.20", "Wi-Fi · 192.168.1.21"]);
+        assert!(network_names(&[]).is_empty());
     }
 
     #[test]
@@ -2023,18 +2052,14 @@ mod tests {
                     "qr-paired" => v.show_paired("V2437", "482913"),
                     "qr-connected" => {
                         v.show_paired("V2437", "482913");
-                        v.set_connection("Connected · USB · 3 ms", true);
+                        v.set_connection("Connected by cable", true);
                     }
                     "qr-same-phone" => {
                         v.show_paired("V2437", "482913");
-                        v.set_connection("Connected · USB · 3 ms", true);
+                        v.set_connection("Connected by cable", true);
                         v.ask_same("Work");
                     }
-                    "qr-no-network" => v.show_problem(
-                        Problem::NoNetwork,
-                        "Connect this computer to Wi-Fi, Ethernet or the phone's hotspot / USB tethering, \
-                         or use Pair via Code over USB.",
-                    ),
+                    "qr-no-network" => v.show_problem(Problem::NoNetwork, NO_NETWORK),
                     _ => v.show_problem(Problem::Expired, EXPIRED_TEXT),
                 }
                 let c = v.dialog.child();
@@ -2043,7 +2068,7 @@ mod tests {
             } else {
                 let v = build_code_view();
                 if state == "code-error" {
-                    v.set_status(CodeStatus::Problem, "This code needs USB, but adb wasn't found. Install android-tools (Arch) or adb (Ubuntu).");
+                    v.set_status(CodeStatus::Problem, "This code works over the cable, and that needs adb. Install android-tools (Arch, Fedora) or adb (Ubuntu).");
                 }
                 let c = v.dialog.child();
                 v.dialog.set_child(None::<&gtk::Widget>);

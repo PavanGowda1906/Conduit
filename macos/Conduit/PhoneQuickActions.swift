@@ -215,7 +215,7 @@ final class PhoneQuickActions {
 
     func showUnreachable() {
         toast.show(icon: "link_off", title: "Phone not reachable",
-                   detail: "Connect it over USB or arm Wireless scrcpy first.")
+                   detail: "Plug in the cable, or turn on Screen over Wi-Fi in Settings.")
     }
 
     /// Runs `op` after every earlier command; its message (if any) or the failure shows in the toast.
@@ -257,4 +257,21 @@ final class ShortcutToast {
         panel.setContent(icon: icon, title: title, detail: detail)
         panel.show(autoDismiss: seconds)
     }
+
+    /// Stays for a minute, or until it is answered or closed.
+    func ask(icon: String, title: String, detail: String, button: String, action: @escaping () -> Void) {
+        let panel = HandoffToastPanel(icon: icon, title: title, detail: detail)
+        question?.dismiss()
+        question = panel
+        panel.setButtons([
+            .init(title: button, style: .primary) { [weak panel] in
+                panel?.dismiss()
+                action()
+            },
+            .init(title: "Cancel", style: .tonal) { [weak panel] in panel?.dismiss() },
+        ])
+        panel.show(autoDismiss: 60)
+    }
+
+    private var question: HandoffToastPanel?
 }

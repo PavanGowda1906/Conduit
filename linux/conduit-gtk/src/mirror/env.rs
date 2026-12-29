@@ -2,6 +2,7 @@
 //! [`AppTunnel`] (the basic view of `wireless_video`).
 
 use super::controller::{Env, ExternalCamera, Tunnel, TunnelPhase};
+use super::dark_panels::DarkPanels;
 use super::input_map::{Frac, Scroll, Touch, TouchPhase};
 use super::last_take::LastTake;
 use super::model::*;
@@ -304,18 +305,18 @@ impl AppEnv {
         let mut out = match mode {
             StageMode::Screen => vec![
                 switch(OptId::StartOnOpen, "Start when I open Mirror", "", MirrorSwitch::StartOnOpen.read(&st.extra)),
-                switch(OptId::ScreenOffAtStart, "Start with the phone's screen off", "In the full view", st.turn_screen_off),
-                switch(OptId::PreferExternal, "Always use a scrcpy window", "", wireless_video::prefers_scrcpy(&st.extra)),
+                switch(OptId::ScreenOffAtStart, "Start with the phone's screen off", "Needs the cable or Screen over Wi-Fi", st.turn_screen_off),
+                switch(OptId::PreferExternal, "Always use a separate window", "", wireless_video::prefers_scrcpy(&st.extra)),
             ],
             StageMode::Camera => vec![
                 switch(OptId::Microphone, "Record the phone's microphone", &mic, rec.include_microphone),
-                switch(OptId::CameraWindow, "Show the webcam's picture", "In a scrcpy window", prefs::camera_show_window(&st.extra)),
-                switch(OptId::PreferExternal, "Always use a scrcpy window", "", prefs::camera_prefers_scrcpy(&st.extra)),
+                switch(OptId::CameraWindow, "Show the webcam's picture", "In a separate window", prefs::camera_show_window(&st.extra)),
+                switch(OptId::PreferExternal, "Always use a separate window", "", prefs::camera_prefers_scrcpy(&st.extra)),
             ],
         };
         if mode == StageMode::Screen && conduit_mirror::true_mouse::is_built_in() {
             let on = crate::embed::host::true_mouse(&st.extra, false);
-            out.push(switch(OptId::TrueMouse, "Mouse instead of touch", "Dragging selects text. From the next start, and not with a rotation lock", on));
+            out.push(switch(OptId::TrueMouse, "Mouse drag selects text", "Instead of scrolling. From the next start, and not with a rotation lock", on));
         }
         out.push(switch(OptId::RecordMkv, "Record as MKV", "Playable even if Conduit is interrupted", rec.format == RecordFormat::Mkv));
         out.push(Opt { id: OptId::RecordFolder, title: "Recording folder", detail: dir, on: None });
@@ -455,9 +456,9 @@ impl Env for AppEnv {
         }
         let st = self.ctx.settings.borrow();
         ExternalCamera::On(match (prefs::webcam_sink(&st).is_some(), prefs::camera_show_window(&st.extra)) {
-            (true, true) => "The camera is your webcam, and shows in a scrcpy window.".into(),
+            (true, true) => "The camera is your webcam, and shows in a separate window.".into(),
             (true, false) => "The camera is your webcam.".into(),
-            _ => "The camera is open in a scrcpy window.".into(),
+            _ => "The camera is open in a separate window.".into(),
         })
     }
 
@@ -579,14 +580,18 @@ impl Env for AppEnv {
         self.ctx.toast(text);
     }
 
-    fn remember_dark(&self, dark: bool) {
-        if panel_dark(&self.ctx) != dark {
-            self.extra(|e| write_panel_dark(e, dark));
+    fn remember_dark(&self, phone: &Serial, dark: bool) {
+        let noted = dark_panels(&self.ctx);
+        let mut now = noted.clone();
+        now.set(number_of(&self.scrcpy, phone).as_deref(), dark);
+        if now != noted {
+            self.extra(|e| now.save(e));
         }
     }
 
     fn left_dark(&self) -> Option<Serial> {
-        panel_dark(&self.ctx).then(|| self.scrcpy.stream_target()).flatten()
+        let phone = self.scrcpy.stream_target()?;
+        dark_panels(&self.ctx).concerns(number_of(&self.scrcpy, &phone).as_deref()).then_some(phone)
     }
 
     fn light(&self, phone: Serial, wake: bool) -> LocalFuture<'static, bool> {
@@ -619,18 +624,13 @@ impl Env for AppEnv {
 }
 
 /// The glass is dark on the mirror's account: a crash or a lost link still gets it lit later.
-const PANEL_DARK: &str = "conduit.mirror.panelDark";
-
-pub(super) fn panel_dark(ctx: &Ctx) -> bool {
-    ctx.settings.borrow().extra.get(PANEL_DARK).and_then(serde_json::Value::as_bool).unwrap_or(false)
+pub(super) fn dark_panels(ctx: &Ctx) -> DarkPanels {
+    DarkPanels::load(&ctx.settings.borrow().extra)
 }
 
-pub(super) fn write_panel_dark(extra: &mut serde_json::Map<String, serde_json::Value>, dark: bool) {
-    if dark {
-        extra.insert(PANEL_DARK.into(), true.into());
-    } else {
-        extra.remove(PANEL_DARK);
-    }
+/// The phone's own serial number, whichever way leads to it.
+pub(super) fn number_of(scrcpy: &Scrcpy, phone: &Serial) -> Option<String> {
+    if phone.is_bridge() { scrcpy.wireless.armed_serial_no() } else { Some(phone.as_str().to_owned()) }
 }
 
 // ---- The basic view --------------------------------------------------------------------------------
@@ -641,7 +641,7 @@ const LOCKED: &str = "Locked while recording";
 pub(super) const ZOOM: f64 = 8.0;
 /// The phone app's camera is closed by then, so another program can have it.
 const CAMERA_FREE: Duration = Duration::from_millis(700);
-const NEEDS_FULL: &str = "Needs the full view (USB, or full Wi-Fi)";
+const NEEDS_FULL: &str = "Needs the cable or Screen over Wi-Fi";
 /// Typed characters go out together after this pause.
 const TYPE_PAUSE: Duration = Duration::from_millis(60);
 /// A scroll is one swipe, sent when the wheel rests.
@@ -1068,7 +1068,7 @@ impl Tunnel for AppTunnel {
             _ if camera => None,
             Control::Back | Control::Home | Control::Recents => {
                 let none = self.video.control() == Reach::None;
-                none.then(|| "To control the phone, turn on Conduit Input in its Accessibility settings.".to_owned())
+                none.then(|| "To control the phone, open Conduit › Setup on it and allow Control from the computer.".to_owned())
             }
             Control::VolumeUp | Control::VolumeDown | Control::Keyboard => (!adb).then(|| NEEDS_FULL.to_owned()),
             Control::ScreenOff | Control::Sound | Control::StayAwake => Some(NEEDS_FULL.to_owned()),

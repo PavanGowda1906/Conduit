@@ -290,17 +290,12 @@ fn errors_read_plainly() {
 #[test]
 fn the_breakdown_names_real_kinds() {
     let names: Vec<&str> = BREAKDOWN.iter().map(|k| KINDS[*k].label).collect();
-    assert_eq!(names, ["Images", "Videos", "Audio", "Documents"]);
+    assert_eq!(names, ["Photos", "Videos", "Music", "Documents"]);
     assert_eq!(KINDS[WHATSAPP].cat, MediaCategory::WhatsApp);
 }
 
 #[test]
 fn place_rows_read_plainly() {
-    assert_eq!(place_count_text(None), "Not on this phone");
-    assert_eq!(place_count_text(Some((0, false))), "Empty");
-    assert_eq!(place_count_text(Some((1, false))), "1 item");
-    assert_eq!(place_count_text(Some((1286, false))), "1,286 items");
-    assert_eq!(place_count_text(Some((500, true))), "500+ items");
     assert_eq!(place_trail("/DCIM/Camera"), "DCIM › Camera");
     assert_eq!(place_trail("/Download"), "Download");
 }

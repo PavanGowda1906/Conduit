@@ -96,7 +96,7 @@ fn the_shape_is_left_out_only_with_a_reason() {
     assert_eq!(keeps_its_shape(&Reach { sdk: Some(31), ..good.clone() }), None);
     let why = |r: Reach| keeps_its_shape(&r).unwrap_or_default();
     assert!(why(Reach { sdk: Some(30), ..good.clone() }).contains("Android 12"));
-    assert!(why(Reach { adb: false, ..good.clone() }).contains("USB"));
+    assert!(why(Reach { adb: false, ..good.clone() }).contains("cable"));
     assert!(why(Reach { webcam: true, ..good.clone() }).contains("webcam"));
     assert!(why(Reach { refused: Some("In use.".into()), ..good }).ends_with("In use."));
 }
@@ -217,7 +217,7 @@ fn a_recording_is_silent_only_with_a_reason() {
     let good = Reach { adb: true, sdk: Some(36), ..Reach::default() };
     assert_eq!(stays_silent(&good), None);
     let why = |r: Reach| stays_silent(&r).unwrap_or_default();
-    assert!(why(Reach { adb: false, ..good.clone() }).contains("USB"));
+    assert!(why(Reach { adb: false, ..good.clone() }).contains("cable"));
     assert!(why(Reach { sdk: Some(30), ..good.clone() }).contains("Android 12"));
     assert!(why(Reach { webcam: true, ..good.clone() }).contains("webcam"));
     assert!(why(Reach { refused: Some("In use.".into()), ..good }).ends_with("In use."));

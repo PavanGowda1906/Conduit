@@ -50,7 +50,7 @@ mod desk;
 mod display;
 mod keys;
 mod launcher;
-mod layouts;
+pub(crate) mod layouts;
 mod model;
 mod notifications;
 mod osd;

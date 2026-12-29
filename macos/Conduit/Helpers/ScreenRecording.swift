@@ -30,7 +30,7 @@ public enum ScreenRecordingStart: Equatable, Sendable {
         }
     }
 
-    public static let needsScrcpy = "Recording needs scrcpy over USB or Wireless scrcpy."
+    public static let needsScrcpy = "Recording needs the cable, or Screen over Wi-Fi turned on in Settings."
     public static let filePrefix = "Conduit-Screen-"
 }
 

@@ -484,6 +484,10 @@ async fn run_capture(mut cmd: Command, limit: usize) -> Result<Option<Vec<u8>>, 
     }
 }
 
+/// How long the same content counts as a repeat. A few seconds only: over plain Wi-Fi this computer never hears that
+/// the phone's clipboard has changed since, so the same text copied again later is one the user wants there.
+const REPEAT: Duration = Duration::from_secs(5);
+
 /// Recognises clipboard changes that Conduit itself made (phone -> desktop writes), so
 /// Auto-Sync does not bounce them back, and drops repeats of what was last sent.
 ///
@@ -492,7 +496,8 @@ async fn run_capture(mut cmd: Command, limit: usize) -> Result<Option<Vec<u8>>, 
 #[derive(Debug, Default)]
 pub struct EchoGuard {
     recent: VecDeque<(ClipDigest, Instant)>,
-    last_sent: Option<ClipDigest>,
+    /// What went over last, in either direction.
+    last: Option<(ClipDigest, Instant)>,
 }
 
 impl EchoGuard {
@@ -514,8 +519,7 @@ impl EchoGuard {
             self.recent.pop_front();
         }
         self.recent.push_back((digest, now));
-        // Like macOS `didWritePasteboard`: our own content also counts as "already sent".
-        self.last_sent = Some(digest);
+        self.last = Some((digest, now));
     }
 
     /// `digest` is one of our own writes from the last [`ECHO_TTL`].
@@ -530,11 +534,11 @@ impl EchoGuard {
 
     /// A send to the phone succeeded.
     pub fn record_sent(&mut self, digest: ClipDigest) {
-        self.last_sent = Some(digest);
+        self.record_sent_at(digest, Instant::now());
     }
 
-    pub fn last_sent(&self) -> Option<&ClipDigest> {
-        self.last_sent.as_ref()
+    pub fn record_sent_at(&mut self, digest: ClipDigest, now: Instant) {
+        self.last = Some((digest, now));
     }
 
     /// Auto-Sync decision (`ClipboardSync.shouldSend`): connected, not an echo, not a repeat.
@@ -543,13 +547,14 @@ impl EchoGuard {
     }
 
     pub fn should_send_at(&mut self, digest: &ClipDigest, connected: bool, now: Instant) -> bool {
-        connected && !self.is_echo_at(digest, now) && self.last_sent.as_ref() != Some(digest)
+        let is_repeat = self.last.is_some_and(|(d, at)| d == *digest && now.saturating_duration_since(at) < REPEAT);
+        connected && !self.is_echo_at(digest, now) && !is_repeat
     }
 
     /// Forget everything (disconnect, unpair).
     pub fn reset(&mut self) {
         self.recent.clear();
-        self.last_sent = None;
+        self.last = None;
     }
 
     fn prune(&mut self, now: Instant) {
@@ -652,14 +657,15 @@ mod tests {
         assert!(!g.should_send_at(&a, false, t0));
         assert!(g.should_send_at(&a, true, t0));
         g.record_sent(a);
-        // Same content again is a repeat.
-        assert!(!g.should_send_at(&a, true, t0));
-        // Our own write is an echo, and counts as last sent after the TTL.
+        g.record_sent_at(a, t0);
+        // A clipboard manager writes it again.
+        assert!(!g.should_send_at(&a, true, t0 + Duration::from_secs(1)));
+        // The user copies it again: the phone's clipboard may hold something else by now.
+        assert!(g.should_send_at(&a, true, t0 + REPEAT));
         g.record_write_at(b, t0);
         assert!(!g.should_send_at(&b, true, t0 + Duration::from_secs(2)));
-        assert!(!g.should_send_at(&b, true, t0 + Duration::from_secs(10)));
-        // New content after that goes out.
-        assert!(g.should_send_at(&a, true, t0 + Duration::from_secs(10)));
+        assert!(g.should_send_at(&a, true, t0 + Duration::from_secs(2)));
+        assert!(g.should_send_at(&b, true, t0 + REPEAT.max(ECHO_TTL)));
         g.reset();
         assert!(g.should_send_at(&b, true, t0));
     }

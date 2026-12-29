@@ -51,23 +51,23 @@ public struct NotificationFeedHealth: Equatable, Sendable {
     public func statusLine(at now: Date) -> String? {
         guard !isLive(at: now), let reason else { return nil }
         switch reason {
-        case .disconnected: return "Phone notifications: not live (phone disconnected)"
-        case .listenerOff: return "Phone notifications: not live (listener not connected on phone)"
-        case .syncFailed: return "Phone notifications: not live (retrying)"
+        case .disconnected: return "The phone isn't connected"
+        case .listenerOff: return "The phone's notifications don't arrive here"
+        case .syncFailed: return "The phone's notifications can't be read. Trying again"
         }
     }
 
     /// Banner above a stale list, or nil while live. `time` formats the moment it went stale.
     public func banner(at now: Date, time: (Date) -> String) -> String? {
         guard !isLive(at: now), let since = staleSince, let reason else { return nil }
-        let asOf = "Showing notifications as of \(time(since))."
+        let asOf = "These are from \(time(since))."
         switch reason {
         case .disconnected:
-            return "Not live: the phone is disconnected. \(asOf)"
+            return "The phone isn't connected. \(asOf)"
         case .listenerOff:
-            return "Not live: Conduit's notification access is not connected on the phone. \(asOf)"
+            return "The phone's notifications don't arrive here any more. \(asOf)"
         case .syncFailed:
-            return "Not live: couldn't read the phone's notifications; retrying. \(asOf)"
+            return "The phone's notifications can't be read just now. Trying again. \(asOf)"
         }
     }
 }

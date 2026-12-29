@@ -13,7 +13,8 @@ pub enum SettingsPart {
     WirelessMirroring,
     Look,
     Permissions,
-    Preferences,
+    Alerts,
+    Sharing,
     Mirror,
     PcMode,
     Shortcuts,
@@ -27,10 +28,10 @@ pub enum SettingsPart {
 }
 
 impl SettingsPart {
-    pub const ALL: [SettingsPart; 17] = {
+    pub const ALL: [SettingsPart; 18] = {
         use SettingsPart::*;
         [
-            Phones, PhoneSetup, ControlPc, WirelessMirroring, Look, Permissions, Preferences, Mirror, PcMode, Shortcuts, Tools,
+            Phones, PhoneSetup, ControlPc, WirelessMirroring, Look, Permissions, Alerts, Sharing, Mirror, PcMode, Shortcuts, Tools,
             About, Connection, Picture, Font, Computer, Firewall,
         ]
     };
@@ -44,7 +45,8 @@ impl SettingsPart {
             SettingsPart::WirelessMirroring => "wireless",
             SettingsPart::Look => "appearance",
             SettingsPart::Permissions => "permissions",
-            SettingsPart::Preferences => "alerts",
+            SettingsPart::Alerts => "alerts",
+            SettingsPart::Sharing => "clipboard_autosync",
             SettingsPart::Mirror => "mirror",
             SettingsPart::Picture => "mirroring",
             SettingsPart::PcMode => "pcmode",
@@ -60,22 +62,23 @@ impl SettingsPart {
 
     fn title(self) -> &'static str {
         match self {
-            SettingsPart::Phones => "Phones and connection",
-            SettingsPart::PhoneSetup => "Set up the phone",
-            SettingsPart::ControlPc => "Control this computer",
-            SettingsPart::WirelessMirroring => "Wireless mirroring",
-            SettingsPart::Look => "Wallpaper & Style",
-            SettingsPart::Permissions => "Phone permissions",
-            SettingsPart::Preferences => "Preferences",
+            SettingsPart::Phones => "Your phones",
+            SettingsPart::PhoneSetup => "Set up your phone",
+            SettingsPart::ControlPc => "Let this phone control this computer",
+            SettingsPart::WirelessMirroring => "Screen over Wi-Fi",
+            SettingsPart::Look => "Theme and look",
+            SettingsPart::Permissions => "What the phone reports",
+            SettingsPart::Alerts => "Alerts and calls",
+            SettingsPart::Sharing => "Clipboard and files",
             SettingsPart::Mirror => "Mirror settings",
-            SettingsPart::Picture => "Mirror and camera quality",
+            SettingsPart::Picture => "Picture quality",
             SettingsPart::PcMode => "PC Mode settings",
             SettingsPart::Shortcuts => "Keyboard shortcuts",
-            SettingsPart::Tools => "Local tools",
+            SettingsPart::Tools => "Tool paths",
             SettingsPart::About => "About Conduit",
-            SettingsPart::Connection => "Connection mode",
+            SettingsPart::Connection => "Connect over",
             SettingsPart::Font => "Interface font",
-            SettingsPart::Computer => "This computer",
+            SettingsPart::Computer => "What works here",
             SettingsPart::Firewall => "Firewall",
         }
     }
@@ -85,16 +88,17 @@ impl SettingsPart {
             SettingsPart::Phones => "Pair, switch, unpair, connection mode",
             SettingsPart::PhoneSetup => "Everything the phone needs, in one go",
             SettingsPart::ControlPc => "Use the phone as touchpad and keyboard",
-            SettingsPart::WirelessMirroring => "Mirror over Wi-Fi without the cable",
-            SettingsPart::Look => "Pixel or Liquid Glass, colours, light and dark",
+            SettingsPart::WirelessMirroring => "The phone's screen and PC Mode without the cable",
+            SettingsPart::Look => "Light and dark, colours, wallpaper",
             SettingsPart::Permissions => "What Conduit may do on the phone",
-            SettingsPart::Preferences => "Clipboard, alerts, screenshots, Open at Login",
-            SettingsPart::Mirror => "Game controllers and stream numbers",
-            SettingsPart::Picture => "Size, frame rate, data rate, the phone's screen while mirroring",
+            SettingsPart::Alerts => "What shows here, and how",
+            SettingsPart::Sharing => "What is copied, and phone screenshots",
+            SettingsPart::Mirror => "Game controllers and numbers over the picture",
+            SettingsPart::Picture => "Size, smoothness, the phone's own screen meanwhile",
             SettingsPart::PcMode => "Desktop size, mouse buttons, what happens at the end",
             SettingsPart::Shortcuts => "See and change every shortcut",
             SettingsPart::Tools => "adb and scrcpy on this computer",
-            SettingsPart::About => "Version and licences",
+            SettingsPart::About => "Version and what's new",
             SettingsPart::Connection => "Automatic, only the cable or only Wi-Fi",
             SettingsPart::Font => "The typeface of Conduit's windows",
             SettingsPart::Computer => "What is installed here and what is missing",
@@ -110,9 +114,10 @@ impl SettingsPart {
             SettingsPart::WirelessMirroring => "wifi",
             SettingsPart::Look => "palette",
             SettingsPart::Permissions => "verified_user",
-            SettingsPart::Preferences => "tune",
+            SettingsPart::Alerts => "notifications",
+            SettingsPart::Sharing => "content_paste",
             SettingsPart::Mirror => "sports_esports",
-            SettingsPart::Picture => "photo_camera",
+            SettingsPart::Picture => "tune",
             SettingsPart::PcMode => "desktop_windows",
             SettingsPart::Shortcuts => "keyboard",
             SettingsPart::Tools => "terminal",
@@ -126,22 +131,23 @@ impl SettingsPart {
 
     fn keywords(self) -> &'static str {
         match self {
-            SettingsPart::Phones => "device pairing unpair usb wifi bluetooth router lan auto connect",
+            SettingsPart::Phones => "phones and connection device pairing unpair usb wifi bluetooth router lan auto connect",
             SettingsPart::PhoneSetup => "permissions grant automatic accessibility notification access",
             SettingsPart::ControlPc => "remote pc touchpad trackpad keyboard media screen",
-            SettingsPart::WirelessMirroring => "scrcpy adb 5555 arm disarm wireless debugging",
-            SettingsPart::Look => "theme appearance dark light accent monet wallpaper now playing glass transparency tint seed dynamic",
-            SettingsPart::Permissions => "notification access all files access battery restricted settings",
-            SettingsPart::Preferences => "auto sync clipboard toast sensitive privacy screenshot handoff login startup double tap",
+            SettingsPart::WirelessMirroring => "wireless mirroring scrcpy adb 5555 arm disarm wireless debugging",
+            SettingsPart::Look => "wallpaper & style theme appearance dark mode light mode night accent monet liquid glass now playing transparency tint seed dynamic",
+            SettingsPart::Permissions => "phone permissions notification access all files access battery restricted settings",
+            SettingsPart::Alerts => "preferences notifications toast sensitive privacy incoming call",
+            SettingsPart::Sharing => "auto sync clipboard copy paste screenshot handoff",
             SettingsPart::Mirror => "game mode controller gamepad joystick stream numbers latency delay",
-            SettingsPart::Picture => "fps frame rate bit rate preset resolution camera webcam stay awake screen off",
-            SettingsPart::PcMode => "desktop dex resolution density right click keep apps running",
+            SettingsPart::Picture => "mirror fps frame rate bit rate bitrate preset resolution camera webcam stay awake screen off",
+            SettingsPart::PcMode => "desktop samsung dex resolution density text and window size monocle master stack tiling arrange windows true mouse right click keep apps running",
             SettingsPart::Shortcuts => "hotkey keys rebind",
-            SettingsPart::Tools => "path version",
+            SettingsPart::Tools => "local tools adb scrcpy path version",
             SettingsPart::About => "version update licence privacy",
-            SettingsPart::Connection => "usb cable wifi route transport",
+            SettingsPart::Connection => "connection mode usb cable wifi route transport",
             SettingsPart::Font => "typeface text letters inter",
-            SettingsPart::Computer => "health install tray keyring fuse webcam",
+            SettingsPart::Computer => "this computer login startup health install tray keyring fuse webcam",
             SettingsPart::Firewall => "ufw firewalld port blocked qr",
         }
     }
@@ -161,6 +167,7 @@ pub enum Act {
     SendToPhone,
     RecentClips,
     WhatsNew,
+    Help,
     Quit,
 }
 
@@ -235,16 +242,18 @@ pub struct Situation {
     pub ringing: bool,
     pub has_paired_phone: bool,
     pub pairing: bool,
+    /// What everything that goes through adb waits for, in a few words.
+    pub adb_waits: Option<&'static str>,
     pub other_phones: Vec<OtherPhone>,
 }
 
 fn page(s: Section) -> Option<(ShortcutAction, &'static str)> {
     Some(match s {
-        Section::Home => (ShortcutAction::ShowHome, "The phone at a glance, Now Playing, quick controls"),
+        Section::Home => (ShortcutAction::ShowHome, "The phone at a glance"),
         Section::Files => (ShortcutAction::ShowFiles, "Browse, search, upload and download"),
         Section::Apps => (ShortcutAction::ShowApps, "Open, install and remove the phone's apps"),
         Section::Alerts => (ShortcutAction::ShowAlerts, "The phone's notifications"),
-        Section::Mirror => (ShortcutAction::ShowMirror, "Screen, camera and PC Mode"),
+        Section::Mirror => (ShortcutAction::ShowMirror, "The phone's screen, PC Mode and camera"),
         Section::Activity => (ShortcutAction::ShowActivity, "What was sent, received and captured"),
         _ => return None,
     })
@@ -258,12 +267,20 @@ pub fn commands(
 ) -> Vec<SearchCommand> {
     use ShortcutAction::*;
     let shortcut = |a: ShortcutAction, title: &str, subtitle: &str| {
-        // Words this bar has always known, beside those of the shortcut editor.
+        // Everyday words, and those these things had before, beside the shortcut editor's.
         let more = match a {
-            ToggleMirror => "cast",
-            TogglePcMode => "dex",
-            ToggleCamera => "webcam video",
+            ShowHome => "start overview music player now playing quick controls battery",
+            ShowFiles => "photos pictures videos music documents downloads folder upload send",
+            ShowApps => "apk install app file uninstall remove games",
+            ShowAlerts => "sms text message messages otp code whatsapp chat",
+            ShowMirror => "mirror & camera phone screen",
+            ToggleMirror => "mirror mirroring cast share display control",
+            TogglePcMode => "start open samsung dex desktop mode windows taskbar",
+            ToggleCamera => "webcam video photo",
             ToggleClipboardSync => "autosync",
+            ToggleMount => "eject unmount folder disk drive usb file explorer nautilus dolphin",
+            CycleRinger => "volume silent mute vibrate loud",
+            PhoneSwitcher => "pair connection",
             _ => "",
         };
         let words = format!("{} {} {more}", a.title(), a.keywords().join(" "));
@@ -275,17 +292,13 @@ pub fn commands(
     let mut list: Vec<SearchCommand> =
         Section::ALL.iter().filter_map(|s| page(*s).map(|(a, sub)| shortcut(a, s.title(), sub))).collect();
     list.extend([
-        shortcut(ToggleMirror, pick(now.mirroring, "Stop mirroring", "Mirror the phone's screen"), "The phone in a window"),
-        shortcut(TogglePcMode, pick(now.pc_mode_active, "Stop PC Mode", "Start PC Mode"), "The phone as a desktop"),
-        shortcut(
-            ToggleCamera,
-            pick(now.camera_running, "Stop the phone's camera", "Show the phone's camera"),
-            "Live picture in a window",
-        ),
+        shortcut(ToggleMirror, pick(now.mirroring, "Close phone screen", "Phone screen"), "See and use it here"),
+        shortcut(TogglePcMode, pick(now.pc_mode_active, "Close PC Mode", "PC Mode"), "Phone apps on a desktop"),
+        shortcut(ToggleCamera, pick(now.camera_running, "Close phone camera", "Phone camera"), "As a picture or webcam"),
         SearchCommand::new(
             Act::Connect,
             pick(now.connected, "Disconnect", "Connect"),
-            pick(now.connected, "End the link to the phone", "Start the link to the paired phone"),
+            pick(now.connected, "Until you connect again", "Look for the paired phone"),
             "link",
             "connect disconnect link tunnel",
         )
@@ -297,21 +310,21 @@ pub fn commands(
             .keys(p.shortcut.and_then(&keys))
     }));
     list.extend([
-        shortcut(PhoneSwitcher, "Phones", "Switch, rename, add or unpair"),
+        shortcut(PhoneSwitcher, "Phones", "Switch, rename or unpair"),
         SearchCommand::new(
             Act::Ring,
-            pick(now.ringing, "Stop ringing", "Ring the phone"),
-            pick(now.ringing, "The phone is ringing: silence it", "Make a sound to find it"),
+            pick(now.ringing, "Stop ringing", "Ring phone"),
+            pick(now.ringing, "The phone is ringing", "Find it by its sound"),
             "ring_volume",
-            "find lost sound silence",
+            "find my phone lost where is locate make a sound silence",
         )
         .enabled(now.connected),
         SearchCommand::new(
             Act::SendToPhone,
-            "Send a link or file to the phone",
-            "Opens from a notification there",
+            "Send to phone",
+            "A file or a link",
             "upload_file",
-            "share url upload",
+            "share url upload push photo",
         )
         .enabled(now.connected),
         SearchCommand::new(
@@ -319,21 +332,21 @@ pub fn commands(
             "Recent clips",
             "What went over the clipboard in the last hour",
             "content_paste_search",
-            "clipboard history copy paste",
+            "clipboard history copy paste push pull",
         ),
         shortcut(
             ToggleClipboardSync,
-            pick(now.clipboard_sync, "Turn clipboard sync off", "Turn clipboard sync on"),
+            pick(now.clipboard_sync, "Turn the shared clipboard off", "Turn the shared clipboard on"),
             "Copies travel between this computer and the phone",
         ),
         shortcut(
             ToggleMount,
-            pick(now.mounted, "Remove the phone from the file manager", "Show the phone in the file manager"),
-            "Its files as a disk",
+            pick(now.mounted, "Hide from Files", "Show in Files"),
+            "The phone as a folder",
         ),
         shortcut(TakeScreenshot, "Take a screenshot of the phone", "Goes to this computer's clipboard"),
         shortcut(TogglePhoneScreenOff, "Phone screen on or off", "Mirroring goes on"),
-        SearchCommand::new(Act::PairQr, "Add a phone", "Show a QR code for it to scan", "qr_code", "pair new another")
+        SearchCommand::new(Act::PairQr, "Pair a phone", "Show a QR code for it to scan", "qr_code", "add new another")
             .enabled(!now.pairing),
         SearchCommand::new(Act::PairCode, "Pair with a code", "Paste the code the phone shows", "password", "add new phone")
             .enabled(!now.pairing),
@@ -348,7 +361,7 @@ pub fn commands(
         own(RefreshView, "Load this page again"),
         // Not on the Mac.
         own(MirrorFullscreen, "The phone's picture on the whole screen"),
-        own(MirrorStats, "Numbers of the running stream"),
+        own(MirrorStats, "Numbers over the running picture"),
         own(MirrorKeyboardCapture, "While mirroring, or back to this computer"),
         shortcut(OpenSettings, "Settings", "Everything that can be changed"),
     ]);
@@ -364,21 +377,37 @@ pub fn commands(
         "changelog changes release notes version",
     );
     list.push(news.quiet());
+    list.push(SearchCommand::new(
+        Act::Help,
+        "Help",
+        "When something doesn't work, and how things are done",
+        "help",
+        "problem trouble not working doesn't connect support question manual how to language english",
+    ));
     list.push(SearchCommand::new(Act::Quit, "Quit Conduit", "Disconnect and close the app", "close", "exit").quiet());
     list
 }
 
 /// Why a command that is off can't be used.
-pub fn reason(command: &SearchCommand, connected: bool) -> &'static str {
+pub fn reason(command: &SearchCommand, now: &Situation) -> &'static str {
+    use ShortcutAction::*;
+    let by_adb = matches!(
+        command.act,
+        Act::Shortcut(
+            TogglePcMode | TakeScreenshot | TogglePhoneScreenOff | ToggleWifi | ToggleMobileData | ToggleBluetooth | ToggleDoNotDisturb
+                | CycleRinger | ToggleLocation
+        )
+    );
     match command.act {
         Act::Connect => "Pair a phone first",
         Act::PairQr | Act::PairCode => "Pairing is already open",
-        _ if connected => "Not possible right now",
-        _ => "Connect the phone first",
+        _ if !now.connected => "Connect the phone first",
+        _ if by_adb => now.adb_waits.unwrap_or("Not possible right now"),
+        _ => "Not possible right now",
     }
 }
 
-/// Commands that contain every word of `query`: titles that start with it first, then titles with a
+/// Commands that contain every word of `query`: the title itself first, titles that start with it, then titles with a
 /// word that does, then the rest. Without a query, everything but the quiet ones.
 pub fn results<'a>(query: &str, commands: &'a [SearchCommand]) -> Vec<&'a SearchCommand> {
     let query = query.to_lowercase();
@@ -389,22 +418,63 @@ pub fn results<'a>(query: &str, commands: &'a [SearchCommand]) -> Vec<&'a Search
     let whole = words.join(" ");
     let rank = |c: &SearchCommand| {
         let title = c.title.to_lowercase();
-        if title.starts_with(&whole) {
+        if title == whole {
             return 0;
+        }
+        if title.starts_with(&whole) {
+            return 1;
         }
         let parts: Vec<&str> = title.split(|ch: char| !ch.is_alphanumeric()).collect();
         if words.iter().all(|w| parts.iter().any(|p| p.starts_with(w))) {
-            return 1;
+            return 2;
         }
         if words.iter().all(|w| title.contains(w)) {
-            2
-        } else {
             3
+        } else {
+            4
         }
     };
     let mut hits: Vec<&SearchCommand> = commands.iter().filter(|c| words.iter().all(|w| c.haystack.contains(w))).collect();
     hits.sort_by_key(|c| rank(c));
     hits
+}
+
+/// How many letters differ, at most.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let here = (before + usize::from(x != *y)).min(row[j] + 1).min(row[j + 1] + 1);
+            before = std::mem::replace(&mut row[j + 1], here);
+        }
+    }
+    row[b.len()]
+}
+
+/// Whether `word` is a slip of the finger away from `known`, or from how `known` begins.
+fn resembles(word: &str, known: &str) -> bool {
+    let n = word.chars().count();
+    let begin: String = known.chars().take(n).collect();
+    let slips = if n < 4 { 0 } else if n < 7 { 1 } else { 2 };
+    distance(word, known).min(distance(word, &begin)) <= slips
+}
+
+/// What comes closest when nothing has every word: three at most, and always Help.
+pub fn closest<'a>(query: &str, commands: &'a [SearchCommand]) -> Vec<&'a SearchCommand> {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split(|ch: char| !ch.is_alphanumeric()).filter(|w| w.chars().count() > 2).collect();
+    let score = |c: &SearchCommand| -> usize {
+        let has = |text: &str, w: &str| text.split(|ch: char| !ch.is_alphanumeric()).any(|k| k == w || resembles(w, k));
+        let title = c.title.to_lowercase();
+        words.iter().map(|w| if has(&title, w) { 3 } else { usize::from(has(&c.haystack, w)) }).sum()
+    };
+    let help = commands.iter().filter(|c| c.act == Act::Help);
+    let mut near: Vec<(usize, &SearchCommand)> =
+        commands.iter().filter(|c| c.act != Act::Help).map(|c| (score(c), c)).filter(|(n, _)| *n > 0).collect();
+    near.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    near.into_iter().take(3).map(|(_, c)| c).chain(help).collect()
 }
 
 #[cfg(test)]
@@ -444,7 +514,7 @@ mod tests {
         let list = plain();
         let all = results("", &list);
         let pages: Vec<&str> = all.iter().take(6).map(|c| c.title.as_str()).collect();
-        assert_eq!(pages, ["Home", "Files", "Apps", "Alerts", "Mirror & Camera", "Activity"]);
+        assert_eq!(pages, Section::ALL.map(Section::title));
         assert_eq!(all[0].keys.as_deref(), Some("Ctrl+1"));
         assert!(!all.iter().any(|c| matches!(c.act, Act::Settings(_))));
         assert_eq!(results("   ", &list), all);
@@ -481,23 +551,24 @@ mod tests {
 
     #[test]
     fn every_part_of_settings_is_a_real_one() {
-        let mut parts: Vec<&str> = SettingsPart::ALL.iter().map(|p| p.id()).collect();
-        let mut panels = crate::ui::settings::PANELS.to_vec();
-        parts.sort_unstable();
-        panels.sort_unstable();
-        assert_eq!(parts, panels);
+        use crate::ui::settings::{INDEX, PANELS};
+        let parts: Vec<&str> = SettingsPart::ALL.iter().map(|p| p.id()).collect();
+        assert!(PANELS.iter().all(|p| parts.contains(p)));
+        for id in parts {
+            assert!(PANELS.contains(&id) || INDEX.iter().any(|e| e.id == id), "{id}");
+        }
     }
 
     #[test]
     fn the_best_title_wins() {
-        assert_eq!(first("mirror").as_deref(), Some("Mirror & Camera"));
+        assert_eq!(first("mirror").as_deref(), Some(Section::Mirror.title()));
         assert_eq!(first("sett").as_deref(), Some("Settings"));
-        assert_eq!(first("set up").as_deref(), Some("Set up the phone"));
-        assert_eq!(titles("glass", &plain()), ["Wallpaper & Style"]);
-        assert_eq!(first("add phone").as_deref(), Some("Add a phone"));
-        assert_eq!(titles("Ctrl+M", &plain()), ["Mirror the phone's screen"]);
+        assert_eq!(first("set up").as_deref(), Some("Set up your phone"));
+        assert_eq!(titles("glass", &plain()), ["Theme and look"]);
+        assert_eq!(first("add phone").as_deref(), Some("Pair a phone"));
+        assert_eq!(titles("Ctrl+M", &plain()), ["Phone screen"]);
         assert!(titles("QUICK wifi", &plain()).is_empty(), "every word must be found");
-        assert!(titles("Wi-Fi", &plain()).contains(&"Toggle Phone Wi-Fi".to_owned()));
+        assert!(titles("Wi-Fi", &plain()).contains(&"Phone's Wi-Fi on or off".to_owned()));
         assert!(titles("nothing like this", &plain()).is_empty());
     }
 
@@ -541,13 +612,13 @@ mod tests {
         });
         let on = titles("", &list);
         for (a, b) in [
-            ("Mirror the phone's screen", "Stop mirroring"),
-            ("Start PC Mode", "Stop PC Mode"),
-            ("Show the phone's camera", "Stop the phone's camera"),
-            ("Ring the phone", "Stop ringing"),
+            ("Phone screen", "Close phone screen"),
+            ("PC Mode", "Close PC Mode"),
+            ("Phone camera", "Close phone camera"),
+            ("Ring phone", "Stop ringing"),
             ("Connect", "Disconnect"),
-            ("Show the phone in the file manager", "Remove the phone from the file manager"),
-            ("Turn clipboard sync on", "Turn clipboard sync off"),
+            ("Show in Files", "Hide from Files"),
+            ("Turn the shared clipboard on", "Turn the shared clipboard off"),
         ] {
             assert!(off.iter().any(|t| t == a) && !off.iter().any(|t| t == b), "{a}");
             assert!(on.iter().any(|t| t == b) && !on.iter().any(|t| t == a), "{b}");
@@ -576,10 +647,63 @@ mod tests {
     #[test]
     fn what_is_off_says_why() {
         let list = plain();
-        let why = |act: Act, connected| list.iter().find(|c| c.act == act).map(|c| reason(c, connected));
-        assert_eq!(why(Act::Connect, false), Some("Pair a phone first"));
-        assert_eq!(why(Act::PairQr, false), Some("Pairing is already open"));
-        assert_eq!(why(Act::Ring, false), Some("Connect the phone first"));
-        assert_eq!(why(Act::Shortcut(ShortcutAction::TogglePcMode), true), Some("Not possible right now"));
+        let why = |act: Act, now: &Situation| list.iter().find(|c| c.act == act).map(|c| reason(c, now));
+        let (away, mut here) = (Situation::default(), Situation { connected: true, ..Default::default() });
+        assert_eq!(why(Act::Connect, &away), Some("Pair a phone first"));
+        assert_eq!(why(Act::PairQr, &away), Some("Pairing is already open"));
+        assert_eq!(why(Act::Ring, &away), Some("Connect the phone first"));
+        // The next step, not that there is one.
+        here.adb_waits = Some("Plug in the cable once");
+        for a in [ShortcutAction::TogglePcMode, ShortcutAction::TakeScreenshot, ShortcutAction::CycleRinger] {
+            assert_eq!(why(Act::Shortcut(a), &here), Some("Plug in the cable once"));
+            assert_eq!(why(Act::Shortcut(a), &away), Some("Connect the phone first"));
+        }
+        assert_eq!(why(Act::Shortcut(ShortcutAction::MirrorStats), &here), Some("Not possible right now"));
+    }
+
+    #[test]
+    fn everyday_words_lead_somewhere() {
+        use ShortcutAction::*;
+        let list = plain();
+        for (query, act) in [
+            ("photos", Act::Shortcut(ShowFiles)),
+            ("music", Act::Shortcut(ShowHome)),
+            ("dark mode", Act::Settings(SettingsPart::Look)),
+            ("find my phone", Act::Ring),
+            ("sms", Act::Shortcut(ShowAlerts)),
+            ("text message", Act::Shortcut(ShowAlerts)),
+            ("volume", Act::Shortcut(CycleRinger)),
+            ("language", Act::Help),
+            ("samsung dex", Act::Shortcut(TogglePcMode)),
+            ("desktop", Act::Shortcut(TogglePcMode)),
+            ("webcam", Act::Shortcut(ToggleCamera)),
+            ("help", Act::Help),
+            ("apk", Act::Shortcut(ShowApps)),
+            ("mount", Act::Shortcut(ToggleMount)),
+            ("eject", Act::Shortcut(ToggleMount)),
+            ("handoff", Act::Settings(SettingsPart::Sharing)),
+            ("density", Act::Settings(SettingsPart::PcMode)),
+            ("monocle", Act::Settings(SettingsPart::PcMode)),
+            ("mirror", Act::Shortcut(ToggleMirror)),
+        ] {
+            assert!(results(query, &list).iter().any(|c| c.act == act), "{query}");
+        }
+        for (query, first) in [("photos", "Files"), ("find my phone", "Ring phone"), ("dark mode", "Theme and look"), ("help", "Help"), ("samsung dex", "PC Mode"), ("sms", "Alerts")] {
+            assert_eq!(titles(query, &list).first().map(String::as_str), Some(first), "{query}");
+        }
+    }
+
+    #[test]
+    fn nothing_found_still_leads_on() {
+        let list = plain();
+        let near = |q: &str| closest(q, &list).iter().map(|c| c.title.clone()).collect::<Vec<_>>();
+        assert_eq!(near("camra")[0], "Phone camera");
+        assert_eq!(near("setings")[0], "Settings");
+        assert_eq!(near("bluetoth headset")[0], ShortcutAction::ToggleBluetooth.title());
+        for q in ["qqqq", "camra", "the of", ""] {
+            let hits = near(q);
+            assert!(hits.last().is_some_and(|t| t == "Help") && hits.len() <= 4, "{q}: {hits:?}");
+        }
+        assert_eq!(near("qqqq"), ["Help"]);
     }
 }

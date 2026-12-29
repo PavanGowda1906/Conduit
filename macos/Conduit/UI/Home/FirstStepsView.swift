@@ -77,11 +77,11 @@ struct FirstStepsView: View {
             default:
                 Text("\(row.step.rawValue + 1)")
                     .font(PixelTypography.numeric(15, weight: .semibold))
-                    .foregroundStyle(row.progress == .now ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                    .foregroundStyle(row.progress == .now ? palette.strong.text : palette.onSurfaceVariant)
             }
         }
         .frame(width: 40, height: 40)
-        .background(row.progress == .now && !row.isProblem ? palette.primaryContainer : palette.surfaceContainerLow, in: Circle())
+        .background(row.progress == .now && !row.isProblem ? palette.strong.color : palette.surfaceContainerLow, in: Circle())
         .accessibilityLabel(row.progress == .done ? "Done" : "Step \(row.step.rawValue + 1)")
     }
 
@@ -171,7 +171,7 @@ struct FirstStepsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     numbered(["Scan this code with the phone's camera, download Conduit-Companion and open it to install.",
                               "Put the phone on the same Wi-Fi as this Mac.",
-                              "Open Conduit on the phone, tap Pair with your computer and scan the pairing code."])
+                              "Open Conduit on the phone, tap Scan the code and point the phone at the pairing code."])
                     quietText("Android then asks you for each permission on the phone. With the cable, this Mac does that for you.")
                     PixelPillButton(env.pairing.isPairing ? "Pairing…" : "Show the pairing code", icon: "qr_code_2", role: .primary, height: 38) {
                         env.pairing.presentQrPairing()
@@ -192,15 +192,19 @@ struct PhoneReadyCard: View {
     let phone: String
     /// The phone's own switch for calls; nil while it has not said.
     let calls: Bool?
+    @State private var showsAll = false
 
     var body: some View {
         let card = PhoneReady(phone: phone, granted: ready.granted, isAway: ready.isAway, isBusy: ready.isBusy,
                               kind: ready.kind, asked: ready.asked, calls: calls,
                               staysAllowed: ready.staysAllowed, staysTrouble: ready.staysTrouble)
+        let lines = showsAll ? card.lines : card.open
+        // Done, the one row has the button that shows them.
+        let hasMore = card.lines.count > card.open.count && !card.isDone
         PixelSegmentedGroup {
-            PixelGroupRow(position: card.lines.isEmpty ? .single : .first) { head(card) }
-            ForEach(card.lines) { line in
-                PixelGroupRow(position: line.id == card.lines.last?.id ? .last : .middle) {
+            PixelGroupRow(position: lines.isEmpty && !hasMore ? .single : .first) { head(card) }
+            ForEach(lines) { line in
+                PixelGroupRow(position: line.id == lines.last?.id && !hasMore ? .last : .middle) {
                     row(symbol(line.mark), stands: line.mark == .yourYes || line.mark == .onPhone) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(line.title)
@@ -210,10 +214,19 @@ struct PhoneReadyCard: View {
                         }
                         .accessibilityElement(children: .combine)
                         if let button = line.button {
-                            PixelPillButton(button, role: .tonal, height: 32) { ready.keepAllowed() }
+                            PixelPillButton(button, role: .surface, height: 32) { ready.keepAllowed() }
                                 .disabled(ready.isBusy)
                                 .padding(.top, 4)
                         }
+                    }
+                }
+            }
+            if hasMore {
+                PixelGroupRow(position: .last) {
+                    HStack {
+                        detail(card.works ?? "There is more about this phone", stands: false)
+                        Spacer(minLength: 12)
+                        HomeTextButton(title: showsAll ? "Show fewer" : "Show all", isFilled: true) { toggleAll() }
                     }
                 }
             }
@@ -229,43 +242,61 @@ struct PhoneReadyCard: View {
         }
     }
 
+    private func toggleAll() { withAnimation(PixelMotion.defaultSpatial) { showsAll.toggle() } }
+
+    @ViewBuilder
     private func head(_ card: PhoneReady) -> some View {
-        row(card.isDone ? "check_circle" : "smartphone", stands: true) {
-            Text(card.title)
-                .font(PixelTypography.titleMedium)
-                .foregroundStyle(palette.onSurface)
-                .accessibilityAddTraits(.isHeader)
-            detail(card.detail, stands: false)
-            ForEach(Array(card.toDo.enumerated()), id: \.offset) { index, line in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(index + 1).")
-                        .font(PixelTypography.numeric(13, weight: .medium))
-                        .foregroundStyle(palette.onSurfaceVariant)
-                    detail(line, stands: true)
+        if card.isDone {
+            HStack(alignment: .center, spacing: 10) {
+                row("check_circle", stands: true) { headline(card) }
+                if card.lines.count > card.open.count {
+                    PixelPillButton(showsAll ? "Show fewer" : "Show all", role: .surface, height: 38) { toggleAll() }
                 }
+                PixelPillButton("Done", role: .primary, height: 38) { close() }
             }
-            HStack(spacing: 10) {
-                if let button = card.button {
-                    PixelPillButton(ready.isBusy ? "Setting up…" : button, icon: "touch_app", role: .primary, height: 38) {
-                        ready.allowEverything()
+        } else {
+            row("smartphone", stands: true) {
+                headline(card)
+                ForEach(Array(card.toDo.enumerated()), id: \.offset) { index, line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(index + 1).")
+                            .font(PixelTypography.numeric(13, weight: .medium))
+                            .foregroundStyle(palette.onSurfaceVariant)
+                        detail(line, stands: true)
                     }
-                    .disabled(ready.isBusy)
                 }
-                PixelPillButton(card.isDone ? "Done" : "Not now", role: card.isDone ? .primary : .tonal, height: 38) {
-                    withAnimation(PixelMotion.defaultSpatial) { ready.close() }
+                HStack(spacing: 10) {
+                    if let button = card.button {
+                        PixelPillButton(ready.isBusy ? "Setting up…" : button, icon: "touch_app", role: .primary, height: 38) {
+                            ready.allowEverything()
+                        }
+                        .disabled(ready.isBusy)
+                    }
+                    PixelPillButton("Not now", role: .surface, height: 38) { close() }
+                    if ready.isBusy { ProgressView().controlSize(.small) }
                 }
-                if ready.isBusy { ProgressView().controlSize(.small) }
+                .padding(.top, 6)
             }
-            .padding(.top, 6)
         }
     }
+
+    @ViewBuilder
+    private func headline(_ card: PhoneReady) -> some View {
+        Text(card.title)
+            .font(PixelTypography.titleMedium)
+            .foregroundStyle(palette.onSurface)
+            .accessibilityAddTraits(.isHeader)
+        detail(card.detail, stands: false)
+    }
+
+    private func close() { withAnimation(PixelMotion.defaultSpatial) { ready.close() } }
 
     private func row(_ icon: String, stands: Bool, @ViewBuilder _ words: () -> some View) -> some View {
         HStack(alignment: .top, spacing: 14) {
             PixelIcon(icon, size: 19, isFilled: stands)
-                .foregroundStyle(stands ? palette.onPrimaryContainer : palette.primary)
+                .foregroundStyle(stands ? palette.strong.text : palette.primary)
                 .frame(width: 36, height: 36)
-                .background(stands ? palette.primaryContainer : palette.surfaceContainerLow, in: Circle())
+                .background(stands ? palette.strong.color : palette.surfaceContainerLow, in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4, content: words)
                 .frame(minHeight: 36, alignment: .center)

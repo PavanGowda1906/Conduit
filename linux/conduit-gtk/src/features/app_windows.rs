@@ -337,7 +337,7 @@ impl AppWindows {
         );
     }
 
-    fn label(&self, package: &str) -> String {
+    pub fn label(&self, package: &str) -> String {
         self.labels.borrow().get(package).filter(|l| !l.trim().is_empty()).cloned().unwrap_or_else(|| package.to_owned())
     }
 
@@ -396,7 +396,7 @@ impl AppWindows {
         };
         // USB, or the armed encrypted Wi-Fi bridge (same target as Mirror and App Windows).
         let Some(serial) = crate::scrcpy_ui::get(&self.ctx).stream_target() else {
-            return refused("Opening apps on the phone needs USB, or Wireless scrcpy armed for Wi-Fi".to_owned());
+            return refused("Opening apps on the phone needs the cable, or Screen over Wi-Fi turned on in Settings".to_owned());
         };
         self.ctx.hub.spawn(
             async move {

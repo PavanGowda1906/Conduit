@@ -628,6 +628,15 @@ Resumed activities in task display areas (from top to bottom):
 ";
 
     #[test]
+    fn a_page_of_settings_that_an_app_opened_is_a_window_too() {
+        let line = "RootTask id=7 bounds=[0,0][9,9] displayId=2 userId=0
+  taskId=7: com.android.settings/com.android.settings.Settings$WifiSettingsActivity bounds=[0,0][9,9] userId=0 visible=true
+";
+        let tasks = parser::parse_stack_list(line);
+        assert_eq!(tasks.iter().map(PhoneTask::package).collect::<Vec<_>>(), ["com.android.settings"]);
+    }
+
+    #[test]
     fn stack_list() {
         let tasks = parser::parse_stack_list(STACK);
         assert_eq!(tasks.len(), 4);

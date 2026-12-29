@@ -53,6 +53,7 @@ use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::features::app_windows::Orientation;
 use crate::ui::alerts::{confirm, one_phone, Link, OfflineView};
+use crate::ui::phonefs::open_on;
 use crate::ui::Ctx;
 use adw::prelude::*;
 use catalog::*;
@@ -67,38 +68,35 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Icon sizes: cards, the confirm dialog, the details sheet.
-const CARD_ICON: i32 = 52;
+const CARD_ICON: i32 = 56;
 const ROW_ICON: i32 = 40;
 const SHEET_ICON: i32 = 72;
 /// Page margins, and half the space between two cards (it surrounds every card).
 const MARGIN: i32 = 28;
 const NARROW_MARGIN: i32 = 16;
-const HALF_GAP: i32 = 7;
+const HALF_GAP: i32 = 4;
 
 /// The chips, in the order of `FILTER_*`: name and tooltip.
 const CHIPS: [(&str, &str); 4] = [
     ("All", "Every app that can be opened"),
-    ("User Apps", "Apps you installed"),
-    ("System Apps", "Preinstalled apps such as Settings, Camera and Files"),
+    ("Your apps", "Apps you installed"),
+    ("System apps", "Preinstalled apps such as Settings, Camera and Files"),
     ("Running", "Apps open in a window on this computer"),
 ];
 
 /// A button action on the page.
 type PageAction = Box<dyn Fn(&Rc<Page>)>;
 
-/// One app's card. The grid reuses a card for another app as it scrolls.
+/// One app: its icon and name. The grid reuses a card for another app as it scrolls.
 struct Card {
     package: RefCell<String>,
-    root: gtk::Box,
+    root: gtk::Overlay,
     icon: gtk::Box,
     /// Whether `icon` holds the real launcher icon.
     real: Cell<bool>,
-    running: gtk::Box,
-    system: gtk::Label,
     pin: gtk::Widget,
     title: gtk::Label,
     line: gtk::Label,
-    open: PillButton,
     more: gtk::Button,
 }
 
@@ -148,7 +146,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 
     // ---- Search and Install APK ----
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search installed apps or packages…"));
+    search.set_placeholder_text(Some("Search apps"));
     search.set_hexpand(true);
     search.set_width_chars(6);
     search.set_tooltip_text(Some("Enter opens the first match"));
@@ -164,9 +162,9 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     field.set_hexpand(true);
     field.append(&search);
     field.append(&hint);
-    let install = PillButton::new("upload_file", "Install APK", Role::Primary).button;
+    let install = PillButton::new("upload_file", "Install an app file", Role::Tonal).button;
     install.set_tooltip_text(Some(
-        "Install or update an .apk on the phone (needs USB or Wireless scrcpy). You can also drop .apk files anywhere on this page.",
+        "Puts an .apk file on the phone. You can also drop it anywhere on this page",
     ));
     let tools = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     tools.add_css_class("ap-tools");
@@ -217,8 +215,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     // ---- The cards ----
     let list = gtk::StringList::new(&[]);
     let grid = gtk::GridView::new(Some(gtk::NoSelection::new(Some(list.clone()))), None::<gtk::SignalListItemFactory>);
+    set_accessible_label(&grid, "Apps", false);
     grid.add_css_class("ap-grid");
-    grid.set_max_columns(12);
+    grid.set_max_columns(16);
+    grid.set_single_click_activate(true);
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_vexpand(true);
@@ -346,7 +346,7 @@ impl Page {
         click(install, |p| p.cat.choose_apks());
         click(&self.refresh, |p| p.cat.refresh());
         click(&self.job.close, |p| p.cat.dismiss_job());
-        click(&self.sort, |p| popup(&p.sort_menu(), p.sort.upcast_ref(), None));
+        click(&self.sort, |p| open_on(&p.sort_menu(), p.sort.upcast_ref(), None));
         for (i, c) in self.chips.iter().enumerate() {
             let weak = Rc::downgrade(self);
             c.button.connect_toggled(move |b| {
@@ -452,26 +452,26 @@ impl Page {
                 return self.body.set_visible_child_name("offline");
             }
             if let Some(e) = self.error.borrow().as_deref() {
-                return self.show_status("warning", "Couldn't Load Apps", e, Some("Try again"));
+                return self.show_status("warning", "The apps didn't load", e, Some("Try again"));
             }
             if loading || self.loaded_for.borrow().is_none() {
-                return self.show_status("", "", "Loading phone apps…", None);
+                return self.show_status("", "", "Loading the phone's apps…", None);
             }
-            return self.show_status(sym::APPS, "No Apps Found", "Tap Refresh to load phone apps.", None);
+            return self.show_status(sym::APPS, "No apps", "The phone named none.", Some("Try again"));
         }
         if query.is_empty() {
             let running = self.cat.filter.get() == FILTER_RUNNING;
             let (title, body) = if running {
-                ("No App Windows Open", "Open an app from the list in its own window, and it shows up here.")
+                ("No app is open here", "Click an app to open it in its own window.")
             } else {
-                ("No Apps Found", "Choose All to see every app.")
+                ("No apps", "The phone has none of this kind.")
             };
             return self.show_status(sym::APPS, title, body, None);
         }
         if self.hidden_by_filter(&query) {
-            self.show_status(sym::SEARCH, "No Matching Apps", "Another app on the phone matches.", Some("Search all apps"));
+            self.show_status(sym::SEARCH, "Nothing found", "Another app on the phone matches.", Some("Search all apps"));
         } else {
-            self.show_status(sym::SEARCH, "No Matching Apps", "Try a different search term.", None);
+            self.show_status(sym::SEARCH, "Nothing found", "No app has this name.", None);
         }
     }
 
@@ -557,6 +557,7 @@ impl Page {
             let Some(card) = p.cards.borrow().get(li).map(Rc::clone) else { return };
             if let Some(a) = p.app(&package) {
                 li.set_accessible_label(display_name(&a));
+                li.set_accessible_description("Opens in a window");
             }
             if card.package.replace(package.clone()) != package {
                 card.real.set(false);
@@ -574,97 +575,66 @@ impl Page {
     }
 
     fn new_card(self: &Rc<Self>) -> Rc<Card> {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 16);
-        root.add_css_class("ap-card");
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        col.add_css_class("ap-card");
         // Columns are as many as fit at this width.
-        root.set_size_request(250, -1);
-
+        col.set_size_request(104, -1);
         let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         icon.set_size_request(CARD_ICON, CARD_ICON);
-        let running = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        running.add_css_class("ap-tag");
-        running.add_css_class("ap-running");
-        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        dot.add_css_class("ap-dot");
-        dot.set_valign(gtk::Align::Center);
-        running.append(&dot);
-        running.append(&text("Running", &[]));
-        let system = text("System", &["ap-tag"]);
-        let pin = symbol_icon("push_pin", 16);
-        pin.add_css_class("px-ink-accent");
-        pin.set_tooltip_text(Some("Pinned to the top"));
-        let more = pixel::round_button(sym::MORE, 18, "More for this app");
-        more.add_css_class("ap-more");
-        let tags = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        tags.set_hexpand(true);
-        tags.set_halign(gtk::Align::End);
-        tags.set_valign(gtk::Align::Start);
-        for w in [&pin, running.upcast_ref::<gtk::Widget>(), system.upcast_ref(), more.upcast_ref()] {
-            w.set_valign(gtk::Align::Center);
-            tags.append(w);
-        }
-        let first = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        first.append(&icon);
-        first.append(&tags);
-
-        let title = text("", &["cg-section-title", "cg-ink"]);
+        icon.set_halign(gtk::Align::Center);
+        let title = text("", &["cg-label", "cg-ink"]);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_wrap(true);
+        title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        title.set_lines(2);
         let line = text("", &["cg-caption", "cg-ink-muted"]);
         line.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let names = gtk::Box::new(gtk::Orientation::Vertical, 3);
-        names.append(&title);
-        names.append(&line);
-
-        let (symbol, label, role, _) = open_action(false, false);
-        let open = PillButton::new(symbol, label, role);
-        open.button.set_hexpand(true);
-        let phone = PillButton::new(sym::PHONE, "Phone", Role::Surface).button;
-        phone.set_tooltip_text(Some("Open it on the phone's own screen"));
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions.append(&open.button);
-        actions.append(&phone);
-        for w in [&first, &names, &actions] {
-            root.append(w);
+        for l in [&title, &line] {
+            l.set_justify(gtk::Justification::Center);
+            l.set_xalign(0.5);
+            l.set_max_width_chars(12);
         }
+        for w in [icon.upcast_ref::<gtk::Widget>(), title.upcast_ref(), line.upcast_ref()] {
+            col.append(w);
+        }
+        let pin = symbol_icon("push_pin", 14);
+        pin.add_css_class("px-ink-accent");
+        pin.add_css_class("ap-pin");
+        pin.set_tooltip_text(Some("Pinned to the top"));
+        pin.set_halign(gtk::Align::Start);
+        pin.set_valign(gtk::Align::Start);
+        let more = pixel::round_button(sym::MORE, 18, "More for this app");
+        more.add_css_class("ap-more");
+        more.set_halign(gtk::Align::End);
+        more.set_valign(gtk::Align::Start);
+        let root = gtk::Overlay::new();
+        root.set_child(Some(&col));
+        root.add_overlay(&pin);
+        root.add_overlay(&more);
 
-        let card = Rc::new(Card {
-            package: RefCell::default(),
-            root,
-            icon,
-            real: Cell::new(false),
-            running,
-            system,
-            pin,
-            title,
-            line,
-            open,
-            more,
-        });
-        let click = |b: &gtk::Button, f: fn(&Rc<Page>, &Card, &AppInfo)| {
-            let (page, card) = (Rc::downgrade(self), Rc::downgrade(&card));
-            b.connect_clicked(move |_| {
-                let (Some(p), Some(c)) = (page.upgrade(), card.upgrade()) else { return };
-                let app = p.app(&c.package.borrow());
-                if let Some(a) = app {
-                    f(&p, &c, &a);
-                }
-            });
-        };
-        click(&card.open.button, |p, _, a| {
-            if p.is_open(&a.package) {
-                p.close_window(&a.package);
-            } else {
-                p.cat.open_window(&a.package, display_name(a), Orientation::Portrait);
+        let card = Rc::new(Card { package: RefCell::default(), root, icon, real: Cell::new(false), pin, title, line, more });
+        let (page, weak) = (Rc::downgrade(self), Rc::downgrade(&card));
+        card.more.connect_clicked(move |b| {
+            if let (Some(p), Some(c)) = (page.upgrade(), weak.upgrade()) {
+                open_on(&p.menu(&c.package.borrow()), b.upcast_ref(), None);
             }
         });
-        click(&phone, |p, _, a| p.cat.open_on_phone(&a.package));
-        click(&card.more, |p, c, a| popup(&p.menu(&a.package), c.more.upcast_ref(), None));
+        // A finger has no hover that would show the button.
+        let long = gtk::GestureLongPress::builder().touch_only(true).build();
+        let (page, weak) = (Rc::downgrade(self), Rc::downgrade(&card));
+        long.connect_pressed(move |g, x, y| {
+            if let (Some(p), Some(c)) = (page.upgrade(), weak.upgrade()) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                open_on(&p.menu(&c.package.borrow()), c.root.upcast_ref(), Some((x, y)));
+            }
+        });
+        card.root.add_controller(long);
         let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         let (page, weak) = (Rc::downgrade(self), Rc::downgrade(&card));
         right.connect_pressed(move |g, _, x, y| {
             if let (Some(p), Some(c)) = (page.upgrade(), weak.upgrade()) {
                 g.set_state(gtk::EventSequenceState::Claimed);
-                popup(&p.menu(&c.package.borrow()), c.root.upcast_ref(), Some((x, y)));
+                open_on(&p.menu(&c.package.borrow()), c.root.upcast_ref(), Some((x, y)));
             }
         });
         card.root.add_controller(right);
@@ -682,24 +652,21 @@ impl Page {
             c.real.set(tex.is_some());
             fill_icon(&c.icon, tex, CARD_ICON, self.sample_symbol(&package));
         }
-        let (open, launching) = (self.is_open(&package), self.is_launching(&package));
-        c.running.set_visible(open);
-        c.system.set_visible(app.is_system);
         c.pin.set_visible(self.pinned().contains(&*package));
         if c.title.text() != name {
             c.title.set_text(name);
-            set_accessible_label(&c.more, &format!("More actions for {name}"), false);
+            c.title.set_tooltip_text(Some(name));
+            set_accessible_label(&c.more, &format!("More for {name}"), false);
         }
         let size = self.sizes.borrow().get(&*package).map(|s| s.total());
-        let line = card_line(&app, self.cat.sort.get(), size, now_ms());
-        if c.line.text() != line {
-            c.line.set_text(&line);
-            c.line.set_tooltip_text(Some(&line));
-        }
-        let (symbol, label, role, enabled) = open_action(open, launching);
-        c.open.set(symbol, label, role);
-        c.open.button.set_sensitive(enabled);
-        set_accessible_label(&c.open.button, &format!("{label}: {name}"), false);
+        let line = match (self.is_open(&package), self.is_launching(&package)) {
+            (true, _) => "Open here".to_owned(),
+            (_, true) => "Opening…".to_owned(),
+            _ => card_line(&app, self.cat.sort.get(), size, now_ms()),
+        };
+        c.line.set_visible(!line.is_empty());
+        c.line.set_text(&line);
+        pixel::toggle_class(&c.line, "ap-on", self.is_open(&package));
         // Enter in the search field opens the first one.
         let first = !self.query.borrow().is_empty() && self.shown.borrow().first() == Some(&*package);
         pixel::toggle_class(&c.root, "ap-first", first);
@@ -756,7 +723,7 @@ impl Page {
                     });
                     match card {
                         Some(c) => {
-                            popup(&p.menu(&c.package.borrow()), c.more.upcast_ref(), None);
+                            open_on(&p.menu(&c.package.borrow()), c.more.upcast_ref(), None);
                             glib::Propagation::Stop
                         }
                         None => glib::Propagation::Proceed,
@@ -811,15 +778,6 @@ impl Page {
         t.set_ellipsize(gtk::pango::EllipsizeMode::End);
         t.set_max_width_chars(28);
         head.append(&t);
-        let sub = if app.version_name.trim().is_empty() {
-            package.to_owned()
-        } else {
-            format!("{package} · {}", app.version_name.trim())
-        };
-        let pk = text(&sub, &["cg-mono", "cg-caption", "cg-ink-faint"]);
-        pk.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        pk.set_max_width_chars(34);
-        head.append(&pk);
         v.append(&head);
 
         let is_open = self.is_open(package);
@@ -851,7 +809,7 @@ impl Page {
             let (pk2, lb2) = (pk.clone(), lb.clone());
             add(&b, Box::new(move |p| p.cat.open_window(&pk2, &lb2, Orientation::Landscape)));
         }
-        let b = menu_item(sym::PHONE, "Open on phone");
+        let b = menu_item(sym::PHONE, "Open on the phone");
         let pk2 = pk.clone();
         add(&b, Box::new(move |p| p.cat.open_on_phone(&pk2)));
         if self.pc_mode_running() {
@@ -864,11 +822,7 @@ impl Page {
         let b = menu_item("push_pin", if pinned { "Unpin" } else { "Pin to top" });
         let pk2 = pk.clone();
         add(&b, Box::new(move |p| p.cat.toggle_pin(&pk2)));
-        let b = menu_item(sym::INFO, "App Info");
-        b.set_tooltip_text(Some("Opens Android's App info page for this app on the phone's screen"));
-        let (pk2, lb2) = (pk.clone(), lb.clone());
-        add(&b, Box::new(move |p| p.cat.open_app_info(&pk2, &lb2)));
-        let b = menu_item("tune", "Details…");
+        let b = menu_item(sym::INFO, "Details…");
         b.set_tooltip_text(Some("Version, storage, permissions, Force stop, Clear cache"));
         let pk2 = pk.clone();
         add(&b, Box::new(move |p| p.show_details(&pk2)));
@@ -987,7 +941,7 @@ impl Page {
             pill("screen_rotation", "Landscape", Role::Tonal, Box::new(move |p| p.cat.open_window(&pk2, &lb2, Orientation::Landscape)));
         }
         let pk2 = pk.clone();
-        pill(sym::PHONE, "On phone", Role::Tonal, Box::new(move |p| p.cat.open_on_phone(&pk2)));
+        pill(sym::PHONE, "On the phone", Role::Tonal, Box::new(move |p| p.cat.open_on_phone(&pk2)));
         if self.pc_mode_running() {
             let pk2 = pk.clone();
             pill(sym::DESKTOP, "In PC Mode", Role::Tonal, Box::new(move |p| p.cat.open_in_pc_mode(&pk2)));
@@ -1029,7 +983,7 @@ impl Page {
             b
         };
         let (pk2, lb2) = (pk.clone(), lb.clone());
-        manage_btn(sym::INFO, "App info on phone", "Opens Android's App info page for this app on the phone's screen", Box::new(move |p| p.cat.open_app_info(&pk2, &lb2)));
+        manage_btn(sym::INFO, "App info on the phone", "Opens Android's App info page for this app on the phone's screen", Box::new(move |p| p.cat.open_app_info(&pk2, &lb2)));
         let (pk2, lb2) = (pk.clone(), lb.clone());
         manage_btn("block", "Force stop…", "Stops every process of the app. Its data stays.", Box::new(move |p| p.ask_force_stop(&pk2, &lb2)));
         let (pk2, lb2) = (pk.clone(), lb.clone());
@@ -1050,7 +1004,7 @@ impl Page {
         );
         let pinned = self.pinned().iter().any(|p| p == package);
         let pk2 = pk.clone();
-        let pin_btn = manage_btn("push_pin", if pinned { "Unpin" } else { "Pin to top" }, "Keeps the app in the Pinned row", Box::new(move |p| p.cat.toggle_pin(&pk2)));
+        let pin_btn = manage_btn("push_pin", if pinned { "Unpin" } else { "Pin to top" }, "Keeps the app at the top", Box::new(move |p| p.cat.toggle_pin(&pk2)));
         {
             let weak = Rc::downgrade(self);
             let pk2 = pk.clone();
@@ -1331,9 +1285,8 @@ fn fill_permissions(card: &gtk::Box, d: Option<&PackageDetails>, state: DetailSt
         for g in groups {
             chips.append(&badge(g, true));
         }
-        for c in children(&chips) {
-            c.set_focusable(false);
-        }
+        // Only to look at; Tab would stay in it.
+        chips.set_can_focus(false);
         card.append(&chips);
     }
     let mut parts = vec![count_text(d.requested.len(), "permission requested", "permissions requested")];
@@ -1436,15 +1389,6 @@ fn pinned_first(packages: Vec<String>, pins: &[String]) -> Vec<String> {
     first
 }
 
-/// A card's main button: symbol, label, role, and whether it does anything now.
-fn open_action(open: bool, launching: bool) -> (&'static str, &'static str, Role, bool) {
-    match (open, launching) {
-        (true, _) => (sym::CLOSE, "Stop", Role::Danger, true),
-        (_, true) => (sym::DESKTOP, "Opening…", Role::Primary, false),
-        _ => (sym::DESKTOP, "Open in Window", Role::Primary, true),
-    }
-}
-
 /// The menu says why an app can't go.
 fn uninstall_title(package: &str, system: bool) -> &'static str {
     match (package == shell::COMPANION_PACKAGE, system) {
@@ -1454,18 +1398,13 @@ fn uninstall_title(package: &str, system: bool) -> &'static str {
     }
 }
 
-/// The line under an app's name: its version, or what the order goes by, then its package.
+/// The line under an app's name: what the order goes by.
 fn card_line(app: &AppInfo, sort: SortMode, size: Option<u64>, now_ms: i64) -> String {
-    let version = app.version_name.trim();
-    let first = match (sort, size) {
+    match (sort, size) {
         (SortMode::Size, Some(bytes)) => human_size(bytes),
-        (SortMode::Recent, _) if app.last_update_ms > 0 => {
-            format!("Updated {}", ago_text(app.last_update_ms, now_ms).to_lowercase())
-        }
-        _ if !version.is_empty() => format!("v{version}"),
-        _ => return app.package.clone(),
-    };
-    format!("{first} · {}", app.package)
+        (SortMode::Recent, _) if app.last_update_ms > 0 => ago_text(app.last_update_ms, now_ms),
+        _ => String::new(),
+    }
 }
 
 // MARK: Small local primitives
@@ -1503,20 +1442,6 @@ fn symbol_name(name: &str) -> String {
 
 fn symbol_icon(name: &str, size: i32) -> gtk::Widget {
     icon::icon(&symbol_name(name), size, false)
-}
-
-/// Opens `pop` on `on` and lets go of it once it closed.
-fn popup(pop: &gtk::Popover, on: &gtk::Widget, at: Option<(f64, f64)>) {
-    pop.set_parent(on);
-    pop.set_has_arrow(false);
-    if let Some((x, y)) = at {
-        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    }
-    pop.connect_closed(|pop| {
-        let pop = pop.clone();
-        glib::idle_add_local_once(move || pop.unparent());
-    });
-    pop.popup();
 }
 
 /// A popover menu row: symbol (or its room) and label.
@@ -1570,6 +1495,7 @@ thread_local! {
 /// Page-local styles; the colours are the design system's named ones (`@cg_*`).
 const CSS: &str = r#"
 .ap-search { min-height: 44px; padding: 0 16px 0 12px; border-radius: 999px; background-color: @cg_tile; color: @cg_ink; }
+.ap-search > entry > text > placeholder { color: @cg_ink_muted; opacity: 1; }
 .ap-search:focus-within { box-shadow: inset 0 0 0 2px @cg_lens_accent; }
 window .ap-search > entry, window.cg-glass-window .ap-search > entry, window.cg-glass-window .ap-search > entry:focus-within {
   min-height: 40px; padding: 0 4px; background: none; border: none; box-shadow: none; outline: none; font-size: 14px;
@@ -1581,19 +1507,16 @@ button.cg-chip:checked .ap-count { background-color: alpha(@cg_on_accent, 0.14);
 
 /* The grid's own padding at the end: cards still show under the pills, and the last ones clear them. */
 gridview.ap-grid { padding: 0 0 80px 0; background: none; }
-gridview.ap-grid > child { padding: 7px; border-radius: 31px; background: none; outline: none; }
+gridview.ap-grid > child { padding: 4px; border-radius: 24px; background: none; outline: none; }
 gridview.ap-grid > child:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: -4px; }
-.ap-card { padding: 18px; border-radius: 24px; background-color: @cg_quiet; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; }
-.ap-card.ap-first { box-shadow: inset 0 0 0 2px @cg_lens_accent; }
-/* Three cards fit beside each other from 960 px on, as on the Mac. */
-.ap-card button.px-btn { min-height: 34px; padding: 0 11px; }
-.ap-card button.px-icon.ap-more { min-width: 30px; min-height: 30px; background-color: @cg_card; }
-.ap-card button.px-icon.ap-more:hover { background-color: @cg_raised; }
-.ap-card button.px-btn.px-surface { background-color: @cg_card; }
-.ap-card button.px-btn.px-surface:hover { background-color: @cg_raised; }
-.ap-tag { padding: 4px 8px; border-radius: 999px; background-color: @cg_raised; color: @cg_ink_muted; font-size: 11px; font-weight: 500; }
-.ap-tag.ap-running { background-color: @cg_tile; color: @cg_accent_ink; }
-.ap-dot { min-width: 7px; min-height: 7px; border-radius: 999px; background-color: @cg_lens_accent; }
+gridview.ap-grid > child:hover .ap-card { background-color: @cg_card; }
+.ap-card { padding: 14px 6px 10px 6px; border-radius: 20px; }
+.ap-first .ap-card { box-shadow: inset 0 0 0 2px @cg_lens_accent; }
+.ap-pin { margin: 8px; }
+/* Its menu shows with the pointer or the keyboard on the card. */
+button.px-icon.ap-more { min-width: 30px; min-height: 30px; margin: 2px; opacity: 0; }
+gridview.ap-grid > child:hover button.ap-more, gridview.ap-grid > child:focus-visible button.ap-more, button.ap-more:focus-visible { opacity: 1; background-color: @cg_raised; }
+label.ap-on { color: @cg_accent_ink; }
 .ap-icon { border-radius: 14px; }
 .ap-icon.ap-blank { background-color: @cg_tile; color: @cg_ink_muted; }
 
@@ -1659,23 +1582,14 @@ mod tests {
     }
 
     #[test]
-    fn a_card_opens_stops_or_waits() {
-        assert_eq!(open_action(false, false), (sym::DESKTOP, "Open in Window", Role::Primary, true));
-        assert_eq!(open_action(false, true), (sym::DESKTOP, "Opening…", Role::Primary, false));
-        assert_eq!(open_action(true, false), (sym::CLOSE, "Stop", Role::Danger, true));
-        assert_eq!(open_action(true, true).1, "Stop");
-    }
-
-    #[test]
     fn a_cards_line_says_what_the_order_goes_by() {
         let now = 1_800_000_000_000;
         let a = app(" 1.2 ", now - 3 * 86_400_000);
-        assert_eq!(card_line(&a, SortMode::Name, Some(5), now), "v1.2 · com.example.a");
-        assert_eq!(card_line(&app("", 0), SortMode::Name, None, now), "com.example.a");
-        assert_eq!(card_line(&a, SortMode::Size, Some(48_230_000), now), "48.2 MB · com.example.a");
-        assert_eq!(card_line(&a, SortMode::Size, None, now), "v1.2 · com.example.a");
-        assert_eq!(card_line(&a, SortMode::Recent, None, now), "Updated 3 days ago · com.example.a");
-        assert_eq!(card_line(&app("", 0), SortMode::Recent, None, now), "com.example.a");
+        assert_eq!(card_line(&a, SortMode::Name, Some(5), now), "");
+        assert_eq!(card_line(&a, SortMode::Size, Some(48_230_000), now), "48.2 MB");
+        assert_eq!(card_line(&a, SortMode::Size, None, now), "");
+        assert_eq!(card_line(&a, SortMode::Recent, None, now), "3 days ago");
+        assert_eq!(card_line(&app("", 0), SortMode::Recent, None, now), "");
     }
 
     #[test]

@@ -61,6 +61,12 @@ object PixelType {
     fun numeric(size: Int, weight: Int = 500) = style(size, weight, numeric = true)
 }
 
+/** This style, but with large text no bigger than [limit]: for words with a fixed place, like digits in boxes. */
+@Composable
+internal fun TextStyle.upTo(limit: Dp): TextStyle = with(LocalDensity.current) {
+    if (fontSize.toDp() <= limit) this@upTo else copy(fontSize = limit.toSp(), lineHeight = limit.toSp() * 1.2f)
+}
+
 /** Material Symbols Rounded with live FILL / wght / opsz axes (same font file as the Mac). */
 @OptIn(ExperimentalTextApi::class)
 object PixelSymbols {

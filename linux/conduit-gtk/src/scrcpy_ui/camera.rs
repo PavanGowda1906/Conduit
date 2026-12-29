@@ -76,10 +76,10 @@ pub fn saved_warning(check: RecordingCheck, killed: bool, file: &str) -> Option<
     match check {
         RecordingCheck::Missing | RecordingCheck::Empty => None,
         RecordingCheck::Incomplete { .. } => {
-            Some(format!("{file} may be incomplete: scrcpy did not finish writing it."))
+            Some(format!("{file} may be incomplete: the recording ended too early."))
         }
         RecordingCheck::Complete { .. } if killed => {
-            Some(format!("{file} was saved, but scrcpy had to be force-stopped; check it plays."))
+            Some(format!("{file} was saved, but the recorder had to be stopped. Check that it plays."))
         }
         RecordingCheck::Complete { .. } => None,
     }
@@ -89,7 +89,7 @@ pub fn saved_warning(check: RecordingCheck, killed: bool, file: &str) -> Option<
 /// file says it is hours long.
 pub fn broken_timeline(seconds: f64, watched: f64, file: &str) -> Option<String> {
     (watched > 0.0 && seconds > watched + 60.0).then(|| {
-        format!("{file} has a broken timeline: this scrcpy mixes up two clocks of the phone. Record in Conduit's own view, or with the microphone off.")
+        format!("{file} has a broken timeline on this phone. Record in Conduit's own view, or with the microphone off.")
     })
 }
 
@@ -438,7 +438,7 @@ impl Camera {
             // Recording goes through scrcpy; the in-app camera over the tunnel can only snapshot.
             let tunnel = self.ctx.state.with(|d| d.is_active());
             *self.last_error.borrow_mut() = Some(if tunnel {
-                format!("Recording needs scrcpy over USB or armed Wireless scrcpy. Over the encrypted tunnel alone, Start camera shows the camera in this window and its snapshot button saves stills. {why}")
+                format!("To record, plug in the cable or turn on Screen over Wi-Fi. Without them the camera only shows here and takes photos. {why}")
             } else {
                 why
             });
@@ -655,7 +655,7 @@ pub fn pick_named(dir: &Path, format: RecordFormat, camera: bool) -> Result<Path
         .map(|n| dir.join(named(&n)))
         .ok_or_else(|| format!("Could not pick a new file name in {}.", prefs::display_path(dir)))?;
     if !conduit_scrcpy::command::is_valid_record_path(&path) {
-        return Err("The folder path can't be passed to scrcpy. Choose another folder.".into());
+        return Err("This folder's name can't be used for a recording. Choose another folder.".into());
     }
     Ok(path)
 }

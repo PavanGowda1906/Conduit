@@ -1,5 +1,12 @@
 package com.conduit.companion.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import android.view.TextureView
@@ -26,10 +33,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +45,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +63,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.conduit.companion.R
@@ -80,6 +89,8 @@ interface QrPairUi {
     fun retryScan()
     fun confirmReplacePairing()
     fun cancelReplacePairing()
+    /** The computer shows another security code: forget it again. */
+    fun unpair()
 }
 
 @Composable
@@ -89,16 +100,18 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
         Modifier
             .fillMaxSize()
             .background(p.surface)
+            // Around what scrolls: the field for the code stays above the keyboard, and nothing runs under the clock.
+            .windowInsetsPadding(pageInsets.union(WindowInsets.ime))
             .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = PageWidth)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .pixelClickable(pressedScale = 0.92f, onClick = ui::done)
                     .semantics { contentDescription = "Close" }
                     .clip(CircleShape)
@@ -109,7 +122,7 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
             }
             Column {
                 PixelText("Pair with your computer", PixelType.titleLarge, p.onSurface)
-                PixelText("Encrypted Wi-Fi · Protocol v3 PFS", PixelType.labelMedium, p.onSurfaceVariant)
+                PixelText("Encrypted", PixelType.labelMedium, p.onSurfaceVariant)
             }
         }
 
@@ -126,13 +139,13 @@ fun QrPairScreen(ui: QrPairUi, textureView: TextureView) {
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     PixelText(
-                        "In Conduit on your computer, choose Pair via QR and point this camera at the code. Both devices need the same Wi-Fi, or this phone's hotspot.",
+                        "On the computer, open Conduit and choose Pair a phone. Then point this camera at the code. Both need the same Wi-Fi, or this phone's hotspot.",
                         PixelType.bodyMedium, p.onSurfaceVariant,
                     )
                     if (ui.confirmReplace) ReplaceCard(ui)
                     ScannerCard(ui, textureView)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PulseDot(if (ui.submitting) p.primary else p.primaryContainer, pulsing = ui.cameraGranted || ui.submitting, size = 7.dp)
+                        PulseDot(p.primary, pulsing = ui.cameraGranted || ui.submitting, size = 7.dp)
                         PixelText(ui.statusMessage, PixelType.bodySmall, p.onSurfaceVariant, modifier = Modifier.weight(1f))
                     }
                     if (ui.canRetry && !ui.submitting && !ui.confirmReplace) {
@@ -183,11 +196,9 @@ private fun ScannerCard(ui: QrPairUi, textureView: TextureView) {
                 }
             }
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(Modifier.size(64.dp).clip(CircleShape).background(p.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                    PixelIcon("photo_camera", tint = p.primaryContainer, size = 28.dp)
-                }
-                PixelText("Camera access is needed to scan", PixelType.labelLarge, Color.White)
+            Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                CircleBadge("photo_camera", highlighted = true, size = 64.dp)
+                PixelText("Camera access is needed to scan", PixelType.labelLarge.copy(textAlign = TextAlign.Center), Color.White)
                 PixelPillButton("Allow camera", icon = "photo_camera", role = PillRole.Primary, onClick = ui::requestCamera)
             }
         }
@@ -263,7 +274,7 @@ private fun ManualEntry(ui: QrPairUi) {
             Box(
                 Modifier
                     .weight(1f)
-                    .height(46.dp)
+                    .heightIn(min = 48.dp)
                     .clip(CircleShape)
                     .background(p.surfaceContainerLow)
                     .padding(horizontal = 16.dp),
@@ -287,7 +298,6 @@ private fun ManualEntry(ui: QrPairUi) {
             PixelPillButton(
                 "Pair",
                 role = PillRole.Primary,
-                height = 46.dp,
                 enabled = !ui.submitting && !ui.confirmReplace && ui.manualUri.isNotBlank(),
                 onClick = ui::submitManual,
             )
@@ -298,18 +308,22 @@ private fun ManualEntry(ui: QrPairUi) {
 @Composable
 private fun PairedCard(ui: QrPairUi) {
     val p = LocalPixelPalette.current
+    var asking by remember { mutableStateOf(false) }
+    if (asking) {
+        val ask = unpairRequest(ui.pairedName, ui::unpair)
+        PixelDialog(ask.icon, ask.title, ask.message, ask.action, onDismiss = { asking = false })
+    }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         PixelCard(radius = 28.dp, padding = PaddingValues(22.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.size(64.dp).clip(CircleShape).background(p.primaryContainer), contentAlignment = Alignment.Center) {
                     PixelIcon("check", tint = p.onPrimaryContainer, size = 32.dp, weight = 700)
                 }
-                PixelText("Paired with ${ui.pairedName ?: "your computer"}", PixelType.titleLarge, p.onSurface, maxLines = 2)
-                PixelText("Confirm this security code matches your computer", PixelType.labelMedium, p.onSurfaceVariant)
-                SasCode(ui.pairedSas ?: "")
-                PixelText("Encrypted Wi-Fi is now on. Your computer connects automatically.", PixelType.bodySmall, p.onSurfaceVariant)
+                PixelText("Paired with ${ui.pairedName ?: "your computer"}", PixelType.titleLarge.copy(textAlign = TextAlign.Center), p.onSurface, maxLines = 3)
+                SasCheck(ui.pairedSas ?: "") { asking = true }
             }
         }
+        PixelText("Your computer connects by itself, also over Wi-Fi.", PixelType.bodyMedium, p.onSurfaceVariant)
         PixelPillButton("Done", icon = "check", role = PillRole.Primary, height = 48.dp, fillWidth = true, onClick = ui::done)
     }
 }

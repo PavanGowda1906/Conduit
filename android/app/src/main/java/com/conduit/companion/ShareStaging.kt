@@ -4,9 +4,57 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** One staged file of a share: a private copy under the app cache, addressed only by index. */
 class StagedFile(val meta: SharedFileMeta, val file: File)
+
+/**
+ * One share the computer was told about: which of its files it has fetched, and whether it is done with them.
+ * R-64: expires [ShareStaging.TTL_MS] after its last use, so a long multi-file download is never cut off.
+ */
+class ShareOffer internal constructor(val id: Long, internal val files: List<StagedFile>, now: Long) {
+    @Volatile
+    internal var lastUsedMs = now
+    private val readToEnd = BooleanArray(files.size)
+    private var newest = -1
+    private val done = CountDownLatch(1)
+
+    /** How often the computer has asked for a part of this share. */
+    @Volatile
+    var reads = 0
+        private set
+
+    /** The computer released the share. */
+    val released: Boolean get() = done.count == 0L
+
+    @Synchronized
+    internal fun onAsked(index: Int) {
+        reads++
+        newest = maxOf(newest, index)
+    }
+
+    @Synchronized
+    internal fun onReadToEnd(index: Int) {
+        readToEnd[index] = true
+    }
+
+    internal fun onReleased() = done.countDown()
+
+    /** Returns after [ms], or as soon as the computer releases the share. */
+    fun awaitRelease(ms: Long) {
+        done.await(ms, TimeUnit.MILLISECONDS)
+    }
+
+    /**
+     * Whether the computer has the file at [index]: it read all of it and then went on, to a later file or, after
+     * the last one, to the release. All bytes read is not enough: the answer may have been lost with the link, or
+     * the computer had no room for them and stopped there.
+     */
+    @Synchronized
+    fun hasArrived(index: Int): Boolean = readToEnd[index] && (newest > index || (released && index == files.lastIndex))
+}
 
 /**
  * Pure-JVM registry of files the user shared from the Android share sheet. Copies live in
@@ -21,10 +69,7 @@ class ShareStaging(
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val random: SecureRandom = SecureRandom(),
 ) {
-    /** R-64: expires [TTL_MS] after its last use, so a long multi-file download is never cut off. */
-    private class Entry(val files: List<StagedFile>, @Volatile var lastUsedMs: Long)
-
-    private val entries = HashMap<Long, Entry>()
+    private val entries = HashMap<Long, ShareOffer>()
 
     /** File shares still being copied: [sweep] never deletes their directories. */
     private val inProgress = HashSet<Long>()
@@ -55,30 +100,31 @@ class ShareStaging(
         return File(dir, index.toString())
     }
 
-    fun register(shareId: Long, files: List<StagedFile>) {
+    fun register(shareId: Long, files: List<StagedFile>): ShareOffer {
+        val offer = ShareOffer(shareId, files, clock())
         val expired = synchronized(this) {
             inProgress.remove(shareId)
-            entries[shareId] = Entry(files, clock())
+            entries[shareId] = offer
             takeExpiredLocked()
         }
         expired.forEach(::deleteDir)
+        return offer
     }
 
     /** Returns up to [length] bytes at [offset]; empty at end of file. */
     fun read(shareId: Long, index: Int, offset: Long, length: Int): ByteArray {
-        val (staged, expired) = synchronized(this) {
+        val (offer, expired) = synchronized(this) {
             val expired = takeExpiredLocked()
             // A share still registered is touched, so it never expires while it is being read.
-            val file = entries[shareId]?.also { it.lastUsedMs = clock() }?.files?.getOrNull(index)
-            file to expired
+            entries[shareId]?.also { it.lastUsedMs = clock() } to expired
         }
         expired.forEach(::deleteDir)
-        staged ?: throw VfsException(Rpc.STATUS_NOT_FOUND, "unknown share")
+        val staged = offer?.files?.getOrNull(index) ?: throw VfsException(Rpc.STATUS_NOT_FOUND, "unknown share")
+        offer.onAsked(index)
         val size = staged.file.length()
         if (offset < 0 || offset > size) throw VfsException(Rpc.STATUS_RANGE_NOT_SATISFIABLE, "offset past end")
         val n = minOf(length.toLong(), size - offset).toInt()
-        if (n <= 0) return ByteArray(0)
-        return try {
+        val bytes = if (n <= 0) ByteArray(0) else try {
             RandomAccessFile(staged.file, "r").use { raf ->
                 raf.seek(offset)
                 ByteArray(n).also { raf.readFully(it) }
@@ -86,14 +132,17 @@ class ShareStaging(
         } catch (_: IOException) {
             throw VfsException(Rpc.STATUS_NOT_FOUND, "staged file gone")
         }
+        if (offset + n >= staged.meta.sizeBytes) offer.onReadToEnd(index)
+        return bytes
     }
 
     fun release(shareId: Long) {
-        synchronized(this) {
-            entries.remove(shareId)
+        val offer = synchronized(this) {
             inProgress.remove(shareId)
+            entries.remove(shareId)
         }
         deleteDir(shareId)
+        offer?.onReleased()
     }
 
     /** Deletes every staged share (service start/stop). */

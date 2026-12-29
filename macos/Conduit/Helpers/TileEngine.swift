@@ -12,13 +12,13 @@ public enum TileLayout: String, CaseIterable, Codable, Sendable {
     case grid2x2
     case monocle
 
-    public var shortLabel: String {
+    public var title: String {
         switch self {
-        case .split50: return "50/50"
-        case .split60: return "60/40"
-        case .masterStack: return "Master+Stack"
-        case .grid2x2: return "2×2"
-        case .monocle: return "Monocle"
+        case .split50: return "Two, half and half"
+        case .split60: return "Two, the left one larger"
+        case .masterStack: return "One large, the rest beside it"
+        case .grid2x2: return "Four in a square"
+        case .monocle: return "One window"
         }
     }
 
@@ -40,7 +40,7 @@ public enum TileSnap: Sendable {
 }
 
 public enum TileEngine {
-    /// Windows stacked on the right of Master+Stack.
+    /// Windows stacked beside the large one.
     public static let maxStack = 15
 
     /// 6 dp between tiles: `round(6 * dpi / 160)` px.

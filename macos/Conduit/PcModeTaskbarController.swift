@@ -32,8 +32,8 @@ struct TaskbarWindowEntry: Identifiable, Equatable {
     var subtitle: String {
         let size = "\(window.bounds.width) × \(window.bounds.height)"
         if isMinimized { return "Minimized · \(size)" }
-        if isMaximized { return isFocused ? "Focused · Maximized" : "Maximized" }
-        return isFocused ? "Focused · \(size)" : size
+        if isMaximized { return isFocused ? "In front · Maximized" : "Maximized" }
+        return isFocused ? "In front · \(size)" : size
     }
 
     static func == (a: TaskbarWindowEntry, b: TaskbarWindowEntry) -> Bool {
@@ -106,7 +106,7 @@ final class TaskbarModel: ObservableObject {
     @Published var isDrawerOpen = false
     @Published var isOverviewOpen = false
     /// App Drawer button tooltip; names PC Mode shortcuts macOS refused to register.
-    @Published var drawerHelp = "App Drawer"
+    @Published var drawerHelp = "All apps"
     /// The system tray (right zone) is its own model (R-44): a ping, battery or unread-count change
     /// re-renders only the tray zone, never the app buttons.
     let tray = TaskbarTrayModel()
@@ -132,8 +132,9 @@ final class TaskbarTrayModel: ObservableObject {
     @Published var unreadCount = 0
     /// Material Symbols name of the tunnel route; nil while not connected.
     @Published var routeIcon: String?
-    /// `USB · 2 ms`; nil while not connected.
+    /// `Cable`; nil while not connected.
     @Published var routeText: String?
+    @Published var routeHelp: String?
     @Published var batteryPercent: Int?
     @Published var batteryCharging = false
     @Published var isNotificationsOpen = false
@@ -663,15 +664,15 @@ final class PcModeTaskbarController: TaskbarActions, AppDrawerActions {
         drawerModel.set(\.shortcutLabel, drawerKey)
         let drawerFailed = failed.contains(.pcToggleAppDrawer)
         drawerModel.set(\.shortcutNote, drawerFailed
-            ? "\(drawerKey ?? "This shortcut") is already used by macOS or another app (often Keyboard Shortcuts › Input Sources). Use the App Drawer button, or pick another shortcut in Conduit Settings › Keyboard Shortcuts."
+            ? "\(drawerKey ?? "This shortcut") is already used by macOS or another app (often Keyboard Shortcuts › Input Sources). Use the button in the taskbar, or choose other keys in Conduit's Settings › Shortcuts."
             : nil)
-        let title = drawerKey.map { "App Drawer  \($0)" } ?? "App Drawer"
+        let title = drawerKey.map { "All apps  \($0)" } ?? "All apps"
         guard !failed.isEmpty else {
             model.set(\.drawerHelp, title)
             return
         }
         let keys = failed.compactMap { store.combo(for: $0)?.displayString }.joined(separator: ", ")
-        model.set(\.drawerHelp, "\(drawerFailed ? "App Drawer" : title)\nUnavailable shortcuts (used by macOS or another app): \(keys)")
+        model.set(\.drawerHelp, "\(drawerFailed ? "All apps" : title)\nThese keys are taken by macOS or another app: \(keys)")
     }
 
     // MARK: AppDrawerActions

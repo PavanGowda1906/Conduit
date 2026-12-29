@@ -22,6 +22,7 @@ pub mod apps;
 mod levels;
 mod double_tap;
 mod front;
+pub mod hand_over;
 pub mod phone_ready;
 pub mod phone_setup;
 mod screen;
@@ -944,8 +945,13 @@ mod tests {
             focus_launcher("com.a.b/.Main", 2).map(|c| c.render()),
             Ok("cmd activity start-activity --display 2 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.a.b/.Main".into())
         );
-        assert!(launch("com.a.b/.Main$X", 1, DisplayWindowingMode::Freeform).is_err());
+        for bad in ["com.a.b/.Main$(reboot)", "com.a.b/.Main;reboot", "com.a.b/.Main'"] {
+            assert!(launch(bad, 1, DisplayWindowingMode::Freeform).is_err(), "{bad}");
+        }
         assert!(focus("com.a.b/.Main", u32::MAX).is_err());
+        // A page of Settings that an app opened.
+        let page = "com.android.settings/com.android.settings.Settings$WifiSettingsActivity";
+        assert!(focus(page, 2).unwrap().render().ends_with(&format!(" -n '{page}'")), "the phone's shell must not expand it");
         assert_eq!(
             launch_with_bounds("com.a.b", 3, Some(&rect(10, 20, 300, 400))).map(|c| c.render()),
             Ok("cmd activity start-activity --display 3 -n com.conduit.companion/.DesktopLaunchActivity --es conduit.package com.a.b --ei conduit.left 10 --ei conduit.top 20 --ei conduit.right 300 --ei conduit.bottom 400".into())

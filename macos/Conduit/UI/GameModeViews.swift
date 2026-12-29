@@ -13,7 +13,7 @@ struct GameModeRow: View {
         PixelGroupRow(position: .middle, baseColor: palette.surfaceContainer, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Game Mode")
+                    Text("Game mode")
                         .font(PixelTypography.labelLarge)
                         .foregroundStyle(palette.onSurface)
                     Text(subtitle)
@@ -22,7 +22,7 @@ struct GameModeRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                PixelSwitch(isOn: Binding(get: { gameMode.isOn }, set: { gameMode.set($0) }))
+                PixelSwitch("Game mode", isOn: Binding(get: { gameMode.isOn }, set: { gameMode.set($0) }))
                     .disabled(gameMode.isSwitching)
             }
         }
@@ -30,11 +30,11 @@ struct GameModeRow: View {
 
     private var subtitle: String {
         guard gameMode.isOn else {
-            return "For games that take a mouse and keyboard; many phone games take only touch or a controller. Locks the pointer in the window. A running mirror may restart"
+            return "For games that take a mouse and keyboard; many take only touch or a controller. Keeps the pointer in the window, which may open again for this"
         }
         if let problem = gameMode.problem(with: options) { return problem }
         guard let combo = ShortcutStore.shared.combo(for: .mirrorGameMode) else { return GameModeController.howToLeave }
-        return GameModeController.howToLeave + " \(combo.displayString) ends Game Mode."
+        return GameModeController.howToLeave + " \(combo.displayString) ends it."
     }
 }
 
@@ -72,23 +72,24 @@ struct MirrorPreferencesSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("MIRROR")
-                .font(PixelTypography.labelSmall)
+            Text("Phone screen")
+                .font(PixelTypography.labelLarge)
                 .foregroundStyle(palette.onSurfaceVariant)
+                .accessibilityAddTraits(.isHeader)
             PixelSegmentedGroup {
-                row("Start When I Open Mirror", subtitle: "The phone's screen opens with the Mirror & Camera page, over USB or Wireless scrcpy",
-                    icon: "screen_share", position: .first, isOn: $startsOnOpen)
-                row("Game Controllers", subtitle: "A controller connected to this Mac also works on the phone while a window of the phone is in front. App Windows, PC Mode and Flex Display need Android 15. Counts from a window's next start",
+                row("Start with the Mirror page", subtitle: "The phone's screen opens as soon as you go to that page",
+                    icon: "smartphone", position: .first, isOn: $startsOnOpen)
+                row("Game controllers", subtitle: "One connected to this Mac also works on the phone while a window of the phone is in front. App windows, PC Mode and Flex Display need Android 15. Counts from a window's next start",
                     icon: "sports_esports", position: .middle, isOn: $gameMode.passesControllers)
                 if link.isAvailable {
-                    row("Follow the Connection", subtitle: "Over Wi-Fi the Mirror gets a lighter picture while the connection can't keep up, and the better one later. Each time its window closes and opens again. Counts from the next start",
+                    row("Follow the connection", subtitle: "Over Wi-Fi the picture gets lighter while the connection can't keep up, and better again later. Each time its window closes and opens again. Counts from the next start",
                         icon: "wifi", position: .middle, isOn: $link.isWanted)
                 }
                 if mouse.isAvailable {
-                    row("Mouse Instead of Touch", subtitle: "Dragging selects text, as with a mouse at the phone. Off, or with a rotation lock: dragging scrolls, as a finger does",
+                    row("Mouse drag selects text", subtitle: "As with a mouse at the phone. Off, or with a fixed rotation: dragging scrolls, as a finger does",
                         icon: "mouse", position: .middle, isOn: $mouse.isWantedInMirror)
                 }
-                row("Show Stream Numbers", subtitle: "Frame rate, bit rate and route of a running Mirror or PC Mode, on Mirror & Camera. The frame rate counts from the next start",
+                row("Show frame rate", subtitle: "Pictures per second and bit rate of the phone's screen and PC Mode, on the Mirror page. Counts from the next start",
                     icon: "speed", position: .last, isOn: $meter.isWanted)
             }
         }
@@ -99,12 +100,12 @@ struct MirrorPreferencesSection: View {
     }
 }
 
-/// In Settings › PC Mode.
+/// In Settings › Mirror and PC Mode.
 struct TrueMouseRow: View {
     @ObservedObject var mouse: TrueMouseController
 
     var body: some View {
-        SettingsSwitchRow(title: "True Mouse", subtitle: "Dragging selects text in PC Mode, App Windows and Flex Display, and apps see Ctrl and Shift with a click. Off: dragging scrolls, as a finger does",
+        SettingsSwitchRow(title: "Mouse drag selects text in PC Mode", subtitle: "Also in app windows and with Flex Display, and apps see Ctrl and Shift with a click. Off: dragging scrolls, as a finger does",
                           icon: "mouse", position: .middle, isOn: $mouse.isWantedInPcMode)
     }
 }
@@ -136,7 +137,7 @@ private struct SettingsSwitchRow: View {
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
                 Spacer()
-                PixelSwitch(isOn: isOn)
+                PixelSwitch(title, isOn: isOn)
             }
         }
         .settingsRow(title)

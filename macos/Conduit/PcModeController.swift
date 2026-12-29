@@ -25,7 +25,7 @@ final class PcModeController {
     private(set) var windows: [PhoneTask] = []
     private(set) var lastError: String?
     /// The phone still holds PC Mode's settings (or its screen off) because the last restore did
-    /// not finish (R-31). Shown on the PC Mode card with a Restore Now action; nil when clean.
+    /// not finish (R-31). Shown on the PC Mode card with a "Put the phone's settings back" button; nil when clean.
     var pendingRestore: SettingsRestoreOutcome? { restoreNotice.pending }
     private var restoreNotice = RestoreNotice()
     /// Placement of the running session's window and taskbar strip.
@@ -98,10 +98,10 @@ final class PcModeController {
     private var launchToken: UInt64 = 0
     /// The desktop was started as the display's home; from then on polls check it stays that way.
     private var desktopReady = false
-    /// Set when the display can't be told to open windows (before Android 13).
+    /// Set when the display can't be told to open windows (stock Android up to 15).
     private var oldPhone: OldPhoneWindows?
     private static let keepUnlocked = "Keep the phone unlocked: its lock screen covers PC Mode too."
-    private static let fullScreenOnly = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13. " + keepUnlocked
+    private static let fullScreenOnly = "This phone opens apps full screen in PC Mode. " + keepUnlocked
     private var desktopUnhealthyPolls = 0
     private var desktopRepair: Task<Void, Never>?
     private var lastDesktopRepair: Date?
@@ -132,16 +132,15 @@ final class PcModeController {
     /// The PC Mode display id, only while running.
     var displayId: Int? { phase.display?.displayId }
 
-    /// "Display #42 · 2928 × 1744 · 320 dpi · 2 windows" while running.
+    /// What the Mirror page and Home say about it.
     var statusLine: String? {
         switch phase {
         case .idle: return nil
-        case .preparing: return "Preparing the phone…"
-        case .launching: return "Starting the virtual display…"
-        case .stopping: return "Stopping…"
-        case .running(let d):
+        case .preparing, .launching: return "Opening…"
+        case .stopping: return "Closing…"
+        case .running:
             let n = windows.count
-            return "Display #\(d.displayId) · \(d.width) × \(d.height) · \(d.dpi) dpi · \(n) window\(n == 1 ? "" : "s")"
+            return n == 0 ? "On" : "On · \(n) window\(n == 1 ? "" : "s")"
         }
     }
 
@@ -152,7 +151,7 @@ final class PcModeController {
     func start() {
         guard phase == .idle else { return }
         guard let serial = AdbTarget.shared.streamingSerial else {
-            lastError = "Connect your phone over USB or Wireless scrcpy first"
+            lastError = "PC Mode needs the cable, or Screen over Wi-Fi turned on in Settings"
             onChange?()
             return
         }
@@ -217,11 +216,11 @@ final class PcModeController {
         }
     }
 
-    /// The PC Mode card's Restore Now: replays the journal on the phone that is connected now.
+    /// The PC Mode card's "Put the phone's settings back": replays the journal on the phone that is connected now.
     func restoreNow() {
         guard phase == .idle, recoveryTask == nil else { return }
         guard let serial = AdbTarget.shared.streamingSerial else {
-            lastError = "Connect your phone over USB or Wireless scrcpy, then use Restore Now."
+            lastError = "Connect the cable, or turn on Screen over Wi-Fi in Settings, then press “Put the phone's settings back”."
             onChange?()
             return
         }
@@ -651,7 +650,7 @@ final class PcModeController {
                     onChange?()
                 }
             } catch {
-                lastError = "Could not start the Conduit desktop on the PC Mode display: \(error.localizedDescription)"
+                lastError = "Could not start Conduit's desktop on the phone: \(error.localizedDescription)"
                 onChange?()
             }
             refreshSoon()
@@ -830,7 +829,7 @@ final class PcModeController {
     private func pollFailed(_ error: Error) {
         guard phase.display != nil else { return }
         pollErrorShown = true
-        lastError = "Can't read the PC Mode windows: \(error.localizedDescription)"
+        lastError = "Can't read PC Mode's windows: \(error.localizedDescription)"
         onChange?()
     }
 

@@ -802,7 +802,7 @@ enum Progress {
     DownloadPartSize(PathBuf),
 }
 
-/// Staged download files for `local`: `.<name>.<tag>.conduit-part` in the same folder.
+/// Staged download files for `local`, whose name must be short: `.<name>.<tag>.conduit-part` in the same folder.
 fn part_files(local: &Path) -> Vec<PathBuf> {
     let (Some(dir), Some(name)) = (local.parent(), local.file_name()) else { return Vec::new() };
     let prefix = format!(".{}.", name.to_string_lossy());

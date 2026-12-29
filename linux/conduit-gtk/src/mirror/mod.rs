@@ -45,6 +45,7 @@
 pub(crate) mod captures;
 mod cards;
 mod controller;
+mod dark_panels;
 mod double_tap;
 #[cfg(feature = "demo")]
 pub mod demo;
@@ -174,6 +175,11 @@ fn get(ctx: &Ctx) -> Mirror {
 /// The phone's screen is shown or on its way (in the app, or in a scrcpy window it opened).
 pub fn is_screen_running() -> bool {
     existing().is_some_and(|m| m.controller.screen_running())
+}
+
+/// It was asked for and shows no picture yet.
+pub fn is_screen_opening() -> bool {
+    existing().is_some_and(|m| m.controller.mode() == StageMode::Screen && m.controller.phase() == Phase::Starting)
 }
 
 /// The phone's screen is being recorded, on whatever page the user is.
@@ -394,7 +400,7 @@ pub fn press(c: Control) -> Result<(), String> {
     }
     Err(match model.caps.why_blocked(c) {
         Some(why) => why.to_owned(),
-        None if m.scrcpy.is_running(&SessionKey::Screen) => "The phone is in scrcpy's own window, not in Conduit's.".into(),
+        None if m.scrcpy.is_running(&SessionKey::Screen) => "The phone's screen is open in a separate window, which can't do this.".into(),
         None => "There is no picture of the phone's screen right now.".into(),
     })
 }
@@ -414,7 +420,7 @@ pub fn window_panel(ctx: &Ctx, news: crate::embed::PanelNews) {
 /// The phone is in reach, maybe again: lights a panel that an earlier mirror left dark, and gives vivo's
 /// double-tap back.
 pub fn recover_panel(ctx: &Ctx) {
-    if env::panel_dark(ctx) {
+    if !env::dark_panels(ctx).is_empty() {
         get(ctx).controller.panel().recover_if_needed();
     }
     let held = !double_tap::held(&ctx.settings.borrow().extra).is_empty();
@@ -450,7 +456,8 @@ pub fn light_for_quit(ctx: &Ctx) {
     let (held, phone) = (m.double_tap.close(), m.controller.panel().close());
     let (Some(phone), Some(adb)) = (phone, ctx.adb()) else { return };
     let mut settings = ctx.settings.borrow().clone();
-    let dark = env::panel_dark(ctx);
+    let (mut dark, number) = (env::dark_panels(ctx), env::number_of(&crate::scrcpy_ui::get(ctx), &phone));
+    let noted = dark.concerns(number.as_deref());
     let lit = ctx.hub.runtime().block_on(async move {
         let mut extra = settings.extra.clone();
         let light = conduit_scrcpy::screen_power::light(&adb, &phone, true);
@@ -463,10 +470,11 @@ pub fn light_for_quit(ctx: &Ctx) {
         let (lit, given_back) = tokio::join!(light, give_back);
         let lit = matches!(lit, Ok(Ok(())));
         // What did not happen stays on record, and the next start does it.
-        if lit && dark {
-            env::write_panel_dark(&mut extra, false);
+        if lit && noted {
+            dark.set(number.as_deref(), false);
+            dark.save(&mut extra);
         }
-        if given_back || (lit && dark) {
+        if given_back || (lit && noted) {
             settings.extra = extra;
             let _ = tokio::task::spawn_blocking(move || settings.save()).await;
         }

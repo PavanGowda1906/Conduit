@@ -218,11 +218,13 @@ final class ScrcpySessionManager {
     var onTrueMouseStuck: ((ScrcpySessionKey) -> Void)?
     /// A click on the Mirror's picture woke the phone.
     var onWokePhone: (() -> Void)?
+    /// A paste or drop on a window that Conduit has to bring to the phone (`HandOverController`).
+    var onHandOver: ((ScrcpySessionKey, ScrcpyNotice) -> Void)?
     var sendsTrueMouse: Bool { scrcpyExecutable?.sendsTrueMouse ?? false }
     /// The client's answer to `setGameMode`.
     var onGameMode: ((ScrcpySessionKey, _ on: Bool) -> Void)?
     private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
-    /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
+    /// The last failed Mirror / Camera / PC Mode session, shown on Mirror. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
     private(set) var lastError: String?
 
@@ -327,9 +329,13 @@ final class ScrcpySessionManager {
         var sendsTrueMouse: Bool = false
         /// True when it also has `scrcpy-home-click.patch`.
         var keepsHomeClicks: Bool = false
+        /// True when it also has `scrcpy-hand-over.patch`.
+        var reportsDrops: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
+    /// Where every client looks at a paste (`HandOver.variable`).
+    let handOverMark = FileManager.default.temporaryDirectory.appendingPathComponent("conduit-hand-over-\(UUID().uuidString)")
     var scrcpyPath: String? { scrcpyExecutable?.path }
     /// Whether the running scrcpy can rotate its camera window without a relaunch.
     var supportsRuntimeRotation: Bool { scrcpyExecutable?.supportsRuntimeRotation ?? false }
@@ -353,7 +359,8 @@ final class ScrcpySessionManager {
                                     reportsPictureDelay: has(ScrcpyNotice.pictureDelayVariable),
                                     switchesGameMode: has(ScrcpyNotice.gameModeMarker),
                                     sendsTrueMouse: has(TrueMouseCommand.variable),
-                                    keepsHomeClicks: has(PhoneFront.variable))
+                                    keepsHomeClicks: has(PhoneFront.variable),
+                                    reportsDrops: has(HandOver.variable))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -434,6 +441,12 @@ final class ScrcpySessionManager {
     func pid(for key: ScrcpySessionKey) -> pid_t? {
         guard launching[key] == nil, let s = sessions[key], !s.stopping, s.process.process.isRunning else { return nil }
         return s.process.pid
+    }
+
+    /// The phone a running session shows.
+    func serial(for key: ScrcpySessionKey) -> String? {
+        guard let s = sessions[key], !s.stopping else { return nil }
+        return s.requested.serial
     }
 
     /// The virtual display scrcpy reported for a `--new-display` session (Flex Display mirror,
@@ -612,6 +625,7 @@ final class ScrcpySessionManager {
             front = path
             env[PhoneFront.variable] = path
         }
+        if key != .camera, key != .sound, scrcpyExecutable?.reportsDrops == true { env[HandOver.variable] = handOverMark.path }
         let proc: ScrcpyProcess
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, linesAtOnce: config.reportsFrames, onDisplay: { [weak self] p, info in
@@ -636,6 +650,7 @@ final class ScrcpySessionManager {
                             self.onChange?()
                         case .trueMouseStuck: self.onTrueMouseStuck?(key)
                         case .wokePhone: self.onWokePhone?()
+                        case .pasted, .dragged, .dropped: self.onHandOver?(key, notice)
                         case .inputRefused:
                             guard !s.saidInputRefused else { return }
                             self.sessions[key]?.saidInputRefused = true

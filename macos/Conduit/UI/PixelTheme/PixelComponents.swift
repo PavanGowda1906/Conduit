@@ -154,7 +154,6 @@ public struct PixelPillButton: View {
     }
 
     @Environment(\.pixelPalette) private var palette
-    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -187,7 +186,7 @@ public struct PixelPillButton: View {
                 if let icon {
                     PixelIcon(icon, size: 16, isFilled: role == .primary, weight: .medium)
                         .id(icon)
-                        .transition(.scale(scale: 0.5).combined(with: .opacity))
+                        .transition(PixelMotion.pop(0.5))
                 }
                 Text(title)
                     .font(PixelTypography.labelLarge)
@@ -218,7 +217,7 @@ public struct PixelPillButton: View {
     private var backgroundColor: Color {
         switch role {
         case .primary:
-            return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
+            return hovering && isEnabled ? palette.strong.hover : palette.strong.color
         case .tonal:
             return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
         case .surface:
@@ -230,7 +229,7 @@ public struct PixelPillButton: View {
 
     private var foregroundColor: Color {
         switch role {
-        case .primary: return palette.onPrimaryContainer
+        case .primary: return palette.strong.text
         case .tonal, .surface: return palette.onSurface
         case .destructive: return palette.onErrorContainer
         }
@@ -251,6 +250,8 @@ public struct PixelQuickTile: View {
     public let subtitle: String
     public let icon: String
     public let isActive: Bool
+    /// It waits for something: the icon steps back, the words stay readable and a click still works.
+    public let isWaiting: Bool
     public let action: () -> Void
 
     public init(
@@ -258,12 +259,14 @@ public struct PixelQuickTile: View {
         subtitle: String,
         icon: String,
         isActive: Bool,
+        isWaiting: Bool = false,
         action: @escaping () -> Void
     ) {
         self.title = title
         self.subtitle = subtitle
         self.icon = icon
         self.isActive = isActive
+        self.isWaiting = isWaiting
         self.action = action
     }
 
@@ -275,20 +278,21 @@ public struct PixelQuickTile: View {
             HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(isActive ? palette.onPrimaryContainer.opacity(0.14) : palette.surfaceContainerLow)
+                        .fill(isActive ? palette.strong.text.opacity(0.14) : palette.surfaceContainerLow)
                         .frame(width: 40, height: 40)
                     PixelMorphIcon(icon, size: 20, isFilled: isActive, weight: .medium)
-                        .foregroundStyle(isActive ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                        .foregroundStyle(isActive ? palette.strong.text : palette.onSurfaceVariant)
                 }
+                .opacity(isWaiting || !isEnabled ? 0.45 : 1)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(PixelTypography.labelLarge)
-                        .foregroundStyle(isActive ? palette.onPrimaryContainer : palette.onSurface)
+                        .foregroundStyle(isActive ? palette.strong.text : isWaiting || !isEnabled ? palette.onSurfaceVariant : palette.onSurface)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(PixelTypography.labelSmall)
-                        .foregroundStyle(isActive ? palette.onPrimaryContainer.opacity(0.82) : palette.onSurfaceVariant)
+                        .foregroundStyle(isActive ? palette.strong.text : palette.onSurfaceVariant)
                         .lineLimit(1)
                 }
 
@@ -316,15 +320,18 @@ public struct PixelQuickTile: View {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: isActive ? 20 : 28, style: .continuous))
-            .opacity(isEnabled ? 1.0 : 0.45)
         }
         .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96, focusShape: .rounded(isActive ? 20 : 28)))
         .onHover { hovering = $0 }
+        .help(subtitle)
+        .accessibilityLabel(title)
+        .accessibilityValue(subtitle)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
     private var tileBackground: Color {
         if isActive {
-            return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
+            return hovering && isEnabled ? palette.strong.hover : palette.strong.color
         }
         return hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerHigh
     }
@@ -428,10 +435,13 @@ public struct PixelSwitch: View {
     @Environment(\.pixelPalette) private var palette
     @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
+    /// What it switches, for VoiceOver.
+    private let name: String
     @Binding public var isOn: Bool
     @State private var isPressed = false
 
-    public init(isOn: Binding<Bool>) {
+    public init(_ name: String, isOn: Binding<Bool>) {
+        self.name = name
         self._isOn = isOn
     }
 
@@ -447,16 +457,16 @@ public struct PixelSwitch: View {
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
-                    .fill(isOn ? palette.primaryContainer : palette.surfaceContainerHighest)
+                    .fill(isOn ? palette.strong.color : palette.surfaceContainerHighest)
                     .frame(width: 52, height: 32)
 
                 ZStack {
                     Capsule()
-                        .fill(isOn ? palette.onPrimaryContainer : palette.outline)
+                        .fill(isOn ? palette.strong.text : palette.outline)
                         .frame(width: thumbWidth, height: thumbHeight)
 
                     PixelIcon(isOn ? "check" : "close", size: 14, isFilled: false, weight: .bold)
-                        .foregroundStyle(isOn ? palette.primaryContainer
+                        .foregroundStyle(isOn ? palette.strong.color
                             : glass?.theme.surfaceContainerHighest ?? palette.surfaceContainerHighest)
                 }
                 .padding(.horizontal, isOn ? 4 : 6)
@@ -471,6 +481,8 @@ public struct PixelSwitch: View {
         )
         .animation(PixelMotion.fastSpatial, value: isOn)
         .animation(PixelMotion.fastSpatial, value: isPressed)
+        .accessibilityLabel(name)
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }
 
@@ -485,8 +497,14 @@ public struct PixelSlider: View {
     public let range: ClosedRange<Double>
     public var step: Double? = nil
     public var stopCount: Int = 0
+    /// For VoiceOver: what it sets, and the value as it is shown (nil: percent).
+    let name: String
+    let spoken: String?
 
-    public init(value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil, stopCount: Int = 0) {
+    public init(_ name: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double? = nil, stopCount: Int = 0,
+                spoken: String? = nil) {
+        self.name = name
+        self.spoken = spoken
         self._value = value
         self.range = range
         self.step = step
@@ -508,7 +526,7 @@ public struct PixelSlider: View {
 
                 // Active pill fill
                 Capsule()
-                    .fill(palette.primaryContainer)
+                    .fill(palette.strong.color)
                     .frame(width: max(thumbX + 2, 16), height: 16)
 
                 // Stop dots
@@ -517,7 +535,7 @@ public struct PixelSlider: View {
                         let dotFrac = Double(i) / Double(stopCount - 1)
                         let dotX = 8 + dotFrac * max(width - 16, 1)
                         Circle()
-                            .fill(dotFrac <= fraction ? palette.onPrimaryContainer.opacity(0.45) : palette.outline.opacity(0.55))
+                            .fill(dotFrac <= fraction ? palette.strong.text.opacity(0.45) : palette.outline.opacity(0.55))
                             .frame(width: 4, height: 4)
                             .position(x: dotX, y: geo.size.height / 2)
                     }
@@ -530,7 +548,7 @@ public struct PixelSlider: View {
                     .position(x: thumbX, y: geo.size.height / 2)
 
                 Capsule()
-                    .fill(palette.primaryContainer)
+                    .fill(palette.strong.color)
                     .frame(width: 6, height: 28)
                     .position(x: thumbX, y: geo.size.height / 2)
             }
@@ -551,6 +569,10 @@ public struct PixelSlider: View {
         }
         .frame(height: 30)
         .pixelKeyboardFocus(.capsule, onHorizontalMove: { right in stepByKeyboard(up: right) })
+        .accessibilityElement()
+        .accessibilityLabel(name)
+        .accessibilityValue(spoken ?? "\(Int(((value - range.lowerBound) / max(range.upperBound - range.lowerBound, 0.0001) * 100).rounded())) percent")
+        .accessibilityAdjustableAction { stepByKeyboard(up: $0 == .increment) }
     }
 
     /// Left / Right: one `step` (or a twentieth of the range without one).
@@ -804,7 +826,7 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
                     HStack(spacing: 5) {
                         if active && showsCheckmark {
                             PixelIcon("check", size: 14, weight: .bold)
-                                .transition(.scale(scale: 0.3, anchor: .trailing).combined(with: .opacity))
+                                .transition(PixelMotion.pop(0.3, anchor: .trailing))
                         }
                         Text(segment.title)
                             .font(PixelTypography.labelMedium)
@@ -813,20 +835,21 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
                             // of the label truncating ("Wi-Fi O…").
                             .fixedSize(horizontal: !fillWidth, vertical: false)
                     }
-                    .foregroundStyle(active ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                    .foregroundStyle(active ? palette.strong.text : palette.onSurfaceVariant)
                     .padding(.horizontal, fillWidth ? 8 : 14)
                     .frame(maxWidth: fillWidth ? .infinity : nil)
                     .frame(height: height)
                     .background {
                         if active {
                             Capsule()
-                                .fill(palette.primaryContainer)
+                                .fill(palette.strong.color)
                                 .matchedGeometryEffect(id: "segment", in: namespace)
                         }
                     }
                     .contentShape(Capsule())
                 }
                 .buttonStyle(PixelTactileButtonStyle())
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
         .padding(4)
@@ -840,7 +863,6 @@ public struct PixelSegmentedButtons<Value: Hashable>: View {
 
 public struct PixelFilterChip: View {
     @Environment(\.pixelPalette) private var palette
-    @Environment(\.pixelGlass) private var glass
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.pixelGlideGroup) private var glide
     @State private var hovering = false
@@ -877,28 +899,28 @@ public struct PixelFilterChip: View {
             HStack(spacing: 6) {
                 if isSelected && showCheckmarkWhenSelected {
                     PixelIcon("check", size: 15, isFilled: false, weight: .bold)
-                        .foregroundStyle(palette.onPrimaryContainer)
-                        .transition(.scale(scale: 0.3, anchor: .leading).combined(with: .opacity))
+                        .foregroundStyle(palette.strong.text)
+                        .transition(PixelMotion.pop(0.3, anchor: .leading))
                 } else if let icon {
                     PixelMorphIcon(icon, size: 16, isFilled: isSelected, weight: .medium)
-                        .foregroundStyle(isSelected ? palette.onPrimaryContainer : palette.onSurfaceVariant)
-                        .transition(.scale(scale: 0.3, anchor: .leading).combined(with: .opacity))
+                        .foregroundStyle(isSelected ? palette.strong.text : palette.onSurfaceVariant)
+                        .transition(PixelMotion.pop(0.3, anchor: .leading))
                 }
 
                 Text(title)
                     .font(PixelTypography.labelMedium)
-                    .foregroundStyle(isSelected ? palette.onPrimaryContainer : palette.onSurface)
+                    .foregroundStyle(isSelected ? palette.strong.text : palette.onSurface)
                     .lineLimit(1)
 
                 if let badge {
                     Text(badge)
                         .font(PixelTypography.numeric(11, weight: .semibold))
-                        .foregroundStyle(isSelected ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                        .foregroundStyle(isSelected ? palette.strong.text : palette.onSurfaceVariant)
                         .pixelNumericTransition(value: badge)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
-                            isSelected ? palette.onPrimaryContainer.opacity(0.14) : palette.surfaceContainerHighest,
+                            isSelected ? palette.strong.text.opacity(0.14) : palette.surfaceContainerHighest,
                             in: Capsule()
                         )
                 }
@@ -920,11 +942,12 @@ public struct PixelFilterChip: View {
         .buttonStyle(PixelTactileButtonStyle())
         .onHover { hovering = $0 }
         .animation(PixelMotion.fastSpatial, value: isSelected)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     @ViewBuilder
     private var selectedFill: some View {
-        let color = hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
+        let color = hovering && isEnabled ? palette.strong.hover : palette.strong.color
         if let glide {
             Capsule()
                 .fill(color)
@@ -938,56 +961,6 @@ public struct PixelFilterChip: View {
 
     private var restingBackground: Color {
         hovering && isEnabled ? palette.surfaceContainerHigh : palette.surfaceContainer
-    }
-}
-
-public struct PixelFAB: View {
-    @Environment(\.pixelPalette) private var palette
-    @Environment(\.pixelGlass) private var glass
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var hovering = false
-
-    public let title: String?
-    public let icon: String
-    public var tonal: Bool = false
-    public let action: () -> Void
-
-    public init(title: String? = nil, icon: String, tonal: Bool = false, action: @escaping () -> Void) {
-        self.title = title
-        self.icon = icon
-        self.tonal = tonal
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                PixelIcon(icon, size: 22, isFilled: !tonal, weight: .medium)
-                if let title {
-                    Text(title)
-                        .font(PixelTypography.labelLarge)
-                }
-            }
-            .foregroundStyle(tonal ? palette.onSurface : palette.onPrimaryContainer)
-            .padding(.horizontal, title == nil ? 0 : 20)
-            .frame(minWidth: 56, minHeight: 56)
-            .background {
-                PixelSurfaceFill(bgColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                                 tone: tonal ? .neutral : .primary, isControl: isEnabled)
-                    .animation(PixelMotion.fastEffects, value: hovering)
-            }
-            .opacity(isEnabled ? 1.0 : 0.45)
-        }
-        .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96, haptic: true, focusShape: .rounded(16)))
-        .onHover { hovering = $0 }
-    }
-
-    private var bgColor: Color {
-        if tonal {
-            // It floats over a list whose rows have the usual tone.
-            return hovering && isEnabled ? palette.surfaceContainerLow : palette.surfaceContainerHighest
-        }
-        return hovering && isEnabled ? palette.hoverFill(glass) : palette.primaryContainer
     }
 }
 
@@ -1028,11 +1001,16 @@ public struct PixelEmptyState: View {
     public let icon: String
     public let title: String
     public let message: String
+    private let button: String?
+    private let action: () -> Void
 
-    public init(icon: String, title: String, message: String) {
+    /// `button`: what leads on from here, if anything does.
+    public init(icon: String, title: String, message: String, button: String? = nil, action: @escaping () -> Void = {}) {
         self.icon = icon
         self.title = title
         self.message = message
+        self.button = button
+        self.action = action
     }
 
     public var body: some View {
@@ -1052,6 +1030,10 @@ public struct PixelEmptyState: View {
                 .foregroundStyle(palette.onSurfaceVariant)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 340)
+            if let button {
+                PixelPillButton(button, role: .primary, action: action)
+                    .padding(.top, 4)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(32)

@@ -11,7 +11,7 @@ use super::{Mirror, Stage};
 use crate::design::material::{quiet_glass, QuietGlass};
 use crate::design::mac;
 use crate::design::widgets::text;
-use crate::embed::{Input, InputOptions, Placement};
+use crate::embed::{Handed, Input, InputOptions, Placement};
 use crate::scrcpy_ui::floating;
 use crate::scrcpy_ui::prefs::MirrorSwitch;
 use crate::ui::{Ctx, SurfaceCommand};
@@ -631,7 +631,11 @@ impl Pane {
         target.connect_enter(move |_, _, _| {
             if let Some(p) = weak.upgrade() {
                 let name = p.stage.model().phone.unwrap_or_else(|| "the phone".into());
-                p.drop_hint.set_text(&format!("Drop to send to {name}. Apps are installed."));
+                p.drop_hint.set_text(&if p.controller().takes_input() {
+                    "Drop it for the app that is open".to_owned()
+                } else {
+                    format!("Drop to send to {name}. Apps are installed.")
+                });
                 p.drop_hint.set_visible(true);
             }
             gdk::DragAction::COPY
@@ -646,7 +650,14 @@ impl Pane {
         target.connect_drop(move |_, value, _, _| {
             let (Some(p), Ok(list)) = (weak.upgrade(), value.get::<gdk::FileList>()) else { return false };
             p.drop_hint.set_visible(false);
-            p.take_files(list.files().iter().filter_map(|f| f.path()).collect());
+            let paths = list.files().iter().filter_map(|f| f.path()).collect();
+            // The simple view, the camera and a picture that is still coming have no app that could take them.
+            if p.controller().takes_input() {
+                let session = p.controller().session();
+                session.host().hand_over(Handed::Files(paths), session, None);
+            } else {
+                p.take_files(paths);
+            }
             true
         });
         self.body.add_controller(target);

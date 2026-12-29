@@ -208,7 +208,7 @@ impl StateData {
     /// The same where no cable to the phone is meant: "Wi-Fi" or "Ethernet".
     pub fn air_name(&self) -> &'static str {
         match self.link_name() {
-            "USB" => InterfaceKind::Wifi.label(),
+            "Cable" => InterfaceKind::Wifi.label(),
             name => name,
         }
     }
@@ -712,10 +712,10 @@ pub fn apply_telemetry(current: &mut Option<TelemetryInfo>, stale: &mut bool, up
 pub fn state_label(s: ConnState) -> &'static str {
     match s {
         ConnState::Disconnected => "Disconnected",
-        ConnState::EnsuringForward => "Setting up ADB…",
-        ConnState::StartingService => "Starting service…",
+        ConnState::EnsuringForward => "Connecting…",
+        ConnState::StartingService => "Connecting…",
         ConnState::Connecting => "Connecting…",
-        ConnState::Handshaking => "Authenticating…",
+        ConnState::Handshaking => "Connecting…",
         ConnState::Active => "Connected",
         ConnState::Reconnecting => "Reconnecting…",
     }
@@ -723,7 +723,7 @@ pub fn state_label(s: ConnState) -> &'static str {
 
 fn route_label(route: &ActiveRoute, medium: InterfaceKind) -> &'static str {
     match (route, medium) {
-        (ActiveRoute::Usb, _) => "USB",
+        (ActiveRoute::Usb, _) => "Cable",
         (ActiveRoute::Disconnected, _) => "Offline",
         (_, InterfaceKind::Bridge) => InterfaceKind::Ethernet.label(),
         (_, m) => m.label(),
@@ -736,35 +736,35 @@ pub fn describe_problem(p: &ConnectionProblem, mode: TransportMode, lan_hosts: &
         ConnectionProblem::LocalNetworkBlocked => {
             let list = if lan_hosts.is_empty() { "none".to_owned() } else { lan_hosts.join(", ") };
             format!(
-                "The phone's address ({list}) can't be reached from this network. Join the phone's hotspot or \
-                 Wi-Fi, check a firewall isn't blocking port 27777, or plug in USB."
+                "The phone's address ({list}) can't be reached from this network. Put both on the \
+                 same Wi-Fi or the phone's hotspot, look at Settings › This computer › Firewall, or plug in the cable."
             )
         }
         ConnectionProblem::NoLanAddress => "Looking for your phone. Open Conduit on it on the same Wi-Fi or hotspot, or \
-             plug in USB. No QR code needed."
+             plug in the cable."
             .to_owned(),
         ConnectionProblem::PhoneUnreachable => "Your phone isn't answering. Open Conduit on it and keep both on the \
-             same Wi-Fi; it connects by itself. No QR code needed."
+             same Wi-Fi; it connects by itself."
             .to_owned(),
-        ConnectionProblem::ConnectionRefused => "Conduit isn't running on the phone. Open it there, with Wireless Mode \
-             on, and it connects by itself. No QR code needed."
+        ConnectionProblem::ConnectionRefused => "Conduit isn't running on the phone. Open it there, with Wi-Fi turned \
+             on in the app, and it connects by itself."
             .to_owned(),
-        ConnectionProblem::AuthRejected => "Your phone rejected this computer's key. Pair again via QR.".to_owned(),
+        ConnectionProblem::AuthRejected => "Your phone doesn't know this computer any more. Choose Pair again.".to_owned(),
         ConnectionProblem::PausedOnPhone => "Disconnected on the phone. It usually reconnects by itself within 10 \
-             minutes; to connect now, tap Reconnect in Conduit on the phone. No QR code needed."
+             minutes; to connect now, tap Reconnect in Conduit on the phone."
             .to_owned(),
         ConnectionProblem::TurnedOffOnPhone => "Conduit is turned off on the phone. Turn it on in the Conduit app \
-             on the phone and it reconnects by itself. No QR code needed."
+             on the phone and it reconnects by itself."
             .to_owned(),
         ConnectionProblem::UsbUnavailable => match mode {
-            TransportMode::UsbOnly => "No phone on USB. Plug it in (and allow USB debugging), or switch Connection \
-                 Mode to Auto."
+            TransportMode::UsbOnly => "No phone on the cable. Plug it in (and allow USB debugging), or set Connection \
+                 mode to Auto in Settings."
                 .to_owned(),
-            _ => "Looking for your phone. Plug in USB, or open Conduit on it on the same Wi-Fi. No QR code needed.".to_owned(),
+            _ => "Looking for your phone. Plug in the cable, or open Conduit on it on the same Wi-Fi.".to_owned(),
         },
         ConnectionProblem::Other { message } => {
             log_once(message);
-            "The connection to your phone broke off. Conduit tries again by itself. No QR code needed.".to_owned()
+            "The connection to your phone broke off. Conduit tries again by itself.".to_owned()
         }
     }
 }
@@ -940,7 +940,7 @@ pub(crate) mod tests {
         d.session.state = ConnState::Active;
         d.session.route = ActiveRoute::Usb;
         d.latency_ms = Some(3);
-        assert_eq!(phone_line(&d, &d.phones[0], 0), "Connected · USB · 3 ms");
+        assert_eq!(phone_line(&d, &d.phones[0], 0), "Connected · Cable · 3 ms");
         assert_eq!(phone_line(&d, &d.phones[1], 0), "Not nearby");
         d.session.state = ConnState::Handshaking;
         d.had_session = true;
@@ -1012,7 +1012,7 @@ pub(crate) mod tests {
         };
         let lan = || ActiveRoute::Wifi { host: "10.0.0.2".into(), port: 27777 };
         let d = at(ConnState::Active, ActiveRoute::Usb, InterfaceKind::Wifi, Some(3));
-        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("USB · 3 ms"), sym::USB));
+        assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("Cable · 3 ms"), sym::USB));
         let d = at(ConnState::Active, lan(), InterfaceKind::Wifi, None);
         assert_eq!((d.route_badge().as_deref(), d.route_symbol()), (Some("Wi-Fi"), sym::WIFI));
         let d = at(ConnState::Active, lan(), InterfaceKind::UsbTether, Some(1));
@@ -1048,9 +1048,9 @@ pub(crate) mod tests {
     #[test]
     fn problem_texts_are_specific() {
         let usb_only = describe_problem(&ConnectionProblem::UsbUnavailable, TransportMode::UsbOnly, &[]);
-        assert!(usb_only.contains("switch Connection Mode"));
+        assert!(usb_only.contains("set Connection mode"));
         let auto = describe_problem(&ConnectionProblem::UsbUnavailable, TransportMode::Auto, &[]);
-        assert!(auto.contains("Plug in USB"));
+        assert!(auto.contains("Plug in the cable"));
         let blocked =
             describe_problem(&ConnectionProblem::LocalNetworkBlocked, TransportMode::Auto, &["192.168.1.9".into()]);
         assert!(blocked.contains("192.168.1.9"));
@@ -1126,13 +1126,13 @@ pub(crate) mod tests {
             (P::TurnedOffOnPhone, NextStep::Wait, Some("Off on phone"), "Turn it on"),
             (P::ConnectionRefused, NextStep::TryNow, Some("Not answering"), "isn't running on the phone"),
             (P::PhoneUnreachable, NextStep::TryNow, Some("Not answering"), "connects by itself"),
-            (P::NoLanAddress, NextStep::TryNow, None, "plug in USB"),
-            (P::UsbUnavailable, NextStep::TryNow, None, "Plug in USB"),
+            (P::NoLanAddress, NextStep::TryNow, None, "plug in the cable"),
+            (P::UsbUnavailable, NextStep::TryNow, None, "Plug in the cable"),
         ] {
             d.session.problem = Some(p);
             let text = d.problem_text().unwrap_or_default();
             assert_eq!((d.next_step(), d.problem_label()), (step, label), "{text}");
-            assert!(text.contains(says) && text.contains("No QR code needed"), "{text}");
+            assert!(text.contains(says) && !text.contains("QR"), "{text}");
         }
         // Only a refused key leads to pairing, and that is "Pair again".
         d.session.problem = Some(P::AuthRejected);

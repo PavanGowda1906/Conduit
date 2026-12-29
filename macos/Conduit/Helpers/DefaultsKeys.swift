@@ -38,7 +38,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case wirelessPortPersistent = "conduit.wirelessScrcpy.portPersistent"
     case wirelessUserDisarmed = "conduit.wirelessScrcpy.userDisarmed"
     // Mirror
-    /// A mirror left the phone's panel dark and it has not been lit again yet (crash, lost link).
+    /// Serial numbers of phones whose panel a mirror left dark and that have not been lit again yet
+    /// (crash, lost link; `DarkPanels`).
     case mirrorPanelDark = "conduit.mirror.panelDark"
     /// Serial numbers of phones whose double-tap setting the Mirror switched off and has not yet
     /// confirmed back on (`DoubleTapTakeover`).
@@ -62,6 +63,10 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case cameraOptions = "conduit.camera.options"
     /// `CameraQuality`.
     case cameraQuality = "conduit.camera.quality"
+    /// Whether the Options of a card on the Mirror page are open (`MirrorCard`).
+    case mirrorOptionsOpen = "conduit.mirror.optionsOpen"
+    case pcModeOptionsOpen = "conduit.pcMode.optionsOpen"
+    case cameraOptionsOpen = "conduit.camera.optionsOpen"
     // PC Mode
     case pcModeOptions = "conduit.pcMode.options"
     case pcModeAutoTile = "conduit.pcMode.autoTile"

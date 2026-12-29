@@ -84,13 +84,6 @@ object DisplayMotion {
         cancel = { task -> handler.removeCallbacks(task) },
         apply = { high -> setHighRefreshRate(activity, high) },
     )
-
-    /** Highest refresh rate the current display mode family supports (for the About row). */
-    fun maxRefreshRate(activity: Activity): Float {
-        val display: Display = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.display else null)
-            ?: @Suppress("DEPRECATION") activity.windowManager.defaultDisplay
-        return display.supportedModes.maxOfOrNull { it.refreshRate } ?: display.refreshRate
-    }
 }
 
 /** Whether continuous decorations (pulses) may animate. */

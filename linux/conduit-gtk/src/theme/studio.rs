@@ -152,7 +152,7 @@ pub fn card(ctx: &Ctx, store: &Rc<ThemeStore>) -> gtk::Widget {
     let accent_word = text("", &["cg-numeric", "cg-accent-ink"]);
     chip.append(&dot);
     chip.append(&accent_word);
-    col.append(&card_head(sym::PALETTE, "Wallpaper & Style", "Dynamic color, terminal themes and your own rice", &chip));
+    col.append(&card_head(sym::PALETTE, "Wallpaper and style", "Colours from your wallpaper, your phone or a theme", &chip));
 
     // ---- Dynamic color ----
     let (part, _) = self::part("DYNAMIC COLOR", 10);

@@ -111,20 +111,12 @@ public enum AppDetailsText {
         return d.deniedCount > 0 ? "\(asked) · \(d.deniedCount) not allowed" : asked
     }
 
-    /// The line under an app's name: its version, or what the order goes by, then its package.
-    public static func cardLine(package: String, version: String, lastUpdateMs: Int64, sort: AppSort, total: UInt64?,
-                                now nowMs: Int64) -> String {
-        let version = version.trimmingCharacters(in: .whitespacesAndNewlines)
-        let first: String
-        if sort == .size, let total {
-            first = size(total)
-        } else if sort == .recent, lastUpdateMs > 0 {
-            first = "Updated \(ago(lastUpdateMs, now: nowMs).lowercased())"
-        } else if !version.isEmpty {
-            first = "v\(version)"
-        } else {
-            return package
+    /// The line under an app's name: what the order goes by, if it is more than the name.
+    public static func cardLine(lastUpdateMs: Int64, sort: AppSort, total: UInt64?, now nowMs: Int64) -> String? {
+        switch sort {
+        case .size: return total.map(size)
+        case .recent where lastUpdateMs > 0: return "Updated \(ago(lastUpdateMs, now: nowMs).lowercased())"
+        default: return nil
         }
-        return "\(first) · \(package)"
     }
 }

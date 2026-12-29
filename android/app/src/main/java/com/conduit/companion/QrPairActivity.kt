@@ -235,6 +235,11 @@ class QrPairActivity : ComponentActivity(), QrPairUi {
 
     override fun cancelReplacePairing() = vm.cancelReplace()
 
+    override fun unpair() {
+        PairingSessionManager.unpairAsync(this)
+        finish()
+    }
+
     override fun toggleTorchClicked() = toggleTorch()
 
     override fun done() = finish()

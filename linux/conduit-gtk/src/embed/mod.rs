@@ -69,6 +69,7 @@ pub(crate) use session::flows as testing;
 pub use conduit_mirror::{SessionOptions, VirtualDisplayInfo};
 #[allow(unused_imports)] // API
 pub use game::{FrontApp, Game};
+pub use host::Handed;
 #[allow(unused_imports)] // API
 pub use input::{ButtonAction, Input, InputOptions, KeyboardMode};
 #[allow(unused_imports)] // API

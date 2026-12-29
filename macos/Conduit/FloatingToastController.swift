@@ -15,6 +15,8 @@ protocol ToastActionHandler: AnyObject {
 @MainActor
 final class FloatingToastController {
     weak var handler: ToastActionHandler?
+    /// The icon of a phone app, once it is known (set by `AppEnvironment`).
+    static var appIcon: (_ package: String) -> NSImage? = { _ in nil }
 
     static let width: CGFloat = 368
     private static let margin: CGFloat = 14
@@ -124,6 +126,7 @@ private final class ToastPanel: ConduitToastPanel {
     private let stack = NSStackView()
     private let badgeView = NSView()
     private let badgeImageView = NSImageView()
+    private lazy var badgeImageSize = badgeImageView.widthAnchor.constraint(equalToConstant: 14)
     private let appLabel = NSTextField(labelWithString: "")
     private let closeButton = PillToastButton(title: "✕", target: nil, action: #selector(closeTapped), style: .ghost)
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
@@ -134,7 +137,7 @@ private final class ToastPanel: ConduitToastPanel {
     private let replyContainer = NSView()
     private let replyField = NSTextField()
     private let sendButton = PillToastButton(title: "Send", target: nil, action: #selector(sendReply), style: .primary)
-    private let openPhoneButton = PillToastButton(title: "Open on Phone", target: nil, action: #selector(openOnPhone), style: .tonal)
+    private let openPhoneButton = PillToastButton(title: "Open on phone", target: nil, action: #selector(openOnPhone), style: .tonal)
     private let dismissButton = PillToastButton(title: "Dismiss", target: nil, action: #selector(dismissOnPhone), style: .tonal)
     private var busy = false
 
@@ -186,13 +189,14 @@ private final class ToastPanel: ConduitToastPanel {
         NSLayoutConstraint.activate([
             badgeImageView.centerXAnchor.constraint(equalTo: badgeView.centerXAnchor),
             badgeImageView.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
-            badgeImageView.widthAnchor.constraint(equalToConstant: 14),
-            badgeImageView.heightAnchor.constraint(equalToConstant: 14),
+            badgeImageSize,
+            badgeImageView.heightAnchor.constraint(equalTo: badgeImageView.widthAnchor),
         ])
 
         appLabel.font = PixelFonts.uiNSFont(size: 12, weight: .semibold)
         closeButton.target = self
         closeButton.toolTip = "Hide this alert"
+        closeButton.setAccessibilityLabel("Hide this alert")
         let header = NSStackView(views: [badgeView, appLabel, NSView(), closeButton])
         header.orientation = .horizontal
         header.alignment = .centerY
@@ -268,12 +272,14 @@ private final class ToastPanel: ConduitToastPanel {
         let p = LookStore.shared.panelPalette(theme.currentAppKitPalette)
 
         tonalTintView.layer?.backgroundColor = tint(p, pixel: 0.94)
-        badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
-        badgeImageView.image = PixelIcon.nsImage(
+        let appIcon = item.redacted ? nil : FloatingToastController.appIcon(item.package)
+        badgeView.layer?.backgroundColor = appIcon == nil ? p.nsSurfaceContainerLow.cgColor : nil
+        badgeImageSize.constant = appIcon == nil ? 14 : 24
+        badgeImageView.image = appIcon ?? PixelIcon.nsImage(
             item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
             size: 14,
             filled: true,
-            color: item.otp != nil ? p.nsPrimaryContainer : p.nsOnSurfaceVariant
+            color: item.otp != nil ? NSColor(p.accent) : p.nsOnSurfaceVariant
         )
 
         appLabel.textColor = p.nsOnSurfaceVariant
@@ -485,11 +491,11 @@ private final class PillToastButton: NSButton {
         layer?.cornerRadius = h / 2.0
         switch buttonStyle {
         case .primary:
-            layer?.backgroundColor = palette.nsPrimaryContainer.cgColor
-            contentTintColor = palette.nsOnPrimaryContainer
+            layer?.backgroundColor = NSColor(palette.strong.color).cgColor
+            contentTintColor = NSColor(palette.strong.text)
             attributedTitle = NSAttributedString(string: title, attributes: [
                 .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: palette.nsOnPrimaryContainer,
+                .foregroundColor: NSColor(palette.strong.text),
             ])
         case .tonal:
             layer?.backgroundColor = palette.nsSurfaceContainerLow.cgColor
@@ -511,7 +517,7 @@ private final class PillToastButton: NSButton {
     override var intrinsicContentSize: NSSize {
         let s = super.intrinsicContentSize
         if buttonStyle == .ghost {
-            return NSSize(width: 26, height: 26)
+            return NSSize(width: 28, height: 28)
         }
         return NSSize(width: s.width + 24, height: max(s.height + 10, 28))
     }

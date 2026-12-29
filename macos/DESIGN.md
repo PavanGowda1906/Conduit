@@ -54,6 +54,7 @@ Tonal equivalents computed from the same Monet seed HSB/HSL hue:
 - `onPrimary`: `#FFFFFF`
 - `primaryContainer`: `#D3E3FD` (soft Monet active tile/pill fill)
 - `onPrimaryContainer`: `#041E49`
+- `strong` (the main button, whatever is on or chosen): dark theme `primaryContainer` / `onPrimaryContainer`, light theme `primary` / `onPrimary`, darkened until the text has 4.5:1 (`ReadableFill`)
 - `onSurface`: `#1A1C20`
 - `onSurfaceVariant`: `#44474F`
 - `outline`: `#74777F`
@@ -77,7 +78,7 @@ Bundled font: `macos/Conduit/Resources/Fonts/PlusJakartaSans.ttf` (OFL, variable
 | Role | Size | Weight | Tracking | Usage |
 |---|---|---|---|---|
 | `displaySmall` | `36pt` | Semibold (600) | `-0.015em` | Hero device model name (`V2437`), page hero titles |
-| `headlineMedium` | `24pt` | Semibold (600) | `0` | Section page headers (`Files`, `Apps`, `Alerts`, `Settings`, `Mirror & Camera`) |
+| `headlineMedium` | `24pt` | Semibold (600) | `0` | Section page headers (`Files`, `Apps`, `Alerts`, `Settings`, `Mirror`) |
 | `titleMedium` | `16pt` | Semibold (600) | `+0.01em` | Card titles, notification headers, group titles |
 | `labelLarge` | `14pt` | Semibold (600) | `+0.01em` | Tile titles, pill CTA labels, filter chips |
 | `bodyMedium` | `14pt` | Regular (400) | `+0.015em` | Body copy, alert descriptions, subtitles |
@@ -100,11 +101,11 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
 - **Window:** Min `960 × 640`, default `1120 × 740`, `titlebarAppearsTransparent = true`, `fullSizeContentView`, autosave `"ConduitWorkspaceFrame"`.
 - **Floating Navigation Pill (`PixelFloatingNavPill`):**
   - Centered `surfaceContainerHigh` capsule `18pt` above the bottom edge, 1px `outlineVariant @ 0.28` stroke, soft tonal shadow; content scrolls underneath it.
-  - 6 destinations (`⌘1`–`⌘6`): Home, Files, Apps, Alerts, Mirror & Camera, Activity. Settings is its own window (`⌘,` or the gear on Home), not a destination. The active one is a gliding `primaryContainer` capsule (`matchedGeometryEffect`, `defaultSpatial`) with filled icon + label; inactive ones are `44pt` icon targets with hover circles and tooltips. Alerts shows a live unread badge (`fastSpatial`).
-  - Detached companion status pill (`10pt` gap): connection dot + `USB · 88%` / `Wi-Fi · 88%` / `Offline`; click toggles Connect / Disconnect or opens QR pairing.
-  - Screens keep `PixelLayout.floatingNavClearance` (`88pt`) of bottom inset; FABs and the Alerts bottom bar sit above it.
+  - 6 destinations (`⌘1`–`⌘6`): Home, Files, Apps, Alerts, Mirror, Activity. Settings is its own window (`⌘,` or the button on Home), not a destination. All show icon and word, so nothing moves when another is chosen; icons alone only where the words don't fit. The active one is a gliding `strong` capsule (`matchedGeometryEffect`, `defaultSpatial`) with a filled icon. Alerts shows a live unread badge (`fastSpatial`).
+  - Detached companion status pill (`10pt` gap): `Cable · 88%` / `Wi-Fi · 88%` / `Connecting…` / `Not connected`; a click opens the phone's panel (delay, temperature, Android version, Connect / Disconnect). It never disconnects by itself. Neither bar nor pill while no phone is paired.
+  - Screens keep `PixelLayout.floatingNavClearance` (`88pt`) of bottom inset. Nothing else floats: a page's own buttons (Upload, New folder, Clear all) stand in its head.
 - **Home (`HomeArrangement`, `PlayerStyle`):**
-  - One header row (phone, state, battery, Connect / Disconnect, gear), then two layouts the user picks in Settings: **Horizontal** (default; player `238`–`252pt` tall across the top, by window height, six tiles in 3 × 2) or **Vertical** (tall player at the side, `350`–`430pt` wide). With nothing playing the player is one `64pt` row. Below `820pt` of content width both stack the same way (only a fallback: the window cannot get that narrow).
+  - One header row (phone, one line with way and battery, Search, Settings). `HomePage` decides which Home it is: the guide, connected, or away with one card and one button (`AwayCard`). Connected there are two layouts the user picks in Settings: **Horizontal** (default; player `238`–`252pt` tall across the top, by window height, six tiles in 3 × 2) or **Vertical** (tall player at the side, `350`–`430pt` wide). With nothing playing there is no player. Below `820pt` of content width both stack the same way (only a fallback: the window cannot get that narrow).
   - The quick controls and the player's buttons are above the nav pill without scrolling, down to the minimum window.
 - **Now Playing (`NowPlayingCard`):**
   - The picture fills the card: sharp at the right (or top), easing into its own soft copy. Text is white over a black fade that lies behind the text block itself, at full strength from the title's first line. Its strength follows the brightest place text may cross (`textLuminance`, `TextScrim`: at least 4.5:1).
@@ -112,7 +113,7 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
   - Tall: the app's own two buttons stand around previous / play / next, always as a pair so play stays in the middle; the rest is a second line, and a "more" menu from the seventh on. Wide: one line.
   - An own button without a usable icon shows its label, or its first letter where space is short.
   - Clicks show at once and are taken back if the phone does not follow within `2s`.
-  - Sound output (`SoundOutputButton`): a `28pt` circle beside the app's name, filled while the sound plays on this Mac. Its popover lists the phone and this Mac with the Mac's current output; a choice that is not possible is dimmed, with the reason below. Also in the slim "Nothing playing" row, so the sound can always be sent back.
+  - Sound output (`SoundOutputButton`): a `28pt` circle beside the app's name, filled while the sound plays on this Mac. Its popover lists the phone and this Mac with the Mac's current output; a choice that is not possible is dimmed, with the reason below.
 - **Ambient background (`AmbientBackground`):**
   - Only while the theme follows Now Playing and something plays. One prepared soft picture per track, cross-faded (`1.2s`) and drifting slowly in Core Animation (8–20 fps). It fades back to the theme when playback pauses or stops, and does not drift while hidden or under Reduce Motion. The theme colour comes from the same picture (`NowPlayingArtStore`), so both change together. When the player appears or goes, the colours wait `0.4s` for the layout to settle. Nothing is blurred live and it adds no `NSVisualEffectView`.
   - Held to a luminance ceiling (dark `0.045`) or floor (light `0.72`) so theme text stays readable, with a fine static grain against banding.
@@ -120,21 +121,21 @@ Bundled font: `macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf` (Apache
 - **Quick Controls Tile (`PixelQuickTile`):**
   - Height `68pt` (comfortable click target), horizontal icon circle (`40pt`) + title + live subtitle.
   - Inactive: `surfaceContainerHigh`, `28pt` stadium radius, outlined icon.
-  - Active: `primaryContainer`, `onPrimaryContainer` text/icon, morphed `20pt` squircle radius, filled icon.
+  - Active: `strong` fill and text, morphed `20pt` squircle radius, filled icon.
+  - Can't be used now: only the icon is dim, the line names the next step (`ScreenNeed`), a click explains it and switches nothing on.
   - Tactile press: `0.96` scale with Force Touch tap; corner morph on `fastSpatial`, fill on `defaultEffects`.
 - **Segmented Group (`PixelSegmentedGroup` / `PixelGroupRow`):**
   - `24pt` outer corners (top of first row, bottom of last row), `6pt` inner corners, `2pt` gap between rows, `surfaceContainerHigh` (or `surfaceContainer`) fill.
 - **Switches (`PixelSwitch`):**
-  - `52 × 32pt` pill track (`primaryContainer` on / `surfaceContainerHighest` off), inner `check` (`✓`) or `close` (`×`) glyph inside thumb, spring thumb stretch on press/toggle.
+  - `52 × 32pt` pill track (`strong` on / `surfaceContainerHighest` off), inner `check` (`✓`) or `close` (`×`) glyph inside thumb, spring thumb stretch on press/toggle.
 - **Sliders (`PixelSlider`):**
-  - `16pt` thick pill track (`primaryContainer` active fill / `surfaceContainerHighest` remaining track), subtle stop dots, vertical pill handle (`6 × 28pt` with gap notch).
+  - `16pt` thick pill track (`strong` active fill / `surfaceContainerHighest` remaining track), subtle stop dots, vertical pill handle (`6 × 28pt` with gap notch).
 - **Squiggly Media Progress (`PixelSquigglyProgress`):**
   - `Canvas` inside `TimelineView(.animation)`; phase comes from wall-clock time only. On pause the amplitude decays to a flat line, then the timeline pauses. Also paused while the Workspace window is hidden; oscillation freezes under Reduce Motion.
   - With a known length the wave is the played part, up to the thumb; the rest is a flat line. Under Reduce Motion it still follows the track, once per second. The time text wakes only when its second changes.
   - The bar, the volume and the speed step with Left / Right. Unmute returns to the last level heard before the mute or the drag, never above the current output's maximum.
-- **Chips & FAB (`PixelFilterChip`, `PixelFAB`):**
-  - Stadium filter chips (`36pt` height, checkmark icon on selection, `primaryContainer` when selected, `surfaceContainer` / `surfaceContainerHigh` when resting).
-  - `PixelFAB`: `16pt` squircle `primaryContainer` floating button with `onPrimaryContainer` icon & bold label.
+- **Chips (`PixelFilterChip`):**
+  - Stadium filter chips (`36pt` height, checkmark icon on selection, `strong` when selected, `surfaceContainer` / `surfaceContainerHigh` when resting).
 - **Floating Overlays (`FloatingToastController`, `ScreenshotPreviewPanel`):**
   - Non-activating `NSPanel` (`28pt` rounded tonal card, single window-level `NSVisualEffectView` under active `PixelPalette` tint, pill action buttons, `ConcealedType` OTP copy).
 
@@ -147,7 +148,7 @@ Springs are `interpolatingSpring(mass: 1, stiffness: k, damping: c)` with `c = 2
 | Token | k | zeta | c | Used for |
 |---|---|---|---|---|
 | `fastSpatial` | 800 | 0.6 | 33.9 | Tile morph, switch thumb, chips, pill expansion, play/pause morph |
-| `defaultSpatial` | 380 | 0.8 | 31.2 | Nav pill glide, alert insertion/recoil, FAB appear, rolling digits |
+| `defaultSpatial` | 380 | 0.8 | 31.2 | Nav pill glide, alert insertion/recoil, rolling digits |
 | `slowSpatial` | 200 | 0.8 | 22.6 | Tab content transitions |
 | `fastEffects` | 3800 | 1.0 | 123.3 | Hover overlays, outlined <-> filled icons |
 | `defaultEffects` | 1600 | 1.0 | 80.0 | Active fills, Monet palette transitions, Privacy Blur |

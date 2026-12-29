@@ -32,6 +32,8 @@ class ScreenshotObserverBridgeTest {
 
         override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> = candidates
 
+        override fun lookAgain(mediaIds: Collection<Long>): List<ScreenshotCandidate> = candidates.filter { it.mediaId in mediaIds }
+
         override fun preview(candidate: ScreenshotCandidate): ByteArray? = preview
 
         fun fire() {
@@ -210,6 +212,115 @@ class ScreenshotObserverBridgeTest {
         }
     }
 
+    // ---- Pictures that finish out of order
+
+    /** Answers like MediaStore: rows above the floor, unfinished ones too, at most 32 at a time. */
+    private inner class Store : ScreenshotWatchPlatform {
+        val rows = java.util.concurrent.ConcurrentSkipListMap<Long, ScreenshotCandidate>()
+        val undecodable: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        val previews = java.util.concurrent.atomic.AtomicInteger()
+        val scans = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile var mostAskedAgain = 0
+        private var onChange: (() -> Unit)? = null
+
+        override fun register(onChange: () -> Unit) = AutoCloseable { this.onChange = null }.also { this.onChange = onChange }
+        override fun captureBaseline() = ScreenshotBaseline(maxMediaId = 10, enabledAtMs = 1_000)
+        override fun newCandidates(baseline: ScreenshotBaseline) =
+            rows.tailMap(baseline.maxMediaId, false).values.take(32).also { scans.incrementAndGet() }
+        override fun lookAgain(mediaIds: Collection<Long>) =
+            mediaIds.sorted().mapNotNull { rows[it] }.also { mostAskedAgain = maxOf(mostAskedAgain, mediaIds.size) }
+        override fun preview(candidate: ScreenshotCandidate): ByteArray? {
+            previews.incrementAndGet()
+            return jpeg.takeIf { candidate.mediaId !in undecodable }
+        }
+
+        /** Saves [row] and lets the scan that follows run to its end. */
+        fun put(vararg row: ScreenshotCandidate) {
+            row.forEach { rows[it.mediaId] = it }
+            fire()
+        }
+
+        fun fire() {
+            onChange?.invoke()
+            var seen = -1
+            while (seen != scans.get()) {
+                seen = scans.get()
+                Thread.sleep(40)
+            }
+        }
+    }
+
+    private fun watching(test: (Store, List<Long>) -> Unit) {
+        val root = Files.createTempDirectory("handoff-jail").toFile()
+        val store = Store()
+        val sent = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val bridge = ScreenshotObserverBridge(store, PathJail(root)) { sent.add(it.mediaId) }
+        try {
+            bridge.setScreenshotWatch(Any(), true)
+            store.fire()
+            test(store, sent)
+        } finally {
+            bridge.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aPictureThatFinishesAfterANewerOneIsSentOnce() = watching { store, sent ->
+        store.put(candidate(30, pending = true), candidate(31, pending = true))
+        assertEquals(emptyList<Long>(), sent)
+        store.put(candidate(31))
+        assertEquals(listOf(31L), sent)
+        store.put(candidate(30))
+        assertEquals(listOf(31L, 30L), sent)
+        // More than the 64 ids the bridge remembers as sent: neither comes back.
+        store.put(*(40L..140L).map { candidate(it) }.toTypedArray())
+        store.fire()
+        assertEquals(103, sent.size)
+        assertEquals(103, sent.toSet().size)
+    }
+
+    @Test
+    fun entriesThatAreNeverFinishedHoldNobodyUp() = watching { store, sent ->
+        store.put(*(11L..110L).map { candidate(it, pending = true) }.toTypedArray())
+        store.put(candidate(111))
+        assertEquals(listOf(111L), sent)
+        // Only a few of them are looked at each time, and the newest are still waited for.
+        assertTrue("asked for ${store.mostAskedAgain}", store.mostAskedAgain <= 32)
+        store.put(candidate(109))
+        assertEquals(listOf(111L, 109L), sent)
+    }
+
+    @Test
+    fun aPictureWithoutAPreviewIsTriedAgainOnceItChanged() = watching { store, sent ->
+        store.undecodable += 20
+        store.put(candidate(20).copy(sizeBytes = 100))
+        store.put(candidate(21))
+        assertEquals(listOf(21L), sent)
+        val before = store.previews.get()
+        store.fire()
+        store.fire()
+        assertEquals("the same bytes are not decoded again", before, store.previews.get())
+        store.undecodable.clear()
+        store.put(candidate(20))
+        assertEquals(listOf(21L, 20L), sent)
+    }
+
+    @Test
+    fun moreNewPicturesThanOneScanReadsAreAllSent() = watching { store, sent ->
+        store.put(*(11L..110L).map { candidate(it) }.toTypedArray())
+        assertEquals((11L..110L).toList(), sent)
+    }
+
+    @Test
+    fun anUnfinishedPictureThatIsDeletedIsForgotten() = watching { store, sent ->
+        store.put(candidate(20, pending = true))
+        store.rows.remove(20)
+        store.fire()
+        store.put(candidate(20))
+        assertEquals(emptyList<Long>(), sent)
+    }
+
     // ---- R-57
 
     @Test
@@ -225,6 +336,7 @@ class ScreenshotObserverBridgeTest {
                 return ScreenshotBaseline(maxMediaId = 1, enabledAtMs = 1)
             }
             override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> = emptyList()
+            override fun lookAgain(mediaIds: Collection<Long>): List<ScreenshotCandidate> = emptyList()
             override fun preview(candidate: ScreenshotCandidate): ByteArray? = null
         }
         val bridge = ScreenshotObserverBridge(platform, PathJail(root)) { true }

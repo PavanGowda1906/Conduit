@@ -208,8 +208,19 @@ import Testing
         #expect(try on("30", setting: "1", off) == "No shell command implementation.")
     }
 
+    /// What Android 14 prints, in this order, for an activity that an update took away.
+    @Test func aMissingActivityIsRecognised() throws {
+        let sentence = "Error: Activity class {com.android.settings/com.android.settings.Nope} does not exist."
+        let output = "Starting: Intent { cmp=com.android.settings/.Nope }\nError type 3\n\(sentence)\n"
+        #expect(PhoneShellOutput.isMissingActivity(try #require(PhoneShellOutput.refusal(in: output))))
+        #expect(PhoneShellOutput.isMissingActivity(sentence))
+        #expect(!PhoneShellOutput.isMissingActivity("Error: the phone panel is still off"))
+        #expect(!PhoneShellOutput.isMissingActivity("Unknown command: set_dnd"))
+    }
+
     @Test func anOlderAndroidSaysItHasNoSuchCommand() {
-        for line in ["No shell command implementation.", "cmd: Can't find service: bluetooth_manager", "Unknown command: set_dnd"] {
+        for line in ["No shell command implementation.", "cmd: Can't find service: bluetooth_manager", "Unknown command: set_dnd",
+                     "Unknown command: set-display-windowing-mode"] {
             #expect(PhoneShellOutput.refusal(in: line).map(PhoneShellOutput.isUnknown) == true)
         }
         let no = "Security exception: Uid 2000 does not have access to wifi commands"

@@ -306,7 +306,7 @@ public enum IdleAutoDisarm: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .off: return "Off"
+        case .off: return "Never"
         case .thirtyMinutes: return "30 min"
         case .twoHours: return "2 h"
         }

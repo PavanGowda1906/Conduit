@@ -257,7 +257,7 @@ import Testing
         #expect(IdleAutoDisarm.thirtyMinutes.isDue(lastActivity: start, now: start.addingTimeInterval(30 * 60)))
         #expect(!IdleAutoDisarm.twoHours.isDue(lastActivity: start, now: start.addingTimeInterval(119 * 60)))
         #expect(IdleAutoDisarm.twoHours.isDue(lastActivity: start, now: start.addingTimeInterval(120 * 60)))
-        #expect(IdleAutoDisarm.allCases.map(\.label) == ["Off", "30 min", "2 h"])
+        #expect(IdleAutoDisarm.allCases.map(\.label) == ["Never", "30 min", "2 h"])
     }
 
     /// USB first, then the encrypted bridge, then the 7.6 H.264 fallback.
@@ -271,7 +271,7 @@ import Testing
         #expect(route(usb: false, wifi: true, bridge: true) == .bridgeScrcpy)
         #expect(route(usb: false, wifi: true, bridge: false) == .unavailable(PhoneStreamRoute.bridgeNeededHint))
         // Without scrcpy installed, Wi-Fi falls back to the native stream rather than failing.
-        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .unavailable("scrcpy missing"))
+        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .unavailable("scrcpy is missing on the Mac"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: false,
                                         scrcpyAvailable: true, bridgeReady: true) == .unavailable("Connect your phone"))
         #expect(PhoneStreamRoute.bridgeScrcpy.isScrcpy)

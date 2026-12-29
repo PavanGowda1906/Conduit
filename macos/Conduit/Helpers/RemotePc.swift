@@ -299,7 +299,7 @@ public struct RemotePcStatus: Equatable, Sendable {
 
     public static func build(allowed: Bool, controlling: Bool, canControl: Bool, canShow: Bool) -> RemotePcStatus {
         guard allowed else {
-            return RemotePcStatus(detail: "Remote control is off. On the Mac, open Conduit's Settings and turn on \"Allow this phone to control this Mac\".")
+            return RemotePcStatus(detail: "Remote control is off. On the Mac, open Conduit's Settings and turn on \"Let this phone control this Mac\".")
         }
         var s = RemotePcStatus(enabled: true, controlling: controlling, caps: 128, backend: "macOS")
         if canControl { s.caps |= 1 | 2 | 4 | 32 | 64 }

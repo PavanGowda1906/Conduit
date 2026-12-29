@@ -206,15 +206,13 @@ import Testing
     }
 
     @Test func theCardLineSaysWhatTheOrderGoesBy() {
-        func line(_ sort: AppSort, version: String = "1.2", updated: Int64? = nil, total: UInt64? = nil) -> String {
-            AppDetailsText.cardLine(package: "com.a.b", version: version, lastUpdateMs: updated ?? (now - 3 * day), sort: sort,
-                                    total: total, now: now)
+        func line(_ sort: AppSort, updated: Int64? = nil, total: UInt64? = nil) -> String? {
+            AppDetailsText.cardLine(lastUpdateMs: updated ?? (now - 3 * day), sort: sort, total: total, now: now)
         }
-        #expect(line(.name) == "v1.2 · com.a.b")
-        #expect(line(.name, version: " ") == "com.a.b")
-        #expect(line(.recent) == "Updated 3 days ago · com.a.b")
-        #expect(line(.recent, updated: 0) == "v1.2 · com.a.b")
-        #expect(line(.size, total: 48_230_000) == "48.2 MB · com.a.b")
-        #expect(line(.size) == "v1.2 · com.a.b")
+        #expect(line(.name) == nil, "the version and the package are in Details")
+        #expect(line(.recent) == "Updated 3 days ago")
+        #expect(line(.recent, updated: 0) == nil)
+        #expect(line(.size, total: 48_230_000) == "48.2 MB")
+        #expect(line(.size) == nil)
     }
 }

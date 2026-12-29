@@ -68,7 +68,7 @@ final class AppWindowController {
             return
         }
         guard let serial = AdbTarget.shared.streamingSerial else {
-            report("Connect your phone over USB or Wireless scrcpy first")
+            report("Plug in the cable, or turn on Screen over Wi-Fi in Settings")
             return
         }
         let key = ScrcpySessionKey.app(package)
@@ -188,6 +188,9 @@ final class AppWindowController {
                 return .failed("the phone did not report the display's window mode")
             }
             return parsed.mode == .fullscreen ? .applied : .failed("the phone kept the display \(parsed.mode.rawValue)")
+        } catch let error as PhoneShellError where error.isUnknownCommand {
+            // Stock Android up to 15 can't be told: apps open full screen there by themselves.
+            return .applied
         } catch {
             return .failed(error.localizedDescription)
         }

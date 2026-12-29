@@ -8,7 +8,7 @@ import java.util.Locale
  * Pure checks for files arriving through the share sheet or the "Send files" picker (F-17).
  * Another app can start the exported share target, and Conduit opens the stream with its own
  * identity, so URIs that point back into Conduit's own providers are refused, and every copy
- * is bounded by a per-file limit, a per-intent running total and the free space left on disk.
+ * is bounded by a per-file limit, a total for the copies an intent has on disk at one time and the free space left.
  */
 object ShareIntakeGuard {
     /** Only `content://` URIs from another app's provider are copied. */
@@ -38,6 +38,24 @@ object ShareIntakeGuard {
         raw.flatMap { it.orEmpty().split(';') }.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 }
 
+/** Holds one thing for several users: the same file can be in two sends at once, and only the last may let go of it. */
+class SharedHold<T> {
+    private val users = HashMap<T, Int>()
+
+    /** [take] may fail: reading then fails too, and that is reported. */
+    fun keep(what: T, take: () -> Unit) = synchronized(users) {
+        users[what] = (users[what] ?: 0) + 1
+        runCatching(take)
+        Unit
+    }
+
+    fun drop(what: T, letGo: () -> Unit) = synchronized(users) {
+        val left = (users.remove(what) ?: 1) - 1
+        if (left > 0) users[what] = left else runCatching(letGo)
+        Unit
+    }
+}
+
 /** Why a copy stopped; [Ok] keeps going. */
 enum class CopyVerdict {
     Ok,
@@ -45,10 +63,10 @@ enum class CopyVerdict {
     /** This file is over the per-file limit: skip it, later files may still fit. */
     FileTooLarge,
 
-    /** The intent's running total is used up: stop copying. */
+    /** The copies of this intent use up their total: go on once some are deleted. */
     IntentLimit,
 
-    /** Writing more would leave less than the safety margin free: stop copying. */
+    /** Writing more would leave less than the safety margin free: go on once some copies are deleted. */
     LowSpace,
 }
 
@@ -104,8 +122,13 @@ class ShareCopyBudget(
         fileBytes = 0L
     }
 
+    /** Hands back the [bytes] of a finished copy that was deleted again. */
+    fun giveBack(bytes: Long) {
+        totalBytes -= bytes
+    }
+
     companion object {
-        /** Per-intent cap: four maximum-size files. Larger sends can be split. */
+        /** Per-intent cap on the copies kept at one time: four maximum-size files. */
         const val MAX_INTENT_BYTES = 4 * ShareCodec.MAX_FILE_BYTES
         const val FREE_SPACE_MARGIN = 64L * 1024 * 1024
         const val SPACE_CHECK_INTERVAL = 16L * 1024 * 1024

@@ -51,7 +51,7 @@ public enum PhoneSystemToggle: String, Sendable, CaseIterable {
     public var title: String {
         switch self {
         case .wifi: return "Wi-Fi"
-        case .mobileData: return "Mobile Data"
+        case .mobileData: return "Mobile data"
         case .bluetooth: return "Bluetooth"
         case .airplane: return "Airplane"
         case .doNotDisturb: return "Do Not Disturb"

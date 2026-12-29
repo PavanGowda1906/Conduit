@@ -3,7 +3,8 @@ import Foundation
 /// Splits scrcpy's stdout / stderr byte stream into lines. Holds at most `maxLineBytes` of a
 /// partial line; longer lines are dropped whole. Nothing is stored beyond the current line.
 public struct ScrcpyLineScanner: Sendable {
-    public static let maxLineBytes = 1024
+    /// Room for a dropped file's path with every byte encoded (`DroppedFile`).
+    public static let maxLineBytes = 4096
 
     private var pending: [UInt8] = []
     private var discarding = false

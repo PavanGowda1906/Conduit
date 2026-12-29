@@ -48,9 +48,9 @@ public enum PcModeTrayText {
         return parts.joined(separator: " · ")
     }
 
-    /// `Display #42 · 2928 × 1744`.
-    public static func displayLine(id: Int, width: Int, height: Int) -> String {
-        "Display #\(id) · \(width) × \(height)"
+    /// `2928 × 1744`.
+    public static func displayLine(width: Int, height: Int) -> String {
+        "\(width) × \(height)"
     }
 
     /// Material Symbols battery glyph for a level: the charging glyph while charging, an alert at

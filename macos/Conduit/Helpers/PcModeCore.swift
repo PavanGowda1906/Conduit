@@ -236,7 +236,7 @@ public enum PcModeRightClick: String, Sendable, Codable, CaseIterable {
 
     public var title: String {
         switch self {
-        case .contextMenu: return "Context Menu"
+        case .contextMenu: return "Menu"
         case .back: return "Back"
         }
     }

@@ -140,7 +140,7 @@ final class HandoffToastPanel: ConduitToastPanel {
         let p = LookStore.shared.panelPalette(theme.currentAppKitPalette)
         tonalTintView.layer?.backgroundColor = tint(p, pixel: 0.95)
         badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
-        badgeImageView.image = PixelIcon.nsImage(iconName, size: 14, filled: true, color: p.nsPrimaryContainer)
+        badgeImageView.image = PixelIcon.nsImage(iconName, size: 14, filled: true, color: NSColor(p.accent))
         titleLabel.textColor = p.nsOnSurface
         detailLabel.textColor = p.nsOnSurfaceVariant
         statusLabel.textColor = p.nsOnSurfaceVariant

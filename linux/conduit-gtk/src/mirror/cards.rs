@@ -1,12 +1,13 @@
-//! The two cards of the Mirror & Camera page that start something of this module: the phone's screen
-//! and its camera, each with its settings.
+//! The two cards of the Mirror page that start something of this module: the phone's screen and its
+//! camera, each with its options.
 
 use super::controller::{Controller, Env};
 use super::env::{AppEnv, ZOOM};
 use super::last_take::LastTakeStrip;
 use super::model::*;
-use super::parts::{caption, card, hint, row_line, section, well, ChipList, Head, SwitchRow};
-use super::popovers::{Choices, Panel, Slider, WebcamPanel};
+use super::no_adb::NoAdbRow;
+use super::parts::{caption, card, fold, hint, options, row_line, section, well, ChipList, Head, SwitchRow};
+use super::popovers::{Choices, ConnectionPanel, Panel, Slider, WebcamPanel};
 use super::quality::{rate_range, rate_words, CODECS, RATE, RATE_NAME};
 use crate::design::icon::sym;
 use crate::design::widgets::pixel::{self, PillButton, Role, Tile};
@@ -37,47 +38,35 @@ fn is_on(phase: &Phase) -> bool {
     phase.is_running() || matches!(phase, Phase::Elsewhere(_))
 }
 
-/// The big button of a card: symbol, words and colour.
-fn go_words(mode: StageMode, phase: &Phase, wireless: bool, recording: bool) -> (&'static str, &'static str, Role) {
-    match (mode, is_on(phase)) {
-        (StageMode::Screen, true) => (sym::CLOSE, "Stop Mirror", Role::Danger),
-        (StageMode::Screen, false) if wireless => (sym::PLAY, "Start Wireless Mirror", Role::Primary),
-        (StageMode::Screen, false) => (sym::PLAY, "Start Mirror", Role::Primary),
-        (StageMode::Camera, true) if recording => (sym::CLOSE, "Stop Recording & Camera", Role::Danger),
-        (StageMode::Camera, true) => (sym::CLOSE, "Stop Camera Preview", Role::Danger),
-        (StageMode::Camera, false) => (sym::PLAY, "Start Camera Preview", Role::Primary),
+/// The button in a card's head: symbol, words and colour.
+fn go_words(phase: &Phase) -> (&'static str, &'static str, Role) {
+    match phase {
+        Phase::Starting => (sym::CLOSE, "Cancel", Role::Danger),
+        p if is_on(p) => (sym::CLOSE, "Stop", Role::Danger),
+        _ => (sym::PLAY, "Start", Role::Primary),
     }
 }
 
 /// The line under a card's name. `m` describes the mode on show, which may be the other one.
-fn line_of(mode: StageMode, phase: &Phase, m: &StageModel) -> String {
-    let mine = m.mode == mode;
-    let note = || m.note.clone().filter(|_| mine);
-    let route = m.route.as_ref().filter(|r| mine || r.kind == RouteKind::Usb);
+fn line_of(mode: StageMode, phase: &Phase, m: &StageModel, recording: Option<Recording>) -> String {
+    let note = || m.note.clone().filter(|_| m.mode == mode);
+    let taken = recording.map(|r| format!(" Recording {}.", clock(r.seconds))).unwrap_or_default();
     match phase {
-        Phase::NoPhone => "No phone connected".into(),
-        Phase::Elsewhere(s) | Phase::Ended(s) => s.clone(),
-        Phase::Starting => note().unwrap_or_else(|| "Starting".into()),
-        Phase::Reconnecting => note().unwrap_or_else(|| "Reconnecting".into()),
-        Phase::Live if m.toggles.popped_out => "In its own window".into(),
-        Phase::Live => "Beside the pages".into(),
-        Phase::Idle => match (mode, route.map(|r| (r.kind, r.link))) {
-            (StageMode::Camera, _) => "Use it here or as a webcam".into(),
-            (_, Some((RouteKind::Usb, _))) => "scrcpy over USB".into(),
-            (_, Some((RouteKind::Wifi, link))) => format!("scrcpy over encrypted {link}"),
-            (_, Some((RouteKind::Companion, link))) => format!("Basic view over encrypted {link}"),
-            (_, None) => "See and use your phone here".into(),
-        },
-    }
-}
-
-fn badge_of(mode: StageMode, phase: &Phase, recording: bool) -> Option<&'static str> {
-    let shown = matches!(phase, Phase::Live | Phase::Elsewhere(_));
-    match mode {
-        _ if !shown => None,
-        StageMode::Screen => Some("Live"),
-        StageMode::Camera if recording => Some("Recording"),
-        StageMode::Camera => Some("Streaming"),
+        Phase::Elsewhere(s) => format!("{s}{taken}"),
+        Phase::Ended(s) => s.clone(),
+        Phase::Starting => note().unwrap_or_else(|| "Opening…".into()),
+        Phase::Reconnecting => note().unwrap_or_else(|| "Connecting…".into()),
+        // Room for one of the two.
+        Phase::Live if mode == StageMode::Screen && !m.is_basic() && recording.is_none() => {
+            "On. Drop files on the picture, or paste one there with Ctrl+V".into()
+        }
+        Phase::Live if m.toggles.popped_out => format!("On, in its own window.{taken}"),
+        Phase::Live => format!("On, beside the pages.{taken}"),
+        Phase::NoPhone | Phase::Idle => match mode {
+            StageMode::Camera => "As a picture or webcam",
+            StageMode::Screen => "See and use it here",
+        }
+        .into(),
     }
 }
 
@@ -188,19 +177,16 @@ impl OptRows {
     }
 }
 
-/// The button at the end of a card: it starts what the card is about, or stops it.
-fn go_button(mode: StageMode, links: &Links) -> PillButton {
-    let b = PillButton::new(sym::PLAY, "", Role::Primary);
-    b.button.add_css_class("mp-go");
+/// The button in the head starts what the card is about, or stops it.
+fn let_go(head: &Head, mode: StageMode, links: &Links) {
     let c = Rc::clone(&links.controller);
-    b.button.connect_clicked(move |_| {
+    head.go.button.connect_clicked(move |_| {
         if is_on(&c.phase_of(mode)) {
             c.stop_of(mode);
         } else {
             c.start(mode);
         }
     });
-    b
 }
 
 // ---- The screen ---------------------------------------------------------------------------------------
@@ -210,6 +196,8 @@ const MAC_PRESETS: usize = 3;
 
 pub(super) struct ScreenCard {
     pub root: GlassSurface,
+    /// Side by side where there is room.
+    pub columns: gtk::Box,
     links: Links,
     head: Head,
     preset: Choices,
@@ -225,13 +213,16 @@ pub(super) struct ScreenCard {
     awake: SwitchRow,
     window: WindowRows,
     options: OptRows,
-    go: PillButton,
+    pub wifi: ConnectionPanel,
+    no_adb: NoAdbRow,
 }
 
 impl ScreenCard {
-    pub fn new(links: &Links, q: &Quality) -> ScreenCard {
+    pub fn new(links: &Links, m: &StageModel) -> ScreenCard {
+        let q = &m.quality;
         let (root, col) = card();
-        let head = Head::new(sym::SCREEN, "Screen Mirror");
+        let head = Head::new(sym::PHONE, "Phone screen");
+        let_go(&head, StageMode::Screen, links);
         let weak = Rc::downgrade(&links.controller);
         head.append(&crate::embed::meter::on_card(links.env.ctx(), move || weak.upgrade()?.screen_reading()));
         let edit = Rc::clone(&links.actions.quality);
@@ -245,8 +236,8 @@ impl ScreenCard {
                 }
             }
         };
-        let preset = Choices::new(&titles[..MAC_PRESETS], "Streaming preset", pick(0));
-        let more_presets = Choices::chips(&titles[MAC_PRESETS..], "More streaming presets", pick(MAC_PRESETS));
+        let preset = Choices::new(&titles[..MAC_PRESETS], "Picture quality", pick(0));
+        let more_presets = Choices::chips(&titles[MAC_PRESETS..], "More picture qualities", pick(MAC_PRESETS));
         // Words of different lengths: each gets what it needs, and a share of the rest.
         if let Some(row) = preset.root.downcast_ref::<gtk::Box>() {
             row.set_homogeneous(false);
@@ -256,7 +247,7 @@ impl ScreenCard {
                 b = w.next_sibling();
             }
         }
-        let presets = section("Streaming preset", &preset.root);
+        let presets = section("Picture quality", &preset.root);
         presets.append(&more_presets.root);
         let preset_line = hint("");
         presets.append(&preset_line);
@@ -273,7 +264,7 @@ impl ScreenCard {
         rate_box.append(&ends);
 
         let f = Rc::clone(&edit);
-        let size = ChipList::new("Max size", move |i| {
+        let size = ChipList::new("Largest size", move |i| {
             if let Some((px, _)) = MAX_SIZES.get(i) {
                 f(QualityEdit::MaxSize(*px));
             }
@@ -305,34 +296,38 @@ impl ScreenCard {
         let sound = SwitchRow::new(
             sym::VOLUME_UP,
             "Phone sound here",
-            "Plays on this computer while mirroring",
+            "Plays on this computer while the phone's screen is open",
             press(Control::Sound, links),
         );
-        let awake = SwitchRow::new("light_mode", "Stay awake", "The phone's screen doesn't time out", press(Control::StayAwake, links));
+        let awake = SwitchRow::new("light_mode", "Stay awake", "The phone doesn't sleep while it is plugged in", press(Control::StayAwake, links));
         rows.append(&sound.root);
         rows.append(&awake.root);
         let window = WindowRows::new(links);
         window.append_to(&rows);
-        let options = OptRows::new(&rows, links, StageMode::Screen);
-        let go = go_button(StageMode::Screen, links);
-        for w in [
-            head.root.upcast_ref::<gtk::Widget>(),
-            presets.upcast_ref(),
-            rate_box.upcast_ref(),
-            section("Max size", &size.root).upcast_ref(),
-            section("Max FPS", &fps.root).upcast_ref(),
-            codec_box.upcast_ref(),
-            window.rotation_box.upcast_ref(),
-            note.upcast_ref(),
-            rows.upcast_ref(),
-            go.button.upcast_ref(),
-        ] {
-            col.append(w);
-        }
+        let more = OptRows::new(&rows, links, StageMode::Screen);
+        let wifi = ConnectionPanel::new(m, &links.actions);
+        let panel = wifi.root();
+        // As wide as its column, not as a popover.
+        panel.set_size_request(-1, -1);
+        let no_adb = NoAdbRow::new(&links.controller);
+        let columns = options(
+            &[
+                presets.upcast_ref::<gtk::Widget>(),
+                rate_box.upcast_ref(),
+                section("Largest size", &size.root).upcast_ref(),
+                section("Frame rate", &fps.root).upcast_ref(),
+                codec_box.upcast_ref(),
+                window.rotation_box.upcast_ref(),
+                note.upcast_ref(),
+            ],
+            &[rows.upcast_ref::<gtk::Widget>(), well(&panel).upcast_ref(), no_adb.root.upcast_ref()],
+        );
+        col.append(&head.root);
+        col.append(&fold(links.env.ctx(), "mirror_screen", ["Options"; 2], "Phone screen options", &columns));
         let links = links.clone();
         ScreenCard {
-            root, links, head, preset, more_presets, preset_line, rate, size, fps, codec, codec_box, note, sound, awake,
-            window, options, go,
+            root, columns, links, head, preset, more_presets, preset_line, rate, size, fps, codec, codec_box, note, sound,
+            awake, window, options: more, wifi, no_adb,
         }
     }
 
@@ -343,7 +338,8 @@ impl ScreenCard {
 
     pub fn update(&self, m: &StageModel, phase: &Phase) {
         let (mode, q, env) = (StageMode::Screen, &m.quality, &self.links.env);
-        self.head.set(&line_of(mode, phase, m), badge_of(mode, phase, false), matches!(phase, Phase::Ended(_)));
+        self.head.set(&line_of(mode, phase, m, None), is_on(phase), matches!(phase, Phase::Ended(_)));
+        self.head.offer(go_words(phase), *phase != Phase::NoPhone);
         let at = q.preset.and_then(|p| Preset::USER_CHOICES.iter().position(|c| *c == p));
         self.preset.set(at.filter(|i| *i < MAC_PRESETS));
         self.more_presets.set(at.and_then(|i| i.checked_sub(MAC_PRESETS)));
@@ -363,10 +359,8 @@ impl ScreenCard {
         self.awake.set(m.toggles.stay_awake);
         self.window.update(env, m.is_basic());
         self.options.set(&kept(env.options_of(mode), false));
-        let wireless = m.route.as_ref().is_some_and(|r| r.kind != RouteKind::Usb);
-        let (symbol, words, role) = go_words(mode, phase, wireless, false);
-        self.go.set(symbol, words, role);
-        self.go.button.set_sensitive(*phase != Phase::NoPhone);
+        self.wifi.update(m);
+        env.ctx().state.with(|d| self.no_adb.update(d, m.is_basic(), &self.links.controller));
     }
 }
 
@@ -384,6 +378,7 @@ fn hint_end(s: &str) -> gtk::Label {
 
 pub(super) struct CameraCard {
     pub root: GlassSurface,
+    pub columns: gtk::Box,
     links: Links,
     head: Head,
     /// Lens, orientation, zoom and light: they wait while a recording runs.
@@ -405,15 +400,15 @@ pub(super) struct CameraCard {
     recording: OptRows,
     held_note: gtk::Label,
     last: LastTakeStrip,
-    go: PillButton,
 }
 
 impl CameraCard {
     pub fn new(links: &Links, m: &StageModel) -> CameraCard {
         let (root, col) = card();
-        let head = Head::new(sym::CAMERA, "Phone Camera");
+        let head = Head::new(sym::CAMERA, "Phone camera");
+        let_go(&head, StageMode::Camera, links);
         let env = Rc::clone(&links.env);
-        let lens = Choices::new(&["Back Camera".to_owned(), "Front Camera".to_owned()], "Camera lens", move |i| {
+        let lens = Choices::new(&["Back".to_owned(), "Front".to_owned()], "Camera lens", move |i| {
             env.set_front_camera(i == 1);
         });
         let lens_box = section("Camera lens", &lens.root);
@@ -461,7 +456,7 @@ impl CameraCard {
         zoom.head.append(&reset);
         let zoom_box = well(&zoom.root);
 
-        let light = Tile::new(sym::FLASHLIGHT, "Torch (Flashlight)");
+        let light = Tile::new(sym::FLASHLIGHT, "Flashlight");
         let env = Rc::clone(&links.env);
         light.button.connect_clicked(move |_| env.toggle_torch());
 
@@ -470,7 +465,7 @@ impl CameraCard {
         // As wide as the card, not as a popover.
         panel.set_size_request(-1, -1);
         let rows = pixel::group();
-        let options = OptRows::new(&rows, links, StageMode::Camera);
+        let more = OptRows::new(&rows, links, StageMode::Camera);
 
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         title.append(&caption("Recording"));
@@ -489,27 +484,23 @@ impl CameraCard {
             record_box.append(w);
         }
 
-        let go = go_button(StageMode::Camera, links);
-        for w in [
-            head.root.upcast_ref::<gtk::Widget>(),
-            lens_box.upcast_ref(),
-            turn_box.upcast_ref(),
-            aspect_box.upcast_ref(),
-            quality_box.upcast_ref(),
-            zoom_box.upcast_ref(),
-            light.button.upcast_ref(),
-            well(&panel).upcast_ref(),
-            rows.upcast_ref(),
-            record_box.upcast_ref(),
-            go.button.upcast_ref(),
-        ] {
-            col.append(w);
-        }
+        let columns = options(
+            &[
+                lens_box.upcast_ref::<gtk::Widget>(),
+                turn_box.upcast_ref(),
+                aspect_box.upcast_ref(),
+                quality_box.upcast_ref(),
+                zoom_box.upcast_ref(),
+            ],
+            &[light.button.upcast_ref::<gtk::Widget>(), well(&panel).upcast_ref(), rows.upcast_ref(), record_box.upcast_ref()],
+        );
+        col.append(&head.root);
+        col.append(&fold(links.env.ctx(), "mirror_camera", ["Options"; 2], "Phone camera options", &columns));
         let held = [lens_box.upcast(), turn_box.upcast(), zoom_box.upcast()];
         let links = links.clone();
         CameraCard {
-            root, links, head, held, lens, turn, physical, aspect, aspect_note, quality, quality_line, zoom, reset, light, webcam, options, take, record,
-            recording, held_note, last, go,
+            root, columns, links, head, held, lens, turn, physical, aspect, aspect_note, quality, quality_line, zoom, reset,
+            light, webcam, options: more, take, record, recording, held_note, last,
         }
     }
 
@@ -517,7 +508,8 @@ impl CameraCard {
         let mode = StageMode::Camera;
         let s = self.links.env.camera();
         let taking = s.recording.is_some();
-        self.head.set(&line_of(mode, phase, m), badge_of(mode, phase, taking), matches!(phase, Phase::Ended(_)));
+        self.head.set(&line_of(mode, phase, m, s.recording), is_on(phase), matches!(phase, Phase::Ended(_)));
+        self.head.offer(go_words(phase), *phase != Phase::NoPhone);
         self.lens.set(Some(usize::from(s.front)));
         self.turn.set(&TURNS.map(|t| t.1), TURNS.iter().position(|t| t.0 == s.view.orientation));
         self.physical.set_text(&s.physical.map(|d| format!("Physical: {d}°")).unwrap_or_default());
@@ -547,9 +539,6 @@ impl CameraCard {
         self.record.button.set_sensitive(taking || *phase != Phase::NoPhone);
         self.held_note.set_visible(taking);
         self.last.set(self.links.env.last_take());
-        let (symbol, words, role) = go_words(mode, phase, false, taking);
-        self.go.set(symbol, words, role);
-        self.go.button.set_sensitive(*phase != Phase::NoPhone);
     }
 }
 
@@ -559,18 +548,14 @@ mod tests {
 
     #[test]
     fn a_card_says_what_its_button_does() {
-        let screen = |p: &Phase, wireless| go_words(StageMode::Screen, p, wireless, false).1;
-        assert_eq!(screen(&Phase::Idle, false), "Start Mirror");
-        assert_eq!(screen(&Phase::Idle, true), "Start Wireless Mirror");
-        assert_eq!(screen(&Phase::Ended("why".into()), false), "Start Mirror");
-        // A start can be taken back, and a window of scrcpy's own can be closed from here.
-        for p in [Phase::Starting, Phase::Live, Phase::Reconnecting, Phase::Elsewhere("there".into())] {
-            assert_eq!(go_words(StageMode::Screen, &p, true, false), (sym::CLOSE, "Stop Mirror", Role::Danger));
+        for p in [Phase::NoPhone, Phase::Idle, Phase::Ended("why".into())] {
+            assert_eq!(go_words(&p), (sym::PLAY, "Start", Role::Primary));
         }
-        let camera = |p: &Phase, taking| go_words(StageMode::Camera, p, true, taking).1;
-        assert_eq!(camera(&Phase::Idle, false), "Start Camera Preview");
-        assert_eq!(camera(&Phase::Live, false), "Stop Camera Preview");
-        assert_eq!(camera(&Phase::Live, true), "Stop Recording & Camera");
+        // A start can be taken back, and a window of scrcpy's own can be closed from here.
+        assert_eq!(go_words(&Phase::Starting), (sym::CLOSE, "Cancel", Role::Danger));
+        for p in [Phase::Live, Phase::Reconnecting, Phase::Elsewhere("there".into())] {
+            assert_eq!(go_words(&p), (sym::CLOSE, "Stop", Role::Danger));
+        }
     }
 
     #[test]
@@ -581,23 +566,32 @@ mod tests {
             note: Some("Allow the camera on your phone".into()),
             ..StageModel::default()
         };
-        assert_eq!(line_of(StageMode::Camera, &Phase::Starting, &m), "Allow the camera on your phone");
-        assert_eq!(line_of(StageMode::Screen, &Phase::Starting, &m), "Starting");
-        // The camera's way over Wi-Fi says nothing about the screen's.
-        assert_eq!(line_of(StageMode::Screen, &Phase::Idle, &m), "See and use your phone here");
-        let m = StageModel { route: Some(Route::companion()), ..StageModel::default() };
-        assert_eq!(line_of(StageMode::Screen, &Phase::Idle, &m), "Basic view over encrypted Wi-Fi");
-        let m = StageModel { route: Some(Route::wifi().over("Ethernet")), ..StageModel::default() };
-        assert_eq!(line_of(StageMode::Screen, &Phase::Idle, &m), "scrcpy over encrypted Ethernet");
-        assert_eq!(line_of(StageMode::Camera, &Phase::Ended("The camera is in use.".into()), &m), "The camera is in use.");
+        let line = |mode, phase: Phase| line_of(mode, &phase, &m, None);
+        assert_eq!(line(StageMode::Camera, Phase::Starting), "Allow the camera on your phone");
+        assert_eq!(line(StageMode::Screen, Phase::Starting), "Opening…");
+        assert_eq!(line(StageMode::Screen, Phase::Idle), "See and use it here");
+        assert_eq!(line(StageMode::Camera, Phase::Idle), "As a picture or webcam");
+        assert_eq!(line(StageMode::Camera, Phase::Ended("The camera is in use.".into())), "The camera is in use.");
     }
 
     #[test]
-    fn a_badge_shows_only_while_there_is_a_picture() {
-        assert_eq!(badge_of(StageMode::Screen, &Phase::Starting, false), None);
-        assert_eq!(badge_of(StageMode::Screen, &Phase::Live, false), Some("Live"));
-        assert_eq!(badge_of(StageMode::Camera, &Phase::Elsewhere("webcam".into()), false), Some("Streaming"));
-        assert_eq!(badge_of(StageMode::Camera, &Phase::Live, true), Some("Recording"));
+    fn only_the_full_view_offers_to_take_files() {
+        let on = |kind| {
+            let m = StageModel { route: Some(Route { kind, ..Route::wifi() }), ..StageModel::default() };
+            line_of(StageMode::Screen, &Phase::Live, &m, None)
+        };
+        assert!(on(RouteKind::Usb).contains("Drop files"));
+        assert_eq!(on(RouteKind::Companion), "On, beside the pages.");
+    }
+
+    #[test]
+    fn a_card_is_on_only_when_the_picture_is_there() {
+        let m = StageModel::default();
+        let line = |phase, r| line_of(StageMode::Camera, &phase, &m, r);
+        assert!(!line(Phase::Starting, None).starts_with("On"));
+        assert_eq!(line(Phase::Live, None), "On, beside the pages.");
+        // Closed options don't hide a recording.
+        assert_eq!(line(Phase::Live, Some(Recording { seconds: 65.0, bytes: 0 })), "On, beside the pages. Recording 01:05.");
     }
 
     #[test]
@@ -605,7 +599,7 @@ mod tests {
         assert_eq!(preset_line(&Quality::default()), preset_detail(Preset::Balanced));
         let own = Quality { preset: None, fps: 90, mbps: 12, ..Quality::default() };
         assert_eq!(preset_line(&own), "Custom · 90 fps · 12 Mbit/s");
-        assert_eq!(preset_line(&Quality { auto_fps: true, ..own }), "Custom · Auto FPS · 12 Mbit/s");
+        assert_eq!(preset_line(&Quality { auto_fps: true, ..own }), "Custom · Auto fps · 12 Mbit/s");
         assert_eq!(record_words(None), "Record");
         assert!(record_words(Some(Recording { seconds: 65.0, bytes: 0 })).starts_with("Stop Recording · 01:05"));
     }

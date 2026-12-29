@@ -3,8 +3,26 @@ import Foundation
 // Pure parsers for the phone's window-manager shell output (PC Mode / App Windows). No I/O.
 // Formats are the ones verified on Android 16 / OriginOS 6 (scripts/probes/results/V2437-OriginOS6.md).
 
+/// Launcher activities looked up so far. Each phone has its own: the same app may be another build there.
+public struct LauncherCache: Equatable, Sendable {
+    private var phones: [String: [String: String]] = [:]
+
+    public init() {}
+
+    public subscript(serial: String, package: String) -> String? {
+        get { phones[serial]?[package] }
+        set { phones[serial, default: [:]][package] = newValue }
+    }
+
+    /// Whether anything was forgotten.
+    public mutating func forget(_ serial: String) -> Bool {
+        phones.removeValue(forKey: serial)?.isEmpty == false
+    }
+}
+
 /// Android package and component name grammar. Anything that reaches `adb shell` (which the
-/// phone's `sh` parses) must pass these checks, so only `[A-Za-z0-9_.]` and one `/` get through.
+/// phone's `sh` parses) must pass these checks, so only `[A-Za-z0-9_.]` and one `/` get through; a name
+/// with a `$` only within the quotes `PhoneShellCommand` puts around it.
 public enum AndroidName {
     /// >= 2 dot-separated segments of `[A-Za-z][A-Za-z0-9_]*`, at most 255 bytes.
     public static func isValidPackage(_ name: String) -> Bool {
@@ -17,17 +35,22 @@ public enum AndroidName {
     /// `pkg/fully.qualified.Class` or the short form `pkg/.Class`. No `$`: the device shell would
     /// expand it, so inner-class activities are rejected.
     public static func isValidComponent(_ component: String) -> Bool {
+        !component.contains("$") && isListedComponent(component)
+    }
+
+    /// A name as the phone lists it: also an inner class, like `Settings$WifiSettingsActivity`.
+    public static func isListedComponent(_ component: String) -> Bool {
         guard component.utf8.count <= 511 else { return false }
         let parts = component.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, isValidPackage(String(parts[0])) else { return false }
         var cls = Substring(parts[1])
         if cls.hasPrefix(".") { cls = cls.dropFirst() }
         guard !cls.isEmpty else { return false }
-        return cls.split(separator: ".", omittingEmptySubsequences: false).allSatisfy(isIdentifier)
+        return cls.split(omittingEmptySubsequences: false) { $0 == "." || $0 == "$" }.allSatisfy(isIdentifier)
     }
 
     public static func package(ofComponent component: String) -> String? {
-        guard isValidComponent(component), let slash = component.firstIndex(of: "/") else { return nil }
+        guard isListedComponent(component), let slash = component.firstIndex(of: "/") else { return nil }
         return String(component[..<slash])
     }
 
@@ -236,7 +259,7 @@ public enum PhoneTaskParser {
         guard let colon = body.firstIndex(of: ":"), let id = Int(body[..<colon]), id > 0 else { return nil }
         let rest = body[body.index(after: colon)...].drop(while: { $0 == " " })
         let component = String(rest.prefix(while: { $0 != " " }))
-        guard AndroidName.isValidComponent(component) else { return nil }
+        guard AndroidName.isListedComponent(component) else { return nil }
         let fields = keyValues(rest)
         guard let boundsText = fields["bounds"], let bounds = PixelRect.parseBracketed(boundsText) else { return nil }
         return PhoneTask(taskId: id, rootTaskId: root.id, displayId: root.display, component: component,
@@ -326,7 +349,7 @@ public enum PcModeTasks {
     }
 }
 
-/// Follows the apps on a phone whose display can't be told to open windows (before Android 13). Each one is
+/// Follows the apps on a phone whose display can't be told to open windows (stock Android up to 15). Each one is
 /// asked to be a window when it starts; only the list of windows tells what became of it.
 public struct OldPhoneWindows: Equatable, Sendable {
     public enum News: Equatable, Sendable {

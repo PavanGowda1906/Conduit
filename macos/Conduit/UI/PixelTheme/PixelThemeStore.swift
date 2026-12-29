@@ -18,7 +18,7 @@ public enum DynamicThemeSource: String, CaseIterable, Identifiable, Sendable {
         case .off: return "Off"
         case .wallpaper: return "Wallpaper"
         case .phone: return "Phone"
-        case .nowPlaying: return "Now Playing"
+        case .nowPlaying: return "Now playing"
         }
     }
 

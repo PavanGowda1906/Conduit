@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -196,6 +197,7 @@ class ClipImageProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read-only")
         val img = current(uri) ?: throw FileNotFoundException("gone")
+        callingPackage?.let { HandOver.read(it, SystemClock.elapsedRealtime()) }
         // F-55: openPipeHelper writes on the platform's shared pool, not a new thread per open.
         return openPipeHelper(uri, img.mime, null, img) { output, _, _, _, data ->
             ParcelFileDescriptor.AutoCloseOutputStream(output).use { out ->
@@ -236,9 +238,15 @@ class ClipImageProvider : ContentProvider() {
 
         fun publish(context: Context, img: ClipImage): Uri {
             image = img
-            val id = ++serial
-            return Uri.Builder().scheme("content").authority(authority(context)).appendPath("image").appendPath(id.toString()).build()
+            ++serial
+            return uri(context)
         }
+
+        private fun uri(context: Context): Uri =
+            Uri.Builder().scheme("content").authority(authority(context)).appendPath("image").appendPath(serial.toString()).build()
+
+        /** The picture last put on the clipboard, and its type. */
+        fun currentUri(context: Context): Pair<Uri, String>? = image?.let { uri(context) to it.mime }
 
         fun clear() {
             image = null

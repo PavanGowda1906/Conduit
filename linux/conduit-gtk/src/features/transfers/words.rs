@@ -34,6 +34,17 @@ pub struct Head {
     pub fraction: f64,
 }
 
+/// All that still runs stands still until the phone is back.
+fn waits<'a>(running: impl IntoIterator<Item = &'a Snapshot>) -> bool {
+    let mut any = false;
+    running.into_iter().all(|f| {
+        any = true;
+        f.waiting
+    }) && any
+}
+
+const WAITS: &str = "Waiting for the phone…";
+
 /// One line and a thin bar: what is moving, how fast, how long is left.
 pub fn pill(m: &Monitor) -> Head {
     let running: Vec<&Snapshot> = m.running().collect();
@@ -70,13 +81,16 @@ pub fn pill(m: &Monitor) -> Head {
         };
     }
     let (done, total) = running.iter().fold((0, 0), |(d, t), f| (d + f.done, t + f.total));
-    let fraction = if total == 0 { 1.0 } else { (done as f64 / total as f64).min(1.0) };
+    let waits = waits(m.running());
+    let fraction = if total == 0 { f64::from(u8::from(!waits)) } else { (done as f64 / total as f64).min(1.0) };
     let speed = m.meter.current_speed();
     Head {
         symbol: "sync_alt",
         title: if let [one] = running[..] { or_file(&one.name).to_owned() } else { files(running.len()) },
         title_is_name: running.len() == 1,
-        detail: if speed > 1.0 {
+        detail: if waits {
+            WAITS.to_owned()
+        } else if speed > 1.0 {
             let left: u64 = running.iter().map(|f| f.left()).sum();
             format!("{} · {}", rate_text(speed), left_text(left as f64 / speed))
         } else {
@@ -105,6 +119,8 @@ pub fn open_head(m: &Monitor) -> Head {
     } else if running.is_empty() {
         let peak = highest(&m.meter.smooth_series());
         if peak > 1.0 { format!("Peak {}", rate_text(peak)) } else { files(m.rows.len()) }
+    } else if waits(m.running()) {
+        WAITS.to_owned()
     } else {
         let (done, total) = running.iter().fold((0, 0), |(d, t), f| (d + f.done, t + f.total));
         format!("{} · {}", rate_text(m.meter.current_speed()), of(done, total))
@@ -131,7 +147,9 @@ pub fn row_trailing(r: &Row) -> String {
 pub fn row_caption(r: &Row, meter: &RateMeter) -> String {
     let way = if r.file.incoming { "To this computer" } else { "To phone" };
     let mut parts = vec![way.to_owned(), of(r.file.done, r.file.total)];
-    if r.state == FileState::Running {
+    if r.state == FileState::Running && r.file.waiting {
+        parts.push("waiting for the phone".to_owned());
+    } else if r.state == FileState::Running {
         parts.extend(meter.speed(r.file.id).map(rate_text));
         parts.extend(meter.seconds_left(&r.file).map(left_text));
     }
@@ -154,7 +172,9 @@ pub fn line(b: &Batch) -> Line {
     let way = |a: &'static str, i: &'static str, both: &'static str| {
         if b.all_in() { a } else if b.all_out() { i } else { both }
     };
-    let title = if b.is_running() {
+    let title = if b.is_running() && waits(b.files.iter().filter(|f| f.state == FileState::Running).map(|f| &f.file)) {
+        "Waiting for the phone".to_owned()
+    } else if b.is_running() {
         format!("{} {}", way("Receiving", "Sending", "Moving"), what.to_lowercase())
     } else if failed {
         "Transfer failed".to_owned()
@@ -198,6 +218,7 @@ pub fn file_status(r: &Row) -> String {
         FileState::Done => format_bytes(r.file.total),
         FileState::Failed => "Failed".to_owned(),
         FileState::Cancelled => "Cancelled".to_owned(),
+        FileState::Running if r.file.waiting => "Waiting".to_owned(),
         FileState::Running => percent(r.file.fraction()),
     }
 }
@@ -238,6 +259,27 @@ mod tests {
         assert_eq!((pill(&m).detail.as_str(), pill(&m).trailing.as_str()), ("2.0 MB/s · 4 s left", "20%"));
         let two = seen(&[vec![row(1, 1, 4, Running), row(2, 0, 4, Running), row(3, 9, 9, Done)]]);
         assert_eq!((pill(&two).title.as_str(), pill(&two).trailing.as_str()), ("2 files", "12%"));
+    }
+
+    #[test]
+    fn a_copy_that_waits_for_the_phone_says_so_and_has_not_failed() {
+        let still = |id, done, total| {
+            let mut r = row(id, done, total, Running);
+            r.file.waiting = true;
+            r
+        };
+        let mb = 1_000_000;
+        let m = seen(&[vec![row(1, 0, 10 * mb, Running)], vec![still(1, 2 * mb, 10 * mb)]]);
+        let h = pill(&m);
+        assert_eq!((h.detail.as_str(), h.trailing.as_str(), h.symbol, h.failed), ("Waiting for the phone…", "20%", "sync_alt", false));
+        assert_eq!(open_head(&m).detail, "Waiting for the phone…");
+        assert_eq!(row_caption(&m.rows[0], &m.meter), "To this computer · 2.0 MB of 10 MB · waiting for the phone");
+        assert_eq!(file_status(&m.rows[0]), "Waiting");
+        // The phone had not even said how large it is.
+        assert_eq!(pill(&seen(&[vec![still(1, 0, 0)]])).trailing, "0%");
+        // Another one moves.
+        let m = seen(&[vec![still(1, 0, 4), row(2, 1, 4, Running)]]);
+        assert_eq!(pill(&m).detail, "Starting");
     }
 
     #[test]

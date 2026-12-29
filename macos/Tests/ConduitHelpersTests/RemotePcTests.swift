@@ -169,7 +169,7 @@ import Testing
     @Test func thePhoneIsToldWhatWorksHere() {
         let off = RemotePcStatus.build(allowed: false, controlling: true, canControl: true, canShow: true)
         #expect(!off.enabled && !off.controlling && off.caps == 0)
-        #expect(off.detail.contains("Allow this phone to control this Mac"))
+        #expect(off.detail.contains("Let this phone control this Mac"))
 
         let all = RemotePcStatus.build(allowed: true, controlling: true, canControl: true, canShow: true)
         #expect(all.enabled && all.controlling && all.caps == 255 && all.detail.isEmpty)

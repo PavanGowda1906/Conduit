@@ -134,12 +134,13 @@ final class AppEnvironment: ObservableObject {
         self.activity = activity
         self.autoConnect = autoConnect
         firstSteps = FirstStepsController(autoConnect: autoConnect, pairing: pairing)
+        FloatingToastController.appIcon = { [weak appCatalog] in appCatalog?.icons[$0] }
         // There is no route yet: `AdbTarget` holds the one phone that is plugged in.
-        firstSteps.showScreen = { [scrcpy] in
-            guard let serial = AdbTarget.shared.serial else { return }
+        firstSteps.showScreen = { [weak self] in
+            guard let self, let serial = AdbTarget.shared.serial else { return }
             var config = ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone")
             config.serial = serial
-            Task { try? await scrcpy.start(.screen, config: config) }
+            startMirror(config)
         }
 
         fileBrowserCancellable = fileBrowser.objectWillChange.sink { [weak self] _ in
@@ -224,6 +225,50 @@ final class AppEnvironment: ObservableObject {
         return tunnel.deviceModel
     }
 
+    /// Its name whether it is connected or not.
+    var phoneInUse: String { phoneName ?? pairing.pairedPeerId.map(pairing.name(of:)) ?? "Phone" }
+
+    /// What carries the link right now.
+    var linkWay: LinkWay { LinkWay(tunnel.isWifiRoute ? tunnel.routeMedium : nil) }
+
+    /// The link that broke off or was ended last: whose, when, and whether nobody asked for it.
+    private var lost: (peerId: String?, at: Date, byItself: Bool)?
+    private var wasConnected = false
+
+    var homePage: HomePage {
+        HomePage(isPaired: pairing.isMetadataLoaded ? pairing.isPaired : nil, isConnected: tunnel.state == .active,
+                 isStopped: tunnel.state == .disconnected && !pairing.isSwitching,
+                 lostFor: lost.flatMap { $0.byItself ? Date().timeIntervalSince($0.at) : nil })
+    }
+
+    /// When the phone in use was last connected; the list of phones only knows when that began.
+    var lastSeen: Date? {
+        if let lost, lost.peerId == pairing.pairedPeerId { return lost.at }
+        return phones.phones.first(where: \.isInUse)?.lastSeen
+    }
+
+    private func watchTheLink() {
+        let isConnected = tunnel.state == .active
+        if wasConnected, !isConnected {
+            lost = (pairing.pairedPeerId, Date(), true)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(HomePage.patience))
+                self?.objectWillChange.send()
+            }
+        } else if isConnected {
+            lost = nil
+        }
+        // Whoever ends it doesn't wait for it to come back.
+        if tunnel.state == .disconnected { lost?.byItself = false }
+        wasConnected = isConnected
+    }
+
+    /// Why the phone's screen, PC Mode and the camera can't be opened now; nil: they can.
+    var screenNeed: ScreenNeed? {
+        .now(route: streamRoute, hasScrcpy: scrcpy.isAvailable, wireless: wirelessScrcpy.status,
+             turnsOnByItself: UserDefaults.standard.object(forKey: DefaultsKey.wirelessAutoArm.rawValue) as? Bool ?? true)
+    }
+
     var isMirroring: Bool { scrcpy.isRunning(.screen) || wireless.isActive(.mirror) }
     var isCameraRunning: Bool { camera.isRunning || wireless.isActive(.camera) }
 
@@ -249,8 +294,59 @@ final class AppEnvironment: ObservableObject {
         if scrcpy.isRunning(.screen) { return scrcpy.stop(.screen) }
         switch streamRoute {
         case .wirelessH264: wireless.startMirror()
-        case .usbScrcpy, .bridgeScrcpy: Task { try? await scrcpy.start(.screen, config: config) }
+        case .usbScrcpy, .bridgeScrcpy: startMirror(config)
         case .unavailable: break
+        }
+    }
+
+    private var isStartingMirror = false { didSet { objectWillChange.send() } }
+
+    /// Asked for, and no window is there yet.
+    var isMirrorOpening: Bool {
+        isStartingMirror || isOpening(.screen)
+            || (wireless.isActive(.mirror) && wireless.phase != .streaming)
+    }
+
+    /// scrcpy's processes: those whose window is being waited for, and those whose window was there.
+    private var awaited: [ScrcpySessionKey: pid_t] = [:]
+    private var shown: [ScrcpySessionKey: pid_t] = [:]
+
+    private func isOpening(_ key: ScrcpySessionKey) -> Bool {
+        scrcpy.isRunning(key) && (scrcpy.pid(for: key).map { shown[key] != $0 } ?? true)
+    }
+
+    private func watchForWindows() {
+        for key in [ScrcpySessionKey.screen, .camera] {
+            guard let pid = scrcpy.pid(for: key), awaited[key] != pid else { continue }
+            awaited[key] = pid
+            Task { [weak self] in
+                // One on another desktop is never seen: after a while it counts as there.
+                let end = ContinuousClock.now + .seconds(10)
+                while ContinuousClock.now < end, await ScrcpyWindowLocator.locate(pid: pid) == nil {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                self?.shown[key] = pid
+                self?.objectWillChange.send()
+            }
+        }
+    }
+
+    var isCameraOpening: Bool {
+        isOpening(.camera)
+            || (wireless.isActive(.camera) && wireless.phase != .streaming)
+    }
+
+    /// A Mirror closed a moment ago is still ending, and scrcpy refuses a start until then. A second click
+    /// meanwhile must not end the start of the first.
+    private func startMirror(_ config: ScrcpyConfig) {
+        guard !isStartingMirror else { return }
+        isStartingMirror = true
+        Task {
+            defer { isStartingMirror = false }
+            guard !scrcpy.isRunning(.screen) else { return }
+            await scrcpy.stopAndWait(sessionKey: .screen)
+            // `scrcpy.lastError` says why one did not start.
+            try? await scrcpy.start(.screen, config: config)
         }
     }
 
@@ -307,15 +403,15 @@ final class AppEnvironment: ObservableObject {
         case .wirelessCamera:
             if wireless.lens == .front { return "Available on the back camera only" }
             if !wireless.torchAvailable { return "No flash on this lens" }
-            return wireless.torch ? "Camera light on" : "Tap to light the camera"
+            return wireless.torch ? "Camera light on" : "Click to light the camera"
         case .scrcpyCamera:
             if camera.facing == .front { return "Available on the back camera only" }
             if cameraTorchLocked { return "Locked while recording" }
-            return camera.torch ? "Camera light on" : "Tap to light the camera (restarts the preview)"
+            return camera.torch ? "Camera light on" : "Click to light the camera (restarts the preview)"
         case .flashlight:
             if flashlight.isBusy { return "Switching…" }
             if let problem = flashlight.problem { return problem }
-            return flashlight.isOn ? "Phone flashlight on" : "Tap to switch on the phone's flashlight"
+            return flashlight.isOn ? "Phone flashlight on" : "Click to switch on the phone's flashlight"
         case .unavailable:
             return "Connect your phone to use the flashlight"
         }
@@ -332,6 +428,8 @@ final class AppEnvironment: ObservableObject {
     }
 
     func notifyChanged() {
+        watchTheLink()
+        watchForWindows()
         objectWillChange.send()
     }
 }

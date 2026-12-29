@@ -23,6 +23,10 @@ pub struct Line {
     pub mark: Mark,
     /// An offer with a click of its own; [`Card::button`] leaves it alone.
     pub button: Option<&'static str>,
+    /// Waits for an answer, or shows what came of one. The others stand behind "Show all".
+    pub in_view: bool,
+    /// The feature in a word, for the line "Works already".
+    pub short: &'static str,
 }
 
 /// What is known about the phone.
@@ -44,6 +48,8 @@ pub struct Facts<'a> {
     pub stays_allowed: Option<bool>,
     /// The user asked for that, and it did not work.
     pub stays_trouble: Option<stays_allowed::Trouble>,
+    /// The user asked for that here: what came of it stays in view.
+    pub stays_asked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,8 +65,17 @@ pub struct Card {
     pub close: &'static str,
 }
 
+impl Card {
+    /// "Works already: alerts, files, calls".
+    pub fn works(&self) -> Option<String> {
+        let names: Vec<&str> = self.lines.iter().filter(|l| l.mark == Mark::Ready && !l.in_view).map(|l| l.short).collect();
+        (!names.is_empty()).then(|| format!("Works already: {}", names.join(", ")))
+    }
+}
+
 struct Feature {
     title: &'static str,
+    short: &'static str,
     /// What it is good for, once it works.
     gives: &'static str,
     needs: &'static [Grant],
@@ -71,42 +86,49 @@ struct Feature {
 const FEATURES: [Feature; 7] = [
     Feature {
         title: "Phone alerts",
+        short: "alerts",
         gives: "Notifications and verification codes show up on this computer.",
         needs: &[Grant::NotificationAccess],
         asks: "",
     },
     Feature {
         title: "Files and photos",
+        short: "files",
         gives: "Browse the phone's storage and send files both ways.",
         needs: &[Grant::AllFilesAccess, Grant::Storage],
         asks: "",
     },
     Feature {
         title: "Stays connected",
+        short: "staying connected",
         gives: "The phone comes back by itself, over the cable or the same Wi-Fi.",
         needs: &[Grant::BatteryUnrestricted, Grant::Autostart, Grant::PostNotifications],
         asks: "",
     },
     Feature {
         title: "Screen and control",
+        short: "the phone's screen",
         gives: "See the phone's screen here, click and type on it.",
         needs: &[Grant::ScreenCaptureNoPrompt, Grant::ConduitInput, Grant::ScreenWake],
         asks: "May this computer show the phone's screen without asking there each time, and click and type on it?",
     },
     Feature {
         title: "Phone camera",
-        gives: "Use the phone's camera on this computer: Phone Camera on Home.",
+        short: "its camera",
+        gives: "Use the phone's camera on this computer: Phone camera on Home.",
         needs: &[Grant::Camera],
-        asks: "May this computer use the phone's camera when you open Phone Camera here?",
+        asks: "May this computer use the phone's camera when you open Phone camera here?",
     },
     Feature {
         title: "Without the cable",
+        short: "all of it over Wi-Fi",
         gives: "The phone's screen and its apps open over Wi-Fi too.",
         needs: &[Grant::WirelessDebuggingKeeper],
         asks: "",
     },
     Feature {
         title: "Phone nearby",
+        short: "finding it nearby",
         gives: "Finds the phone over Bluetooth when the network hides it.",
         needs: &[Grant::NearbyDevices],
         asks: "",
@@ -129,7 +151,7 @@ impl Grant {
             Grant::PostNotifications => Some("Show notifications"),
             Grant::BatteryUnrestricted => Some("Unrestricted battery"),
             Grant::NearbyDevices => Some("Nearby devices"),
-            Grant::ConduitInput => Some("Conduit Input"),
+            Grant::ConduitInput => Some("Control from the computer"),
             Grant::Camera => Some("Camera"),
             Grant::Autostart | Grant::ScreenWake | Grant::WirelessDebuggingKeeper | Grant::ScreenCaptureNoPrompt => None,
         }
@@ -173,16 +195,16 @@ fn line(f: &Feature, granted: &Granted, asked: bool) -> Option<Line> {
     } else {
         (f.gives.to_owned(), Mark::Ready)
     };
-    Some(Line { title: f.title, detail, mark, button: None })
+    Some(Line { title: f.title, detail, mark, button: None, in_view: mark <= Mark::YourYes, short: f.short })
 }
 
 fn calls(on: bool) -> Line {
     let (detail, mark) = if on {
-        ("See who is calling, and answer or decline from here.", Mark::Ready)
+        ("See that the phone rings, and answer or decline from here.", Mark::Ready)
     } else {
-        ("If you want them here: on the phone, open Conduit › Settings and switch on Call awareness.", Mark::Optional)
+        ("If you want them here: on the phone, open Conduit › Settings and switch on Calls.", Mark::Optional)
     };
-    Line { title: "Calls", detail: detail.to_owned(), mark, button: None }
+    Line { title: "Calls", detail: detail.to_owned(), mark, button: None, in_view: false, short: "calls" }
 }
 
 fn stays(on: bool, facts: &Facts) -> Line {
@@ -193,7 +215,8 @@ fn stays(on: bool, facts: &Facts) -> Line {
     } else {
         (stays_allowed::WHEN_OFF.to_owned(), Mark::Optional, Some(stays_allowed::BUTTON))
     };
-    Line { title: stays_allowed::TITLE, detail, mark, button: button.filter(|_| !facts.away) }
+    let button = button.filter(|_| !facts.away);
+    Line { title: stays_allowed::TITLE, detail, mark, button, in_view: button.is_some() || facts.stays_asked, short: "staying allowed" }
 }
 
 pub fn card(phone: &str, facts: Facts) -> Card {
@@ -212,6 +235,8 @@ pub fn card(phone: &str, facts: Facts) -> Card {
             detail: "On the phone, open Conduit › Setup and allow what is listed there.".to_owned(),
             mark: Mark::Optional,
             button: None,
+            in_view: true,
+            short: "",
         };
         let lines = if facts.busy { Vec::new() } else { vec![without] };
         return Card { title, detail, to_do, lines, busy: facts.busy, button: None, close: "Not now" };
@@ -224,6 +249,8 @@ pub fn card(phone: &str, facts: Facts) -> Card {
             detail: format!("Phones by {} may do that to save power. There: {path}", maker.name()),
             mark: Mark::Optional,
             button: None,
+            in_view: false,
+            short: "",
         });
     }
     lines.sort_by_key(|l| l.mark);
@@ -234,8 +261,8 @@ pub fn card(phone: &str, facts: Facts) -> Card {
     }
     let count = |m| lines.iter().filter(|l| l.mark == m).count();
     let (refused, yes) = (count(Mark::OnPhone), count(Mark::YourYes));
-    let title = match refused {
-        0 => format!("{phone} is ready"),
+    let title = match refused + yes {
+        0 => "Everything is set up".to_owned(),
         1 => format!("{phone} is paired. One thing is left"),
         n => format!("{phone} is paired. {n} things are left"),
     };
@@ -291,7 +318,7 @@ mod tests {
     fn a_phone_with_everything_is_ready_and_nothing_is_asked() {
         let g = all(36, false, true);
         let c = card("V2437", Facts { granted: Some(&g), ..Facts::default() });
-        assert_eq!((c.title.as_str(), c.button, c.close), ("V2437 is ready", None, "Done"));
+        assert_eq!((c.title.as_str(), c.button, c.close), ("Everything is set up", None, "Done"));
         assert_eq!(c.lines.len(), 7);
         assert!(c.lines.iter().all(|l| l.mark == Mark::Ready) && c.to_do.is_empty() && c.detail.contains("unplug"));
     }
@@ -302,7 +329,7 @@ mod tests {
         g.insert(Grant::ScreenCaptureNoPrompt, false);
         g.insert(Grant::ConduitInput, false);
         let c = card("", Facts { granted: Some(&g), ..Facts::default() });
-        assert_eq!((c.title.as_str(), c.button), ("Your phone is ready", Some("Allow")));
+        assert_eq!((c.title.as_str(), c.button), ("Your phone is paired. One thing is left", Some("Allow")));
         assert_eq!((c.lines[0].title, c.lines[0].mark), ("Screen and control", Mark::YourYes));
         assert_eq!(c.lines.iter().filter(|l| l.mark == Mark::Ready).count(), 6);
         // The camera is a question of its own.
@@ -311,11 +338,12 @@ mod tests {
         let c = card("", Facts { granted: Some(&both), ..Facts::default() });
         assert_eq!((c.lines[1].title, c.lines[1].mark, c.button), ("Phone camera", Mark::YourYes, Some("Allow both")));
         assert!(c.lines[1].detail.contains("the phone's camera") && c.detail.starts_with("Two questions"));
+        assert!(c.title.ends_with("2 things are left"), "{}", c.title);
         // Said yes, and the phone refused all the same: the same question again would lead nowhere.
         let c = card("", Facts { granted: Some(&g), asked: true, ..Facts::default() });
         assert_eq!((mark(&c, "Screen and control"), c.button), (Some(Mark::OnPhone), Some("Try again")));
         let l = c.lines.iter().find(|l| l.mark == Mark::OnPhone).unwrap();
-        assert!(l.detail.contains("Conduit › Setup and allow Conduit Input."), "{}", l.detail);
+        assert!(l.detail.contains("Conduit › Setup and allow Control from the computer."), "{}", l.detail);
     }
 
     #[test]
@@ -340,7 +368,7 @@ mod tests {
         // Told once, with nothing refused too, and it is no homework.
         let vivo = Facts { granted: Some(&all(36, false, true)), kind: Kind::parse("vivo\n\n\n\n\n"), ..Facts::default() };
         let c2 = card("X", vivo);
-        assert_eq!((c2.title.as_str(), c2.close), ("X is ready", "Done"));
+        assert_eq!((c2.title.as_str(), c2.close), ("Everything is set up", "Done"));
         assert!(c2.lines.last().unwrap().detail.contains("Background power consumption management"));
         assert_eq!(c2.lines.last().unwrap().mark, Mark::Optional);
         let l = &c.lines[1];
@@ -353,7 +381,7 @@ mod tests {
         let c = card("Old", Facts { granted: Some(&g), ..Facts::default() });
         assert_eq!((mark(&c, "Without the cable"), mark(&c, "Phone nearby")), (None, None));
         assert_eq!(mark(&c, "Files and photos"), Some(Mark::Ready));
-        assert_eq!(c.title, "Old is ready");
+        assert_eq!(c.title, "Everything is set up");
     }
 
     #[test]
@@ -364,7 +392,7 @@ mod tests {
         assert_eq!(mark(&with(Some(true)), "Calls"), Some(Mark::Ready));
         let off = with(Some(false));
         assert_eq!(mark(&off, "Calls"), Some(Mark::Optional));
-        assert_eq!((off.title.as_str(), off.button), ("X is ready", None));
+        assert_eq!((off.title.as_str(), off.button), ("Everything is set up", None));
     }
 
     /// It lowers the phone's protection, so it is never part of the big button and never left to do.
@@ -380,7 +408,8 @@ mod tests {
         let l = &off.lines[0];
         assert_eq!((l.title, l.mark, l.button), (stays_allowed::TITLE, Mark::Optional, Some("Keep allowed")));
         assert!(l.detail.contains("every computer this phone has allowed"));
-        assert_eq!((off.title.as_str(), off.button, off.close), ("X is ready", None, "Done"));
+        assert_eq!((off.title.as_str(), off.button, off.close), ("Everything is set up", None, "Done"));
+        assert!(l.in_view, "an offer waits for its answer");
         let mut camera = g.clone();
         camera.insert(Grant::Camera, false);
         let c = card("X", Facts { granted: Some(&camera), stays_allowed: Some(false), ..Facts::default() });
@@ -394,6 +423,28 @@ mod tests {
         let l = &refused.lines[0];
         assert_eq!((l.button, refused.close), (Some("Try again"), "Done"));
         assert!(l.detail.contains("Disable adb authorization timeout") && l.detail.contains("Security settings"));
+    }
+
+    #[test]
+    fn only_what_needs_an_answer_is_in_view() {
+        let mut g = all(36, false, true);
+        g.insert(Grant::NotificationAccess, false);
+        g.insert(Grant::Camera, false);
+        let facts = Facts { granted: Some(&g), calls: Some(true), stays_allowed: Some(false), ..Facts::default() };
+        let c = card("X", facts);
+        let shown: Vec<&str> = c.lines.iter().filter(|l| l.in_view).map(|l| l.title).collect();
+        assert_eq!(shown, ["Phone alerts", "Phone camera", stays_allowed::TITLE]);
+        assert_eq!(c.title, "X is paired. 2 things are left", "an offer is not left to do");
+        assert_eq!(
+            c.works().as_deref(),
+            Some("Works already: files, staying connected, the phone's screen, all of it over Wi-Fi, finding it nearby, calls")
+        );
+        // The answer to the offer stays where the click was, and only then.
+        let stays = |stays_asked| {
+            let c = card("X", Facts { stays_allowed: Some(true), stays_asked, ..facts });
+            c.lines.iter().any(|l| l.title == stays_allowed::TITLE && l.in_view)
+        };
+        assert!(stays(true) && !stays(false));
     }
 
     /// Paired by QR code: nothing but a cable gets any further.

@@ -198,7 +198,7 @@ Note `enable_freeform_support` and `force_desktop_mode_on_external_displays` bef
 | 11.3 | Window controls (Minimize, Maximize, Snap, Close) | Work independent of OriginOS captions. |
 | 11.4 | Quick Settings toggles | Read back within ~100 ms; Wi-Fi/Airplane refused on a hotspot link, ask first on Wi-Fi. |
 | 11.5 | Keep Phone Screen Off | `cmd display power-off 0`, restored with `power-reset 0` on stop. |
-| 11.6 | Stop PC Mode | Both settings restored to the noted values; screen power restored. |
+| 11.6 | Close PC Mode | Both settings restored to the noted values; screen power restored. |
 | 11.7 | Kill the app (`kill -9`) during PC Mode, relaunch | Crash recovery restores the journaled settings on next launch. |
 | 11.8 | Cross-mode: App Window + Mirror + Camera + PC Mode together | All run; each closes independently (macOS CP4-5). |
 

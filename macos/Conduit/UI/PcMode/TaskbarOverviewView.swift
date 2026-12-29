@@ -17,7 +17,7 @@ struct TaskbarOverviewView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PcModeStyle.spaceMD) {
             HStack(alignment: .firstTextBaseline, spacing: PcModeStyle.spaceSM) {
-                Text("Open Windows")
+                Text("Open windows")
                     .font(PcModeStyle.titleMd)
                     .foregroundColor(PcModeStyle.onSurface)
                 Text("\(model.windows.count)")
@@ -26,7 +26,7 @@ struct TaskbarOverviewView: View {
                 Spacer(minLength: 0)
             }
             if model.windows.isEmpty {
-                Text("No windows are open on the PC Mode display.")
+                Text("No window is open. Open an app from the taskbar.")
                     .font(PcModeStyle.bodyMd)
                     .foregroundColor(PcModeStyle.onSurfaceVariant)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -157,10 +157,10 @@ struct TaskbarWindowMenu: View {
         Button(entry.isMinimized ? "Restore" : "Focus") { actions?.focusWindow(entry.window) }
         Button("Minimize") { actions?.toggleMinimizeWindow(entry.window) }
             .disabled(entry.isMinimized)
-        Button(entry.isMaximized ? "Restore Size" : "Maximize") { actions?.toggleMaximizeWindow(entry.window) }
+        Button(entry.isMaximized ? "Restore size" : "Maximize") { actions?.toggleMaximizeWindow(entry.window) }
         Divider()
-        Button("Snap Left") { actions?.snapWindow(.left, window: entry.window) }
-        Button("Snap Right") { actions?.snapWindow(.right, window: entry.window) }
+        Button("Left half") { actions?.snapWindow(.left, window: entry.window) }
+        Button("Right half") { actions?.snapWindow(.right, window: entry.window) }
         Divider()
         Button("Close") { actions?.closeWindow(entry.window) }
     }

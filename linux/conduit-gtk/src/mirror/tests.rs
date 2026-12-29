@@ -205,7 +205,7 @@ impl Env for World {
     fn notice(&self, text: &str) {
         self.notices.borrow_mut().push(text.to_owned());
     }
-    fn remember_dark(&self, dark: bool) {
+    fn remember_dark(&self, _: &Serial, dark: bool) {
         self.panel.dark.set(dark);
     }
     fn left_dark(&self) -> Option<Serial> {
@@ -726,7 +726,7 @@ fn an_unknown_scrcpy_opens_its_own_window_and_says_why() {
         s.c.start(StageMode::Screen);
         s.phase("elsewhere", |p| matches!(p, Phase::Elsewhere(_))).await;
         let Phase::Elsewhere(text) = s.c.phase() else { return };
-        assert!(text.contains("scrcpy window") && text.len() > "The phone is open in a scrcpy window.".len());
+        assert!(text.contains("separate window") && text.len() > "The phone is open in a separate window.".len());
         assert!(s.c.screen_running());
         // The user closes that window.
         s.world.external.set(false);
@@ -734,7 +734,7 @@ fn an_unknown_scrcpy_opens_its_own_window_and_says_why() {
         assert_eq!(s.c.phase(), Phase::Idle);
         s.world.prefers_external.set(true);
         s.c.start(StageMode::Screen);
-        assert_eq!(s.c.phase(), Phase::Elsewhere("The phone is open in a scrcpy window.".into()));
+        assert_eq!(s.c.phase(), Phase::Elsewhere("The phone is open in a separate window.".into()));
         s.c.stop();
         assert!(!s.world.external.get());
     });

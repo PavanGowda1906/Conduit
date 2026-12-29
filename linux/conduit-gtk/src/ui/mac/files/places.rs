@@ -130,7 +130,7 @@ impl Places {
         mount_line.add_css_class("mac-tiny");
         mount_line.set_wrap(true);
         mount_line.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        let mount = link("Mount");
+        let mount = link("Show in Files");
         let open = link("Open folder");
         for b in [&mount, &open] {
             b.set_halign(gtk::Align::Start);
@@ -244,13 +244,13 @@ impl Places {
         self.open.set_visible(mounted);
         self.eject.set_visible(matches!(status, MountStatus::Mounted(_)));
         self.mount_line.set_text(&match (error, at, fuse_missing, live) {
-            (Some(e), _, _, _) => format!("Mount failed: {e}"),
+            (Some(e), _, _, _) => format!("Not shown in Files: {e}"),
             (None, Some(at), _, _) => at,
-            (None, None, true, _) => "FUSE isn't available: install the fuse3 package to mount the phone.".to_owned(),
-            (None, None, false, _) if matches!(status, MountStatus::Mounting) => "Mounting…".to_owned(),
-            (None, None, false, _) if matches!(status, MountStatus::Unmounting) => "Unmounting…".to_owned(),
+            (None, None, true, _) => "Install the package fuse3 to see the phone in Files.".to_owned(),
+            (None, None, false, _) if matches!(status, MountStatus::Mounting) => "Opening…".to_owned(),
+            (None, None, false, _) if matches!(status, MountStatus::Unmounting) => "Hiding…".to_owned(),
             (None, None, false, true) => "Use the phone's files from any app on this computer.".to_owned(),
-            (None, None, false, false) => "Mounting needs a connected phone.".to_owned(),
+            (None, None, false, false) => "Connect the phone first.".to_owned(),
         });
     }
 }

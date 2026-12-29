@@ -115,24 +115,18 @@ pub enum PillTone {
 pub struct PillState {
     /// The active phone ("V2437"), or what stands in for one ("No phone").
     pub name: String,
-    /// Route and latency while linked ("USB · 3 ms"), else the state ("Reconnecting…"), for the
-    /// tooltip.
+    /// Route and delay while linked ("Cable · 3 ms"), else the state, for the tooltip.
     pub detail: String,
-    /// "USB", "Wi-Fi", "Connecting" or "Offline".
+    /// "Cable", "Wi-Fi", "Looking…" or "Not connected".
     pub label: &'static str,
     pub symbol: &'static str,
     pub tone: PillTone,
-    /// More than one phone is paired.
-    pub several: bool,
     /// Level and the line for the tooltip, while telemetry is live.
     pub battery: Option<(u8, String)>,
-    /// What a click does ("Connect").
-    pub click: &'static str,
 }
 
-/// The connection pill beside the sections, as on the Mac: a dot, the route, the battery. A click
-/// connects or disconnects ([`PhonePill::connect_clicked`]); the other mouse button opens the phone
-/// switcher ([`PhonePill::set_popover`]).
+/// The connection pill beside the sections, as on the Mac: a dot, the route, the battery. A click opens the phone's
+/// panel ([`PhonePill::set_popover`]) and nothing else.
 pub struct PhonePill {
     pub root: gtk::Button,
     dot: gtk::Box,
@@ -140,7 +134,6 @@ pub struct PhonePill {
     label: gtk::Label,
     battery: gtk::Label,
     popover: RefCell<Option<gtk::Popover>>,
-    clicked: RefCell<Option<Rc<dyn Fn()>>>,
     shown: RefCell<Option<PillState>>,
     room: Cell<FrameLayout>,
 }
@@ -174,17 +167,16 @@ impl PhonePill {
             label,
             battery,
             popover: RefCell::new(None),
-            clicked: RefCell::new(None),
             shown: RefCell::new(None),
             room: Cell::new(FrameLayout::Dock),
         });
         let weak = Rc::downgrade(&pill);
         pill.root.connect_clicked(move |_| {
-            let f = weak.upgrade().and_then(|p| p.clicked.borrow().clone());
-            if let Some(f) = f {
-                f();
+            if let Some(p) = weak.upgrade() {
+                p.open_popover();
             }
         });
+        pill.root.update_property(&[gtk::accessible::Property::HasPopup(true)]);
         let other = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
         let weak = Rc::downgrade(&pill);
         other.connect_pressed(move |g, _, _, _| {
@@ -230,7 +222,7 @@ impl PhonePill {
         let Some(s) = shown.as_ref() else { return };
         self.battery.set_visible(s.battery.is_some() && self.room.get() == FrameLayout::Dock);
         // The dot and the icon say it too.
-        self.label.set_visible(self.room.get() != FrameLayout::Compact);
+        self.label.set_visible(!self.is_icon());
         let mut line = s.name.clone();
         if !s.detail.is_empty() {
             line = format!("{line} · {}", s.detail);
@@ -238,20 +230,22 @@ impl PhonePill {
         if let Some((_, b)) = &s.battery {
             line = format!("{line}\nBattery {b}");
         }
-        let mut tip = format!("{line}\nClick: {}", s.click);
-        if s.several && self.popover.borrow().is_some() {
-            tip.push_str("\nRight-click: switch phone (Ctrl+P)");
-        }
-        self.root.set_tooltip_text(Some(&tip));
-        set_accessible_label(&self.root, &format!("{}. {}", line.replace('\n', ", "), s.click), false);
+        self.root.set_tooltip_text(Some(&line));
+        set_accessible_label(&self.root, &format!("{}. Phones and connection", line.replace('\n', ", ")), false);
     }
 
-    /// The phone switcher, opened from the pill (it is parented to it). `None` takes it away.
+    fn is_icon(&self) -> bool {
+        matches!(self.room.get(), FrameLayout::Narrow | FrameLayout::Tiny)
+    }
+
+    /// The phone's panel, opened from the pill (it is parented to it). `None` takes it away.
     pub fn set_popover(&self, popover: Option<&gtk::Popover>) {
         if let Some(old) = self.popover.take() {
             old.unparent();
         }
         if let Some(p) = popover {
+            // Something wide in it would else widen what it hangs on.
+            p.set_hexpand(false);
             p.set_parent(&self.root);
             p.set_position(gtk::PositionType::Top);
             p.set_has_arrow(false);
@@ -262,9 +256,9 @@ impl PhonePill {
         self.refresh();
     }
 
-    /// Opens the switcher; false when none is set.
+    /// Opens the panel; false when there is none, or no pill on screen to open it from.
     pub fn open_popover(&self) -> bool {
-        let p = self.popover.borrow().clone();
+        let p = self.popover.borrow().clone().filter(|_| self.root.is_mapped());
         match p {
             Some(p) => {
                 p.popup();
@@ -274,14 +268,9 @@ impl PhonePill {
         }
     }
 
-    pub fn connect_clicked(&self, f: impl Fn() + 'static) {
-        self.clicked.replace(Some(Rc::new(f)));
-    }
-
-    /// Narrow windows: no battery; very narrow ones: only the dot and the icon.
     pub fn set_layout(&self, room: FrameLayout) {
         self.room.set(room);
-        super::pixel::toggle_class(&self.root, "cg-tight", room == FrameLayout::Compact);
+        super::pixel::toggle_class(&self.root, "cg-tight", self.is_icon());
         self.refresh();
     }
 }

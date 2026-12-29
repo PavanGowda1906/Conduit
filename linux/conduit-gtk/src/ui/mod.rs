@@ -124,7 +124,7 @@ impl Section {
             Section::Alerts if new => "Notifications",
             Section::Alerts => "Alerts",
             Section::Mirror if new => "Phone",
-            Section::Mirror => "Mirror & Camera",
+            Section::Mirror => "Mirror",
             Section::Settings => "Settings",
             Section::Camera => "Camera",
             Section::PcMode => "PC Mode",
@@ -513,7 +513,7 @@ mod tests {
             assert!(Section::ALL.contains(&s.in_old_look()) || *s == Section::Settings);
         }
         // The pill's order is the Mac app's, and so are the keys.
-        assert_eq!(Section::ALL.map(Section::title), ["Home", "Files", "Apps", "Alerts", "Mirror & Camera", "Activity"]);
+        assert_eq!(Section::ALL.map(Section::title), ["Home", "Files", "Apps", "Alerts", "Mirror", "Activity"]);
         assert_eq!(Section::ALL.map(Section::digit), [1, 2, 3, 4, 5, 6]);
         assert_eq!(Section::second_look().count(), 10);
         assert_eq!(Section::from_index(-1), None);

@@ -43,6 +43,7 @@ Columns:
 | Password-manager items skipped | concealed pasteboard types | yes (`x-kde-passwordManagerHint`) | `features/clipboard.rs` | | not yet (L-4.6) | Only managers that set that hint are detected |
 | Screenshot handoff (popup, auto-copy) | yes | yes: a card in the window while that is in front, else a notification, both with Copy and Save to Desktop | `features/handoff.rs`, `ui/screenshot_card.rs` | yes (times, places, words) | not yet | Not in TESTING.md yet |
 | Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/send_sheet.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
+| Files and pictures into the open app: Ctrl+V and drops on Mirror and PC Mode | yes, also on App Windows | yes; App Windows are scrcpy's own window, where dropped files are only saved | `conduit-scrcpy::shell::hand_over`, `features/hand_over.rs`, `embed/input.rs` | yes (command, answers, words, picture sizes; the script is compared with the Mac's) | not yet | HANDOFF 10.7r |
 | Recent Clips: what went over the clipboard in the last hour, in memory only | yes | yes (Home, command bar) | `features/clips.rs`, `ui/recent_clips.rs` | yes | not yet | |
 | Transfers: floating panel with rate, time left and Cancel, live entries in Activity, copy received files | yes | yes | `features/transfers/`, `ui/transfers/`, `ui/activity.rs` | yes (rates, placement, words) | not yet | The panel lives inside Conduit's window, because Wayland has no floating window that never takes the focus; while the window is not in front a notification shows the progress |
 | Files: browse, categories, tiles, thumbnails, search, several at once, folders both ways, Quick Look, Transfer History | yes | yes | `ui/files.rs`, `ui/files/`, `ui/phonefs/` | yes | Galaxy J6 on Fedora, 2026-12-26: browse only | Quick Look shows pictures up to 16 MB and text up to 1 MB; for the rest it shows the facts and Open |
@@ -55,8 +56,8 @@ Columns:
 | Battery, Now Playing with media controls | yes | yes | `ui/home.rs`, `state.rs` | yes (telemetry reducer) | not yet | Not in TESTING.md yet |
 | Phone's sound on this computer without a mirror, output picker beside the player | yes | yes | `features/phone_sound/`, `ui/now_playing/output.rs`, `conduit-platform::sound_output` | yes (all of the Mac's cases, and the service against a pretend phone) | not yet | |
 | Flashlight without the camera | yes | yes | `features/flashlight.rs` | yes | not yet | |
-| Ring Phone | yes | yes | `ui/home.rs`, `session.rs` | | not yet | Not in TESTING.md yet |
-| Call awareness (ringing / off-hook, answer / end) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model) | not yet | |
+| Ring phone | yes | yes | `ui/home.rs`, `session.rs` | | not yet | Not in TESTING.md yet |
+| Calls (ringing / off-hook, answer / end) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model) | not yet | |
 
 ## 3. scrcpy features
 
@@ -75,7 +76,7 @@ Columns:
 | Phone as webcam (`--v4l2-sink`, v4l2loopback) | n/a | yes (Linux only) | `conduit-scrcpy::camera`, `scrcpy_ui/camera.rs` | yes (device discovery) | not yet (L-9.2) | |
 | Camera recording MP4 / MKV, mic or muted, file check | yes | yes (`$XDG_VIDEOS_DIR/Conduit`) | `scrcpy_ui/{camera,recording}.rs`, `mirror/shaped_camera.rs` | yes (file naming, box check, the two clocks of camera and microphone) | not yet (L-9.3, 9.4) | The microphone needs adb (USB or Wireless scrcpy) and Android 12: the camera then runs through scrcpy's server for the recording. Without that the card says "Muted" and why |
 | Recording status "Stop Camera Recording · MM:SS · MB"; the screen recording from the tray, a shortcut and the search | menu bar | yes, in the tray menu and on the camera page | `tray.rs`, `scrcpy_ui/camera.rs`, `mirror/controller.rs` | yes | not yet (L-9.5) | |
-| Wireless scrcpy over the ADB bridge (arms itself on the cable and after a phone restart, verify `ro.serialno`, disarm, idle auto-disarm) | yes | yes (port 5555, shared with Shizuku) | `conduit-scrcpy::wireless`, `scrcpy_ui/wireless.rs` | yes (rules, port plan) | not yet (L-10) | |
+| Screen over Wi-Fi: wireless scrcpy over the ADB bridge (arms itself on the cable and after a phone restart, verify `ro.serialno`, disarm, idle auto-disarm) | yes | yes (port 5555, shared with Shizuku) | `conduit-scrcpy::wireless`, `scrcpy_ui/wireless.rs` | yes (rules, port plan) | not yet (L-10) | |
 | Wireless H.264 fallback viewer | VideoToolbox | yes (`wireless-video` feature, on by default; needs a GStreamer H.264 decoder) | `conduit-gtk/src/wireless_video/` | yes (Annex B, geometry, policy) | not yet | Not in TESTING.md yet |
 | PC Mode: freeform guard journal, crash recovery, Restore Now | yes | yes | `conduit-scrcpy::{guard,pcmode}`, `scrcpy_ui/pcmode.rs` | yes (journal, planner) | Galaxy J6 on Fedora, 2026-12-26: settings back after leaving (rest of L-11 open) | |
 | PC Mode tiling (50/50, 60/40, Master+Stack, 2x2, Monocle, Auto-Tile) | yes | yes | `conduit-scrcpy::tile`, `scrcpy_ui/pcmode.rs` | yes (tile math) | Galaxy J6 on Fedora, 2026-12-26: Master+Stack, 2x2 | |
@@ -93,7 +94,7 @@ Columns:
 | Start at login, switched on once by the first start of an installed copy | Login Items | yes (XDG autostart) | `features/open_at_login.rs` | yes | not yet (L-12.3) | |
 | Keyboard shortcuts: in-app navigation and actions, all of them editable | yes | yes | `shortcuts/`, `ui/page_keys.rs` | yes (model, checker, store) | not yet | |
 | Search Everything (Ctrl+K, ⌘K on the Mac): every command, every part of Settings, the other phones | yes | yes | `ui/commands.rs`, `ui/commands/search.rs` | yes (ranking, reachability) | not yet | |
-| Control PC: the phone as touchpad, keyboard and screen of this computer | yes (off by default, per phone) | yes: Wayland virtual input, `/dev/uinput` or ydotool, else the desktop's own remote control on GNOME and KDE | `features/remote_pc/`, `conduit-platform::remote_input` | yes (against a pretend portal) | not yet | Seeing the screen on GNOME and KDE needs GStreamer's PipeWire plugin; the AppImage doesn't have it |
+| Control the computer: the phone as touchpad, keyboard and screen of this computer | yes (off by default, per phone) | yes: Wayland virtual input, `/dev/uinput` or ydotool, else the desktop's own remote control on GNOME and KDE | `features/remote_pc/`, `conduit-platform::remote_input` | yes (against a pretend portal) | not yet | Seeing the screen on GNOME and KDE needs GStreamer's PipeWire plugin; the AppImage doesn't have it |
 | Global hot keys (Mirror Mode / PC Mode scopes) | Carbon | yes, where the desktop has the GlobalShortcuts portal (on Hyprland the user binds the keys in `hyprland.conf`) | `shortcuts/{portal,coordinator,handlers}.rs` | yes | not yet | Elsewhere the keys work while a Conduit window is in front |
 | Theme: Monet presets, terminal themes, the user's own theme files, Light / Dark / System | yes | yes | `theme/` | yes (tonal math, contrast) | not yet | |
 | Follow the phone's Material You palette, push palette to the phone ("Match Mac") | yes | yes (`set_mac_theme`) | `theme/store.rs` | yes | not yet | |
@@ -105,11 +106,11 @@ Columns:
 
 | Item | Status | Gap |
 |---|---|---|
-| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-27 on Fedora 44 (ARM): 1634 pass (`conduit-gtk` 1060, `conduit-scrcpy` 243, `conduit-platform` 146, `conduit-mirror` 107, `conduit-adb` 41, `conduit-fuse` 25, `conduit-e2e` 12) | 39 need a display or a phone and are ignored |
+| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-29 on Fedora 44 (ARM): 1696 pass | 39 need a display or a phone and are ignored |
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
-| The release app against that companion (`linux/scripts/pretend-phone/run.sh`) | 2026-12-26 on Fedora 44 (ARM): all 45 steps; 2026-12-27 again with a debug build | Alerts with reply, a call, music, ringing, clipboard, downloads and uploads, new folder, rename, delete, a download cut off half way, reconnecting, a phone that forgot the pairing, unpairing. Not the mirror, PC Mode, camera, a mount or anything over adb |
-| The guide for a new user, with a pretend adb (`linux/scripts/pretend-phone/guide.py`) | 2026-12-27 on Fedora 44 (ARM): all 21 checks | Cable, missing udev rules, USB debugging question, two phones, install, a refusal, pairing that gets no answer, both looks. Not a real phone, and not a pairing that succeeds |
-| The card after a pairing, with a pretend adb (`linux/scripts/pretend-phone/ready.py`) | 2026-12-27 on Fedora 44 (ARM): all 16 checks | No cable, plugged in, a refusal, the yes, restarts, closed for good. The phone answers like a POCO M3 with MIUI 14 |
+| The release app against that companion (`linux/scripts/pretend-phone/run.sh`) | 2026-12-29 on Fedora 44 (ARM), debug build: all 54 checks | Alerts with reply, a call, music, ringing, clipboard, downloads and uploads, new folder, rename, delete, a download cut off half way, reconnecting, a phone that forgot the pairing, unpairing. Not the mirror, PC Mode, camera, a mount or anything over adb |
+| The guide for a new user, with a pretend adb (`linux/scripts/pretend-phone/guide.py`) | 2026-12-29 on Fedora 44 (ARM): all 25 checks | Cable, missing udev rules, USB debugging question, two phones, install, a refusal, pairing that gets no answer, both looks. Not a real phone, and not a pairing that succeeds |
+| The card after a pairing, with a pretend adb (`linux/scripts/pretend-phone/ready.py`) | 2026-12-29 on Fedora 44 (ARM): all 26 checks | No cable, plugged in, a refusal, the yes, restarts, closed for good. The phone answers like a POCO M3 with MIUI 14 |
 | Packaging lint (`test-linux.sh --lint-only`) | passes (desktop files, AppStream, icons, `bash -n`; shellcheck skipped when not installed) | |
 | `phone-serial.sh --self-test` | 21/21 pass, no device | |
 | Arch `PKGBUILD` (`conduit-git`, builds `main`) | first-class | |

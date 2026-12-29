@@ -1,5 +1,13 @@
 package com.conduit.companion.ui
 
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -134,6 +142,29 @@ class CompanionFeedback {
 
 val LocalFeedback = staticCompositionLocalOf { CompanionFeedback() }
 
+/** What Android's bars and the camera's cut-out cover, on every side. */
+val pageInsets: WindowInsets
+    @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+
+/** Too low for a page of controls: most phones on their side. */
+val lowScreen: Boolean
+    @Composable get() = LocalConfiguration.current.screenHeightDp < 480
+
+/** Lines of text stop being easy to read when they get longer, and switches move far from their words. */
+val PageWidth = 600.dp
+
+/** Two tiles side by side would cut their words: a narrow phone, or large text. */
+internal fun oneColumn(widthDp: Int, fontScale: Float) = minOf(widthDp, PageWidth.value.toInt()) / fontScale < 340
+
+/** Not even four short words fit beside each other. */
+internal fun veryTight(widthDp: Int, fontScale: Float) = minOf(widthDp, PageWidth.value.toInt()) / fontScale < 250
+
+val oneColumn: Boolean
+    @Composable get() = oneColumn(LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
+
+val veryTight: Boolean
+    @Composable get() = veryTight(LocalConfiguration.current.screenWidthDp, LocalDensity.current.fontScale)
+
 /** Bottom inset that keeps content clear of the floating pill. */
 val FloatingNavClearance = 96.dp
 
@@ -143,7 +174,6 @@ fun CompanionApp(
     theme: ResolvedTheme,
     prefs: ThemePrefs,
     actions: CompanionActions,
-    maxRefreshRate: Float,
 ) {
     val p = LocalPixelPalette.current
     val feedback = remember { CompanionFeedback() }
@@ -175,8 +205,9 @@ fun CompanionApp(
         // R-81: a plain Box; the window width comes from the configuration, so the whole app is
         // no longer subcomposed inside the layout pass for one boolean.
         val roomy = LocalConfiguration.current.screenWidthDp >= ROOMY_WIDTH_DP
+        // What an open sheet covers is not there for a screen reader either.
+        val covered = if (route != null) Modifier.clearAndSetSemantics { } else Modifier
         Box(Modifier.fillMaxSize().background(p.surface)) {
-            // Room for nav pill + labelled status pill; below this the status pill drops its label.
             // Every screen stays composed once built (prewarmed right after launch), so switching
             // tabs only animates alpha / translation in the draw phase: no first-frame composition.
             LaunchedEffect(Unit) {
@@ -204,8 +235,12 @@ fun CompanionApp(
                                     compositingStrategy = CompositingStrategy.ModulateAlpha
                                 }
                                 .then(if (active) Modifier else Modifier.blockPointerInput())
+                                .then(covered)
                                 .verticalScroll(scrolls.getValue(dest))
                                 .statusBarsPadding()
+                                .windowInsetsPadding(pageInsets.only(WindowInsetsSides.Horizontal))
+                                .wrapContentWidth(Alignment.CenterHorizontally)
+                                .widthIn(max = PageWidth)
                                 .padding(horizontal = 20.dp)
                                 .padding(top = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -214,7 +249,7 @@ fun CompanionApp(
                                 Destination.Home -> HomeScreen(tabStatus, actions, onOpen = select, onRoute = openRoute)
                                 Destination.Connect -> ConnectScreen(tabStatus, actions)
                                 Destination.Access -> AccessScreen(tabStatus, actions)
-                                Destination.Settings -> SettingsScreen(tabStatus, theme, prefs, actions, maxRefreshRate)
+                                Destination.Settings -> SettingsScreen(tabStatus, theme, prefs, actions)
                             }
                             Spacer(Modifier.height(FloatingNavClearance))
                             Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
@@ -235,21 +270,21 @@ fun CompanionApp(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 HintSnackbar(feedback)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(covered, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     FloatingNavPill(selected, status.attentionCount, onSelect = select)
-                    CompanionStatusPill(status, showLabel = roomy, onClick = {
-                        when {
-                            status.link == LinkState.ServiceStopped -> actions.toggleService()
-                            status.link == LinkState.Paused -> actions.resumeMac()
-                            // R-76: only a pairing known to be absent opens the scanner.
-                            status.pairState == PairState.Unpaired -> actions.scanQr()
-                            else -> select(Destination.Connect)
+                    // On a phone held upright Home's first card says the same, with the same button.
+                    if (roomy) CompanionStatusPill(status, onClick = {
+                        when (heroStage(status)) {
+                            HeroStage.Unpaired -> actions.scanQr()
+                            HeroStage.Off -> actions.toggleService()
+                            HeroStage.Paused, HeroStage.PausedForAWhile -> actions.resumeMac()
+                            HeroStage.Waiting, HeroStage.Connected -> select(Destination.Connect)
                         }
                     })
                 }
             }
 
-            RouteSheet(route, onClose = { route = null })
+            RouteSheet(route, status, actions, onClose = { route = null })
 
             feedback.confirm?.let { req ->
                 PixelDialog(req.icon, req.title, req.message, req.action, onDismiss = { feedback.confirm = null })
@@ -353,7 +388,7 @@ fun ScreenHeader(title: String, subtitle: String, trailing: (@Composable () -> U
  * like a macOS sheet. Back (gesture or the close button) returns to the tabs.
  */
 @Composable
-private fun BoxScope.RouteSheet(route: String?, onClose: () -> Unit) {
+private fun BoxScope.RouteSheet(route: String?, status: CompanionStatus, actions: CompanionActions, onClose: () -> Unit) {
     val p = LocalPixelPalette.current
     var last by remember { mutableStateOf(route) }
     if (route != null) last = route
@@ -363,18 +398,19 @@ private fun BoxScope.RouteSheet(route: String?, onClose: () -> Unit) {
         enter = slideInVertically(PixelMotion.defaultSpatial()) { it / 3 } + fadeIn(PixelMotion.defaultEffects()),
         exit = slideOutVertically(PixelMotion.defaultSpatial()) { it / 3 } + fadeOut(PixelMotion.fastEffects()),
     ) {
-        Column(Modifier.fillMaxSize().background(p.surface).statusBarsPadding().navigationBarsPadding()) {
+        // The empty pointer input takes the touches on empty places; without it they reach the page below.
+        Column(Modifier.fillMaxSize().background(p.surface).pointerInput(Unit) { }.windowInsetsPadding(pageInsets)) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (lowScreen) 0.dp else 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PixelIconButton("close", "Close", onClick = onClose)
                 Spacer(Modifier.width(12.dp))
-                PixelText(routeTitle(last), PixelType.titleLarge, p.onSurface, maxLines = 1)
+                PixelText(routeTitle(last), PixelType.titleLarge.upTo(28.dp), p.onSurface)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (last) {
-                    CompanionRoutes.REMOTE_PC -> com.conduit.companion.remotepc.RemotePcScreen()
+                    CompanionRoutes.REMOTE_PC -> com.conduit.companion.remotepc.RemotePcScreen(status, actions)
                     else -> Unit
                 }
             }
@@ -383,7 +419,7 @@ private fun BoxScope.RouteSheet(route: String?, onClose: () -> Unit) {
 }
 
 internal fun routeTitle(route: String?): String = when (route) {
-    CompanionRoutes.REMOTE_PC -> "Control PC"
+    CompanionRoutes.REMOTE_PC -> Names.CONTROL_COMPUTER
     else -> ""
 }
 

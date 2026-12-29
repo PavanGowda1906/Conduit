@@ -30,8 +30,15 @@ pub struct Line {
     pub run: Rc<dyn Fn()>,
 }
 
-/// What matches the text in the field, best first.
-pub type Finder = Rc<dyn Fn(&str) -> Vec<Line>>;
+/// What the text in the field finds, best first.
+#[derive(Clone, Default)]
+pub struct Found {
+    pub lines: Vec<Line>,
+    /// Nothing has every word; these come closest.
+    pub guessed: bool,
+}
+
+pub type Finder = Rc<dyn Fn(&str) -> Found>;
 
 struct Command {
     /// The title the command was registered with: its stable key for [`CommandBar::retitle`].
@@ -102,14 +109,15 @@ impl CommandBar {
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(380);
         scroll.set_child(Some(&list));
-        let empty = gtk::Label::new(Some("Nothing found"));
+        let empty = gtk::Label::new(None);
         empty.add_css_class(if new { "mac-small" } else { "cg-ink-muted" });
-        empty.set_margin_top(14);
-        empty.set_margin_bottom(18);
+        empty.set_accessible_role(gtk::AccessibleRole::Status);
+        empty.set_margin_top(10);
+        empty.set_margin_bottom(6);
         empty.set_visible(false);
         col.append(&entry);
-        col.append(&scroll);
         col.append(&empty);
+        col.append(&scroll);
         let panel = if new {
             crate::ui::mac::style::install();
             col.add_css_class("mc-panel");
@@ -219,9 +227,10 @@ impl CommandBar {
         let motion = gtk::EventControllerMotion::new();
         let (weak, last) = (Rc::downgrade(&bar), Cell::new(None));
         motion.connect_motion(move |_, x, y| {
-            // The first place is where the bar opened under it.
-            let moved = last.replace(Some((x, y))).is_some_and(|l| l != (x, y));
-            if let Some(b) = weak.upgrade().filter(|_| moved) {
+            let Some(b) = weak.upgrade() else { return };
+            // On the layer: the list itself moves under a pointer that rests. The first place is where the bar opened.
+            let at = b.list.compute_point(&b.layer, &gtk::graphene::Point::new(x as f32, y as f32)).map(|p| (p.x(), p.y()));
+            if last.replace(at).is_some_and(|l| Some(l) != at) {
                 if let Some(row) = b.list.row_at_y(y as i32) {
                     b.list.select_row(Some(&row));
                 }
@@ -343,22 +352,26 @@ impl CommandBar {
         }
     }
 
-    fn find(&self, query: &str) -> Vec<Line> {
+    fn find(&self, query: &str) -> Found {
         let finder = self.finder.borrow().clone();
         match finder {
             Some(f) => f(query),
-            None => self.commands.borrow().iter().filter(|c| c.found(query)).map(|c| c.line.clone()).collect(),
+            None => {
+                let lines = self.commands.borrow().iter().filter(|c| c.found(query)).map(|c| c.line.clone()).collect();
+                Found { lines, guessed: false }
+            }
         }
     }
 
     /// Lists what matches the text now, with the first line selected.
     fn refresh(&self) {
-        let lines = self.find(&self.entry.text());
+        let Found { lines, guessed } = self.find(&self.entry.text());
         self.list.remove_all();
         for l in &lines {
             self.list.append(&row(l));
         }
-        self.empty.set_visible(lines.is_empty());
+        self.empty.set_label(if guessed { "Nothing by that name. Maybe one of these:" } else { "Nothing found" });
+        self.empty.set_visible(guessed || lines.is_empty());
         self.shown.replace(lines);
         self.select(0);
     }

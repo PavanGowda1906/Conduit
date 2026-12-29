@@ -7,7 +7,7 @@
 //! rename or an upload never lands on the phone Conduit switched to meanwhile.
 
 use super::copy::*;
-use super::demo::{demo_history, demo_transfers, DEMO_NOW_MS};
+use super::demo::{demo_transfers, DEMO_NOW_MS};
 use super::thumbs::Thumbs;
 use super::*;
 use crate::client::SWITCHED;
@@ -15,7 +15,7 @@ use crate::features::Features;
 use crate::ui::alerts::{confirm, files_of, one_phone, Link, LinkWatch};
 use crate::ui::Ctx;
 use adw::prelude::*;
-use conduit_ffi::{ActiveTransferItem, ConduitClient, TransferDirection, TransferItem, TransferState};
+use conduit_ffi::{ActiveTransferItem, ConduitClient, TransferDirection, TransferState};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -117,6 +117,11 @@ impl Ops {
         self.thumbs.clear();
     }
 
+    /// A copy stands still until the phone is back.
+    pub(crate) fn waits_for_phone(&self) -> bool {
+        self.jobs.borrow().iter().any(|j| lock(&j.progress).is_waiting)
+    }
+
     /// What is being copied now, our jobs first. Cheap: may be polled twice a second.
     pub(crate) fn transfer_list(&self) -> Vec<Transfer> {
         let active: Vec<ActiveTransferItem> =
@@ -133,6 +138,7 @@ impl Ops {
             }
             let part = cur.filter(|t| t.total_bytes > 0).map_or(0.0, |t| t.done_bytes as f64 / t.total_bytes as f64);
             let detail = match pr.total {
+                _ if pr.is_waiting => "Waiting for the phone…".to_owned(),
                 0 => "Preparing…".to_owned(),
                 1 => cur.map(|t| format!("{} of {}", policy::format_bytes(t.done_bytes), policy::format_bytes(t.total_bytes))).unwrap_or_default(),
                 n => format!("{} of {} files", group_digits((pr.done + 1).min(n)), group_digits(n)),
@@ -156,6 +162,7 @@ impl Ops {
             }
             let part = if t.total_bytes > 0 { t.done_bytes as f64 / t.total_bytes as f64 } else { 0.0 };
             let (part, rate) = match t.state {
+                TransferState::Running if t.waiting => (part, String::new()),
                 TransferState::Running => (part, policy::transfer_rate(t.done_bytes, t.started_ms, now).unwrap_or_default()),
                 TransferState::Done => (1.0, "Done".to_owned()),
                 TransferState::Failed => (part, "Failed".to_owned()),
@@ -166,20 +173,16 @@ impl Ops {
                 up: t.direction == TransferDirection::ToPhone,
                 part: part.clamp(0.0, 1.0),
                 rate,
-                detail: format!("{} of {}", policy::format_bytes(t.done_bytes), policy::format_bytes(t.total_bytes)),
+                detail: if t.waiting {
+                    "Waiting for the phone…".to_owned()
+                } else {
+                    format!("{} of {}", policy::format_bytes(t.done_bytes), policy::format_bytes(t.total_bytes))
+                },
                 state: t.state,
                 abort: None,
             });
         }
         out
-    }
-
-    /// What was copied during this session, newest first (the core's list, in memory only).
-    pub(crate) fn transfer_history(&self) -> Vec<TransferItem> {
-        if self.demo {
-            return demo_history();
-        }
-        self.ctx.hub.client().map(|c| c.vfs_transfer_history()).unwrap_or_default()
     }
 
     /// Opens a file with this computer's default app (risky types are only shown in their
@@ -391,7 +394,7 @@ impl Ops {
 
     pub(crate) fn ask_new_folder(self: &Rc<Self>, dir: String) {
         let weak = Rc::downgrade(self);
-        ask_name(&self.ctx, "New Folder", "", "Create", move |name| {
+        ask_name(&self.ctx, "New folder", "", "Create", move |name| {
             let Some(p) = weak.upgrade() else { return };
             let Some(name) = policy::valid_new_name(&name) else { return p.ctx.toast("A folder can't have this name") };
             if !p.ready() {
@@ -553,8 +556,10 @@ impl Ops {
                 name,
                 false,
                 move |c, pr| async move {
-                    *lock(&pr) = Progress { total: 1, done: 0, current };
-                    c.vfs_download_file(remote, local.to_string_lossy().into_owned()).await
+                    *lock(&pr) = Progress { total: 1, current: current.clone(), ..Progress::default() };
+                    let local = local.to_string_lossy().into_owned();
+                    let copy = |_| c.vfs_download_file(remote.clone(), local.clone());
+                    patience(&c, &pr).copy(TransferDirection::ToMac, &current, copy).await
                 },
                 |p, r| match r {
                     Some(Ok(_)) => p.ctx.toast("Saved"),
@@ -723,12 +728,37 @@ pub(crate) fn ask_name(ctx: &Ctx, heading: &str, initial: &str, verb: &str, done
 
 pub(crate) fn popup(menu: &gio::Menu, on: &gtk::Widget, x: f64, y: f64) {
     let pop = gtk::PopoverMenu::from_model(Some(menu));
-    pop.set_has_arrow(false);
     pop.set_halign(gtk::Align::Start);
-    pop.set_parent(on);
-    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    pop.connect_closed(|pop| {
-        // After the chosen action ran: it is looked up through the popover's parent.
+    open_on(pop.upcast_ref(), on, Some((x, y)));
+}
+
+/// Gives `pop` its place at `on`, or at a point of it. Screen readers are told nothing of what is inside a button: the
+/// menu hangs on what holds it.
+pub(crate) fn hang(pop: &gtk::Popover, on: &gtk::Widget, at: Option<(f64, f64)>) {
+    let holder = on.parent().filter(|_| on.is::<gtk::Button>()).unwrap_or_else(|| on.clone());
+    let b = on.compute_bounds(&holder).unwrap_or_else(gtk::graphene::Rect::zero);
+    let (x, y, w, h) = match at {
+        Some((x, y)) => (b.x() + x as f32, b.y() + y as f32, 1.0, 1.0),
+        None => (b.x(), b.y(), b.width(), b.height()),
+    };
+    // Something wide in it would else make the holder wide as well, and what stands there would move.
+    pop.set_hexpand(false);
+    pop.set_vexpand(false);
+    pop.set_parent(&holder);
+    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, w as i32, h as i32)));
+}
+
+/// Opens `pop` at `on`, or at a point of it, and lets go of it once it closed.
+pub(crate) fn open_on(pop: &gtk::Popover, on: &gtk::Widget, at: Option<(f64, f64)>) {
+    hang(pop, on, at);
+    pop.set_has_arrow(false);
+    let on = on.downgrade();
+    pop.connect_closed(move |pop| {
+        // Not to the holder's first button. The chosen action comes after this and may move it on.
+        if let Some(on) = on.upgrade().filter(|on| on.is::<gtk::Button>()) {
+            on.grab_focus();
+        }
+        // After that action ran: it is looked up through the popover's parent.
         let pop = pop.clone();
         glib::idle_add_local_once(move || pop.unparent());
     });

@@ -104,10 +104,12 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         &["cg-body", "cg-ink-muted"],
     ));
     let page = PillButton::new(sym::DOWNLOAD, "Get the phone app", Role::Tonal).button;
-    let qr = PillButton::new("qr_code_2", "Pair via QR", Role::Tonal).button;
-    let typed = PillButton::new(sym::KEYBOARD, "Pair via code", Role::Tonal).button;
+    let qr = PillButton::new("qr_code_2", "Pair with a QR code", Role::Tonal).button;
+    let typed = PillButton::new(sym::KEYBOARD, "Pair with a code", Role::Tonal).button;
     let buttons = gtk::FlowBox::new();
     buttons.set_selection_mode(gtk::SelectionMode::None);
+    // Its own way with Tab stops at a button that is off.
+    buttons.set_focusable(false);
     buttons.set_halign(gtk::Align::Start);
     buttons.set_max_children_per_line(3);
     buttons.set_column_spacing(8);

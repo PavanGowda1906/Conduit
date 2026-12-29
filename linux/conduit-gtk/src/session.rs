@@ -1211,7 +1211,7 @@ pub fn set_transport_mode(ctx: &Ctx, mode: TransportMode) {
 pub fn set_clipboard_autosync(ctx: &Ctx, on: bool) {
     ctx.update_settings(move |s| s.clipboard_autosync = on);
     ctx.hub.set_clipboard_autosync(on);
-    ctx.toast(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
+    ctx.toast(if on { "Shared clipboard on" } else { "Shared clipboard off" });
 }
 
 /// Pushes settings the live client applies itself (clipboard Auto-Sync, Hide Sensitive Apps)

@@ -108,7 +108,7 @@ final class CameraRecordingController: ObservableObject {
     func start() {
         guard phase == .idle else { return }
         guard canRecord() else {
-            lastError = "Recording needs scrcpy over USB or Wireless scrcpy."
+            lastError = "Recording needs the cable, or Screen over Wi-Fi turned on in Settings."
             onChange?()
             return
         }

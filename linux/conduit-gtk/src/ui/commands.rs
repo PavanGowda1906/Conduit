@@ -2,9 +2,10 @@
 //! each of them does here and whether it can right now (port of `CommandCenter.swift` and of
 //! `ShortcutCoordinator.canPerform`).
 
+mod help;
 pub mod search;
 
-use crate::design::widgets::command::{CommandBar, Line};
+use crate::design::widgets::command::{CommandBar, Found, Line};
 use crate::features::mount::MountStatus;
 use crate::scrcpy_ui;
 use crate::shortcuts::{self, ShortcutAction};
@@ -77,6 +78,7 @@ fn look(ctx: &Ctx) -> (Situation, Able) {
     now.clipboard_sync = ctx.settings.borrow().clipboard_autosync;
     let scrcpy = scrcpy_ui::existing();
     now.pc_mode_active = scrcpy.as_ref().is_some_and(|s| s.pcmode.is_active());
+    now.adb_waits = home::adb_waits(ctx);
     let video = now.has_paired_phone && (now.connected || home::adb_available(ctx));
     let able = Able {
         mirroring: now.mirroring,
@@ -99,18 +101,25 @@ pub fn install(ctx: &Ctx, bar: &CommandBar) {
     bar.set_source(move || {
         let (now, able) = look(&ctx2);
         let list = search::commands(&now, |a| can_perform(a, &able), |a| shortcuts::combo(a).map(|c| c.display()));
-        let (ctx, connected) = (ctx2.clone(), now.connected);
-        Rc::new(move |query: &str| search::results(query, &list).into_iter().map(|c| line(&ctx, c, connected)).collect())
+        let ctx = ctx2.clone();
+        Rc::new(move |query: &str| {
+            let mut found = search::results(query, &list);
+            let guessed = found.is_empty();
+            if guessed {
+                found = search::closest(query, &list);
+            }
+            Found { lines: found.into_iter().map(|c| line(&ctx, c, &now)).collect(), guessed }
+        })
     });
     add_scenes(ctx);
 }
 
-fn line(ctx: &Ctx, c: &SearchCommand, connected: bool) -> Line {
+fn line(ctx: &Ctx, c: &SearchCommand, now: &Situation) -> Line {
     let (ctx, act) = (ctx.clone(), c.act.clone());
     Line {
         symbol: c.icon.to_owned(),
         title: c.title.clone(),
-        subtitle: if c.enabled { c.subtitle.clone() } else { search::reason(c, connected).to_owned() },
+        subtitle: if c.enabled { c.subtitle.clone() } else { search::reason(c, now).to_owned() },
         keys: c.keys.clone(),
         enabled: c.enabled,
         run: Rc::new(move || run(&ctx, &act)),
@@ -133,6 +142,7 @@ fn run(ctx: &Ctx, act: &Act) {
         Act::SendToPhone => send_sheet::present(ctx),
         Act::RecentClips => recent_clips::present(ctx, &crate::features::start(ctx).clipboard),
         Act::WhatsNew => whats_new::present(ctx),
+        Act::Help => help::present(ctx),
         Act::Quit => ctx.app.activate_action("quit", None),
     }
 }
@@ -140,7 +150,7 @@ fn run(ctx: &Ctx, act: &Act) {
 /// The search over Home, for the design pictures: as it opens, and with something typed.
 fn add_scenes(ctx: &Ctx) {
     use crate::design::snapshot;
-    for (name, query) in [("search", ""), ("search-mirror", "mirror"), ("search-settings", "sett")] {
+    for (name, query) in [("search", ""), ("search-mirror", "mirror"), ("search-settings", "sett"), ("search-closest", "camra")] {
         let ctx = ctx.clone();
         snapshot::scene(Section::Home, name, move || {
             let Some(w) = ctx.window() else { return };

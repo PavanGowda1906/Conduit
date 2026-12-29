@@ -3,9 +3,8 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// PixelOS Files & Media browser: horizontal filter chips (Browse + 7 Media categories),
-/// Privacy Blur, Transfer History sheet, breadcrumbs, files as a list or as tiles (`UI/Files`),
-/// drag-and-drop both ways, and bottom-right PixelFAB.
+/// The phone's files: its folders, or its media by kind, as a list or as tiles (`UI/Files`), with
+/// drag-and-drop both ways. Nothing lies over the list but what a selection or a finished copy brings.
 struct FilesView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -20,7 +19,6 @@ struct FilesView: View {
     @State private var selectedTab: FilterTab = .browse
     @State private var showNewFolderSheet = false
     @State private var newFolderName = ""
-    @State private var showTransferHistory = false
     @State private var renameItem: FileItem?
     @State private var renameText = ""
     @State private var deleteItems: [FileItem] = []
@@ -45,19 +43,23 @@ struct FilesView: View {
         return env.fileBrowser.isLoadingMedia ? [] : env.fileBrowser.mediaEntries
     }
 
+    private var isHere: Bool { env.tunnel.state == .active }
+
     private var layout: FilesLayout { isBrowse ? browseLayout : mediaLayout }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: .bottomLeading) {
             VStack(alignment: .leading, spacing: 16) {
                 headerBar
-                filterChipsRow
+                if isHere { filterRow }
 
-                if let s = env.fileBrowser.storage, !s.allFilesAccess, env.tunnel.state == .active {
+                if let s = env.fileBrowser.storage, !s.allFilesAccess, isHere {
                     allFilesBanner
                 }
 
-                if isBrowse {
+                if !isHere {
+                    PhoneAwayPage(icon: "folder", what: "Its files")
+                } else if isBrowse {
                     browseUtilityBar
                     browseContent
                 } else {
@@ -72,24 +74,6 @@ struct FilesView: View {
                 if request == .focusSearch(.workspace), env.commands.takePendingFocusSearch(in: .workspace) { searchFocused = true }
             }
 
-            if isBrowse && env.tunnel.state == .active {
-                HStack(spacing: 12) {
-                    PixelFAB(title: "New Folder", icon: "create_new_folder", tonal: true) {
-                        showNewFolderSheet = true
-                    }
-                    PixelFAB(title: "Upload", icon: "upload_file") {
-                        env.fileBrowser.upload(to: env.fileBrowser.currentPath)
-                    }
-                }
-                .modifier(SolidSurfaces())
-                .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
-                .padding(.trailing, 28)
-                .padding(.bottom, PixelLayout.floatingNavClearance + 4)
-                .transition(PixelMotion.reduceMotion
-                    ? .opacity
-                    : .scale(scale: 0.8, anchor: .bottomTrailing).combined(with: .opacity))
-            }
-
             FilesBottomBar(
                 selection: env.fileBrowser.selection, jobs: env.fileBrowser.jobs, files: shownFiles,
                 isBlurred: env.fileBrowser.privacyBlurEnabled,
@@ -98,7 +82,6 @@ struct FilesView: View {
             .modifier(SolidSurfaces())
             .padding(.leading, 28)
             .padding(.bottom, PixelLayout.floatingNavClearance + 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background {
             FilesKeys(context: {
@@ -106,7 +89,7 @@ struct FilesView: View {
             }, action: pressed)
         }
         .modifier(FileQuickLook(look: env.fileBrowser.look))
-        .animation(PixelMotion.defaultSpatial, value: isBrowse && env.tunnel.state == .active)
+        .animation(PixelMotion.defaultSpatial, value: isBrowse && isHere)
         // Privacy Blur cross-fades thumbnails, names and paths on default effects.
         .animation(PixelMotion.defaultEffects, value: env.fileBrowser.privacyBlurEnabled)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -121,7 +104,7 @@ struct FilesView: View {
                         VStack(spacing: 8) {
                             PixelIcon("cloud_upload", size: 36, isFilled: true)
                                 .foregroundStyle(palette.accent)
-                            Text("Drop files to upload to \(env.fileBrowser.currentPath)")
+                            Text("Drop to upload to \(FormatHelpers.breadcrumbs(for: env.fileBrowser.currentPath).last?.label ?? "your phone")")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
                         }
@@ -155,7 +138,6 @@ struct FilesView: View {
             env.fileBrowser.searchQueryChanged(inMedia: !isBrowse)
         }
         .sheet(isPresented: $showNewFolderSheet) { newFolderSheet.modifier(SolidInGlass()) }
-        .sheet(isPresented: $showTransferHistory) { transferHistorySheet.modifier(SolidInGlass()) }
         .alert("Rename", isPresented: .init(
             get: { renameItem != nil },
             set: { if !$0 { renameItem = nil } }
@@ -219,6 +201,13 @@ struct FilesView: View {
         }
     }
 
+    private func browse() {
+        selectedTab = .browse
+        if env.tunnel.state == .active { env.fileBrowser.loadDirectory() }
+        // The query may have changed on a media tab.
+        env.fileBrowser.searchQueryChanged(inMedia: false)
+    }
+
     private func showMedia(_ category: MediaCategory) {
         selectedTab = .media(category)
         env.fileBrowser.mediaCategory = category
@@ -234,11 +223,12 @@ struct FilesView: View {
                 Text("Files")
                     .font(PixelTypography.headlineMedium)
                     .foregroundStyle(palette.onSurface)
+                    .accessibilityAddTraits(.isHeader)
 
                 if let s = env.fileBrowser.storage {
                     FilesStorageLine(storage: s, overview: env.fileBrowser.overview, show: showMedia)
                 } else {
-                    Text(env.tunnel.state == .active ? "Loading storage…" : "Connect your phone to browse storage")
+                    Text("What is on your phone")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
@@ -248,48 +238,38 @@ struct FilesView: View {
 
             FileJobsPill(jobs: env.fileBrowser.jobs, isBlurred: env.fileBrowser.privacyBlurEnabled)
 
-            PixelFilterChip(
-                "Privacy Blur",
-                icon: env.fileBrowser.privacyBlurEnabled ? "visibility_off" : "visibility",
-                isSelected: env.fileBrowser.privacyBlurEnabled,
-                showCheckmarkWhenSelected: false
-            ) {
-                env.fileBrowser.privacyBlurEnabled.toggle()
+            finderButtons
+            if isBrowse, isHere {
+                PixelPillButton("New folder", icon: "create_new_folder", role: .tonal, height: 36) { showNewFolderSheet = true }
+                PixelPillButton("Upload", icon: "upload_file", role: .primary, height: 36, action: upload)
+                    .help("Choose files on this Mac and send them to this folder. Dropping them here works too")
             }
-            .help("Blur thumbnails, filenames, and paths")
-
-            PixelPillButton(
-                "Transfer History",
-                icon: "history",
-                role: .tonal,
-                height: 36
-            ) {
-                showTransferHistory = true
-            }
-
-            mountActionPill
         }
     }
 
-    @ViewBuilder
-    private var mountActionPill: some View {
-        let mounted = env.mounts.mountedURL != nil
-        HStack(spacing: 8) {
-            PixelPillButton(
-                mounted ? "Eject" : "Mount",
-                icon: mounted ? "eject" : "folder_shared",
-                role: mounted ? .primary : .tonal,
-                height: 36
-            ) {
-                if mounted { env.mounts.unmount() } else { env.mounts.mount() }
-            }
-            .disabled(env.mounts.isBusy || (!mounted && env.tunnel.state != .active))
+    private func upload() {
+        env.fileBrowser.upload(to: env.fileBrowser.currentPath)
+    }
 
-            if mounted {
-                PixelPillButton("Finder", icon: "folder_open", role: .tonal, height: 36) {
-                    env.mounts.openInFinder()
-                }
-            }
+    @ViewBuilder
+    private var finderButtons: some View {
+        if env.mounts.mountedURL != nil {
+            PixelPillButton("Open in Finder", icon: "folder_open", role: .tonal, height: 36) { env.mounts.openInFinder() }
+            FilesRoundButton(icon: "eject", label: "Hide from Finder") { env.mounts.unmount() }
+                .disabled(env.mounts.isBusy)
+        } else {
+            PixelPillButton("Show in Finder", icon: "folder_shared", role: .tonal, height: 36) { env.mounts.mount() }
+                .disabled(env.mounts.isBusy || env.tunnel.state != .active)
+                .help("The phone as a folder")
+        }
+    }
+
+    private var filterRow: some View {
+        HStack(spacing: 8) {
+            filterChipsRow
+            FilesRoundButton(icon: env.fileBrowser.privacyBlurEnabled ? "visibility_off" : "visibility", label: "Blur names and pictures",
+                             isOn: env.fileBrowser.privacyBlurEnabled) { env.fileBrowser.privacyBlurEnabled.toggle() }
+            FilesRoundButton(icon: "history", label: "Transfer history") { env.commands.show(.activity) }
         }
     }
 
@@ -298,14 +278,7 @@ struct FilesView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             PixelGlideScope("files.filter") {
                 HStack(spacing: 8) {
-                    PixelFilterChip("Browse", icon: "folder_open", isSelected: selectedTab == .browse) {
-                        selectedTab = .browse
-                        if env.tunnel.state == .active {
-                            env.fileBrowser.loadDirectory()
-                        }
-                        // The query may have changed on a media tab.
-                        env.fileBrowser.searchQueryChanged(inMedia: false)
-                    }
+                    PixelFilterChip("Browse", icon: "folder_open", isSelected: selectedTab == .browse, action: browse)
 
                     ForEach(mediaCategoryList, id: \.0) { cat, label, icon in
                         PixelFilterChip(label, icon: icon, isSelected: selectedTab == .media(cat)) {
@@ -327,7 +300,7 @@ struct FilesView: View {
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onErrorContainer)
             Spacer()
-            PixelPillButton("Refresh", icon: "refresh", role: .surface, height: 32) {
+            PixelPillButton("Check again", icon: "refresh", role: .surface, height: 32) {
                 env.fileBrowser.refresh()
             }
         }
@@ -348,15 +321,14 @@ struct FilesView: View {
                 searchPill
                 sortMenu
                 layoutButton
-                refreshButton {
-                    env.fileBrowser.refresh()
-                }
+                FilesRoundButton(icon: "refresh", label: "Refresh") { env.fileBrowser.refresh() }
+                    .disabled(env.tunnel.state != .active)
             }
             searchStatusLine
         }
     }
 
-    /// Whole Phone (default) asks the phone to walk all of its storage; This Folder filters the
+    /// The whole phone (default) is searched by the phone itself; "This folder" filters the
     /// open folder instantly.
     @ViewBuilder
     private var searchScopeMenu: some View {
@@ -367,16 +339,16 @@ struct FilesView: View {
                     env.fileBrowser.setSearchScope(option)
                 } label: {
                     if option == scope {
-                        Label(option.rawValue, systemImage: "checkmark")
+                        Label(option.title, systemImage: "checkmark")
                     } else {
-                        Text(option.rawValue)
+                        Text(option.title)
                     }
                 }
             }
         } label: {
             HStack(spacing: 5) {
                 PixelIcon(scope == .phone ? "smartphone" : "folder", size: 16)
-                Text(scope.rawValue)
+                Text(scope.title)
                     .font(PixelTypography.labelMedium)
             }
             .foregroundStyle(palette.onSurface)
@@ -434,20 +406,8 @@ struct FilesView: View {
         let crumbs = FormatHelpers.breadcrumbs(for: env.fileBrowser.currentPath)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                Button {
-                    env.fileBrowser.navigateUp()
-                } label: {
-                    PixelSurfaceFill(palette.surfaceContainerHigh, in: Circle(), isControl: true)
-                        .frame(width: 32, height: 32)
-                        .overlay {
-                            PixelIcon("chevron_left", size: 18)
-                                .foregroundStyle(palette.onSurface)
-                        }
-                }
-                .buttonStyle(PixelTactileButtonStyle())
-                .disabled(env.fileBrowser.currentPath == "/")
-                .opacity(env.fileBrowser.currentPath == "/" ? 0.4 : 1)
-                .help("Up")
+                FilesRoundButton(icon: "chevron_left", label: "Up") { env.fileBrowser.navigateUp() }
+                    .disabled(env.fileBrowser.currentPath == "/")
 
                 ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
                     if index > 0 {
@@ -460,10 +420,10 @@ struct FilesView: View {
                     } label: {
                         Text(crumb.label)
                             .font(PixelTypography.labelMedium)
-                            .foregroundStyle(isLast ? palette.onPrimaryContainer : palette.onSurface)
+                            .foregroundStyle(isLast ? palette.strong.text : palette.onSurface)
                             .padding(.horizontal, 12)
                             .frame(height: 30)
-                            .background(isLast ? palette.primaryContainer : palette.surfaceContainer, in: Capsule())
+                            .background(isLast ? palette.strong.color : palette.surfaceContainer, in: Capsule())
                             .blur(radius: (index > 0 && env.fileBrowser.privacyBlurEnabled) ? 6 : 0)
                             .overlay {
                                 if targetCrumb == crumb.path { Capsule().strokeBorder(palette.primary, lineWidth: 2) }
@@ -501,8 +461,12 @@ struct FilesView: View {
                 } label: {
                     PixelIcon("close", size: 15)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
+                .help("Clear search")
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 14)
@@ -541,47 +505,13 @@ struct FilesView: View {
     }
 
     /// Shows what a click switches to.
-    @ViewBuilder
     private var layoutButton: some View {
-        let label = layout == .list ? "Show as Tiles" : "Show as List"
-        Button(action: toggleLayout) {
-            PixelSurfaceFill(palette.surfaceContainer, in: Circle(), isControl: true)
-                .frame(width: 36, height: 36)
-                .overlay {
-                    PixelIcon(layout == .list ? "grid_view" : "view_list", size: 18)
-                        .foregroundStyle(palette.onSurface)
-                }
-        }
-        .buttonStyle(PixelTactileButtonStyle())
-        .help(label)
-        .accessibilityLabel(label)
-    }
-
-    @ViewBuilder
-    private func refreshButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            PixelSurfaceFill(palette.surfaceContainer, in: Circle(), isControl: true)
-                .frame(width: 36, height: 36)
-                .overlay {
-                    PixelIcon("refresh", size: 18)
-                        .foregroundStyle(palette.onSurface)
-                }
-        }
-        .buttonStyle(PixelTactileButtonStyle())
-        .disabled(env.tunnel.state != .active)
-        .opacity(env.tunnel.state == .active ? 1 : 0.45)
-        .help("Refresh")
+        FilesRoundButton(icon: layout == .list ? "grid_view" : "view_list", label: layout == .list ? "Show as tiles" : "Show as list", action: toggleLayout)
     }
 
     @ViewBuilder
     private var browseContent: some View {
-        if env.tunnel.state != .active {
-            PixelEmptyState(
-                icon: "link_off",
-                title: "Phone Not Connected",
-                message: "Connect your phone from Home to browse its storage."
-            )
-        } else if env.fileBrowser.isLoading && env.fileBrowser.entries.isEmpty {
+        if env.fileBrowser.isLoading && env.fileBrowser.entries.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("Loading folder…")
@@ -596,7 +526,7 @@ struct FilesView: View {
                 Text(error)
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
-                PixelPillButton("Retry", icon: "refresh", role: .tonal, height: 36) {
+                PixelPillButton("Try again", icon: "refresh", role: .tonal, height: 36) {
                     env.fileBrowser.refresh()
                 }
             }
@@ -611,21 +541,20 @@ struct FilesView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                PixelEmptyState(
-                    icon: env.fileBrowser.searchFilter.isEmpty ? "folder" : "search",
-                    title: env.fileBrowser.searchFilter.isEmpty ? "Empty Folder" : "No Matching Files",
-                    message: env.fileBrowser.searchFilter.isEmpty
-                        ? "Drop files anywhere here or tap Upload to send files to your phone."
-                        : (env.fileBrowser.showsPhoneResults
-                            ? "Nothing on the phone matches. Try a different search."
-                            : "Try a different search query.")
-                )
+                if env.fileBrowser.searchFilter.isEmpty {
+                    PixelEmptyState(icon: "folder", title: "This folder is empty", message: "Drop files here to send them to the phone.",
+                                    button: "Upload files…", action: upload)
+                } else {
+                    PixelEmptyState(icon: "search", title: "Nothing found",
+                                    message: env.fileBrowser.showsPhoneResults ? "No file on the phone has this name." : "No file in this folder has this name.",
+                                    button: "Clear search") { env.fileBrowser.clearSearch() }
+                }
             }
         } else {
             FilesListing(
                 selection: env.fileBrowser.selection, store: env.fileBrowser, files: env.fileBrowser.displayEntries,
                 layout: browseLayout, showsLocation: env.fileBrowser.showsPhoneResults,
-                // Clears both the FAB row and the floating nav pill.
+                // Clears the bar of a selection and the pill below it.
                 bottomSpace: PixelLayout.floatingNavClearance + 72, activate: activate, menu: fileMenu
             )
         }
@@ -645,12 +574,12 @@ struct FilesView: View {
                 Button("Download…") { env.fileBrowser.download([item]) }
             }
             if !isBrowse {
-                Button("Reveal in Browse") {
+                Button("Show in folder") {
                     selectedTab = .browse
                     env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path))
                 }
             } else if env.fileBrowser.showsPhoneResults {
-                Button("Show in Folder") { env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path)) }
+                Button("Show in folder") { env.fileBrowser.navigate(to: FormatHelpers.parentPath(of: item.path)) }
             }
             Divider()
             Button("Rename…") {
@@ -663,9 +592,9 @@ struct FilesView: View {
             }
             .disabled(protected)
         } else {
-            Button("Download \(PhoneFiles.grouped(items.count)) Items") { env.fileBrowser.download(items) }
+            Button("Download \(PhoneFiles.grouped(items.count)) items") { env.fileBrowser.download(items) }
             Divider()
-            Button("Delete \(PhoneFiles.grouped(items.count)) Items…", role: .destructive) { deleteItems = items }
+            Button("Delete \(PhoneFiles.grouped(items.count)) items…", role: .destructive) { deleteItems = items }
                 .disabled(!PhoneFiles.mayDelete(items))
         }
     }
@@ -684,21 +613,14 @@ struct FilesView: View {
             Spacer()
             searchPill
             layoutButton
-            refreshButton {
-                env.fileBrowser.loadMedia()
-            }
+            FilesRoundButton(icon: "refresh", label: "Refresh") { env.fileBrowser.loadMedia() }
+                .disabled(env.tunnel.state != .active)
         }
     }
 
     @ViewBuilder
     private var mediaContent: some View {
-        if env.tunnel.state != .active {
-            PixelEmptyState(
-                icon: "link_off",
-                title: "Phone Not Connected",
-                message: "Connect your phone to browse media."
-            )
-        } else if env.fileBrowser.isLoadingMedia {
+        if env.fileBrowser.isLoadingMedia {
             VStack(spacing: 12) {
                 ProgressView()
                 Text("Loading media…")
@@ -707,11 +629,13 @@ struct FilesView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if env.fileBrowser.mediaEntries.isEmpty {
-            PixelEmptyState(
-                icon: "photo",
-                title: "No Media Found",
-                message: "No items in this category."
-            )
+            if env.fileBrowser.searchFilter.isEmpty {
+                PixelEmptyState(icon: "photo", title: "Nothing here", message: "The phone has no files of this kind.",
+                                button: "Browse folders", action: browse)
+            } else {
+                PixelEmptyState(icon: "search", title: "Nothing found", message: "No file of this kind has this name.",
+                                button: "Clear search") { env.fileBrowser.clearSearch() }
+            }
         } else {
             FilesListing(
                 selection: env.fileBrowser.selection, store: env.fileBrowser, files: env.fileBrowser.mediaEntries,
@@ -728,7 +652,7 @@ struct FilesView: View {
     private var newFolderSheet: some View {
         let palette = glass?.solid ?? self.palette
         VStack(alignment: .leading, spacing: 18) {
-            Text("New Folder")
+            Text("New folder")
                 .font(PixelTypography.titleLarge)
                 .foregroundStyle(palette.onSurface)
 
@@ -760,86 +684,6 @@ struct FilesView: View {
         .frame(width: 340)
         .background(palette.surface)
         .environment(\.pixelPalette, palette)
-    }
-
-    @ViewBuilder
-    private var transferHistorySheet: some View {
-        let palette = glass?.solid ?? self.palette
-        VStack(spacing: 0) {
-            HStack {
-                Text("Transfer History")
-                    .font(PixelTypography.titleLarge)
-                    .foregroundStyle(palette.onSurface)
-                Spacer()
-                PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 34) {
-                    env.fileBrowser.refreshTransfers()
-                }
-                PixelPillButton("Done", role: .primary, height: 34) {
-                    showTransferHistory = false
-                }
-                .keyboardShortcut(.cancelAction)
-            }
-            .padding(20)
-
-            if env.fileBrowser.transfers.isEmpty {
-                PixelEmptyState(
-                    icon: "sync_alt",
-                    title: "No Transfers Yet",
-                    message: "Uploads and downloads during this session appear here."
-                )
-            } else {
-                ScrollView {
-                    PixelSegmentedGroup {
-                        ForEach(Array(env.fileBrowser.transfers.enumerated()), id: \.offset) { index, item in
-                            let pos = PixelSegmentPosition.position(index: index, count: env.fileBrowser.transfers.count)
-                            PixelGroupRow(position: pos) {
-                                HStack(spacing: 12) {
-                                    PixelIcon(item.direction == .toMac ? "arrow_downward" : "arrow_upward", size: 18)
-                                        .foregroundStyle(palette.primary)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(URL(fileURLWithPath: item.remotePath).lastPathComponent)
-                                            .font(PixelTypography.labelLarge)
-                                            .foregroundStyle(palette.onSurface)
-                                            .lineLimit(1)
-                                            .blur(radius: env.fileBrowser.privacyBlurEnabled ? 6 : 0)
-                                        HStack(spacing: 6) {
-                                            Text(item.direction == .toMac ? "To Mac" : "To Phone")
-                                                .font(PixelTypography.labelSmall)
-                                                .foregroundStyle(palette.onSurfaceVariant)
-                                            Text("· \(FormatHelpers.formatBytes(item.bytes))")
-                                                .font(PixelTypography.numeric(11, weight: .regular))
-                                                .foregroundStyle(palette.onSurfaceVariant)
-                                            if !item.succeeded, let err = item.error {
-                                                Text("· \(err)")
-                                                    .font(PixelTypography.labelSmall)
-                                                    .foregroundStyle(palette.error)
-                                            }
-                                        }
-                                    }
-                                    Spacer()
-                                    if item.succeeded && item.direction == .toMac {
-                                        PixelPillButton("Reveal", icon: "folder_open", role: .surface, height: 30) {
-                                            NSWorkspace.shared.selectFile(item.localPath, inFileViewerRootedAtPath: "")
-                                        }
-                                    } else if item.succeeded {
-                                        PixelIcon("check_circle", size: 18, isFilled: true)
-                                            .foregroundStyle(palette.accent)
-                                    } else {
-                                        PixelIcon("error", size: 18, isFilled: true)
-                                            .foregroundStyle(palette.error)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .padding(20)
-                }
-            }
-        }
-        .frame(width: 540, height: 420)
-        .background(palette.surface)
-        .environment(\.pixelPalette, palette)
-        .onAppear { env.fileBrowser.refreshTransfers() }
     }
 
     // MARK: - Helpers
@@ -904,4 +748,29 @@ private struct FileQuickLook: ViewModifier {
     @ObservedObject var look: FileLook
 
     func body(content: Content) -> some View { content.quickLookPreview($look.url) }
+}
+
+private struct FilesRoundButton: View {
+    @Environment(\.pixelPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    let icon: String
+    let label: String
+    var isOn = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            PixelSurfaceFill(isOn ? palette.secondaryContainer : palette.surfaceContainer, in: Circle(), isControl: true)
+                .frame(width: 36, height: 36)
+                .overlay {
+                    PixelIcon(icon, size: 18, isFilled: isOn)
+                        .foregroundStyle(isOn ? palette.onSecondaryContainer : palette.onSurface)
+                }
+        }
+        .buttonStyle(PixelTactileButtonStyle(focusShape: .circle))
+        .opacity(isEnabled ? 1 : 0.45)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
 }

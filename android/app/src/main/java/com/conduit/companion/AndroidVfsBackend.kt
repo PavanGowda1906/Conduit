@@ -285,7 +285,8 @@ class AndroidVfsBackend(
         } catch (e: IOException) {
             if (errnoOf(e) != IoErrno.CrossDevice) throw e
         }
-        val sibling = File(target.parentFile, ".${target.name}.conduit-${s.id}.part")
+        // Without the file's own name: a long one would leave no room for the rest.
+        val sibling = File(target.parentFile, ".conduit-${s.id}-${System.nanoTime()}.part")
         try {
             FileChannel.open(s.tmp.toPath(), StandardOpenOption.READ).use { src ->
                 FileChannel.open(sibling.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { dst ->

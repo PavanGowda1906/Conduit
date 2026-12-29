@@ -49,7 +49,7 @@ import Testing
     /// `monkey` ends with 252 when the app has no icon in the launcher.
     @Test func theReasonIsTheRealOne() {
         #expect(AppOpening.failure(status: 252) == "This app has no screen to open on the phone.")
-        #expect(AppOpening.failure(status: 1).contains("USB or Wireless scrcpy"))
+        #expect(AppOpening.failure(status: 1).contains("the cable, or Screen over Wi-Fi"))
         #expect(AppOpening.failure(status: -1).contains("did not answer"))
     }
 }

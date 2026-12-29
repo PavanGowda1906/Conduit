@@ -75,7 +75,7 @@ private struct SoundOutputPicker: View {
 
     private var note: String? {
         if sound.isCarried { return "An open phone window plays the sound here until you close it." }
-        if sound.output == .phone, !sound.isAvailable { return "This Mac needs USB or Wireless scrcpy for the phone's sound." }
+        if sound.output == .phone, !sound.isAvailable { return sound.whyNot() ?? "The phone's sound can play here in a moment." }
         return nil
     }
 
@@ -99,9 +99,9 @@ private struct SoundOutputRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 PixelIcon(icon, size: 18, isFilled: isOn)
-                    .foregroundStyle(isOn ? palette.onPrimaryContainer : palette.onSurface)
+                    .foregroundStyle(isOn ? palette.strong.text : palette.onSurface)
                     .frame(width: 34, height: 34)
-                    .background(isOn ? palette.primaryContainer : palette.surfaceContainerHighest, in: Circle())
+                    .background(isOn ? palette.strong.color : palette.surfaceContainerHighest, in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
                     Text(name)
                         .font(PixelTypography.labelLarge)

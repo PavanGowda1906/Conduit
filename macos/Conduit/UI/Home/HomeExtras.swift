@@ -1,8 +1,27 @@
 import ConduitHelpers
 import SwiftUI
 
-/// Behind "More" under Quick Controls: a screenshot, the ringer and Do Not Disturb. What the phone is set to is
-/// read when they appear and after each press.
+/// A tile on Home. While something is missing it says what to do next, and a click explains it.
+struct HomeTile: View {
+    @EnvironmentObject private var env: AppEnvironment
+    let title: String
+    let line: String
+    let icon: String
+    var isActive = false
+    var need: ScreenNeed?
+    let action: () -> Void
+
+    var body: some View {
+        PixelQuickTile(title: title, subtitle: need?.step ?? line, icon: icon, isActive: isActive, isWaiting: need != nil) {
+            guard let need else { return action() }
+            if let part = need.explained { env.commands.showSettings(part) }
+        }
+        .disabled(need != nil && need?.explained == nil)
+    }
+}
+
+/// Behind "More" under the quick controls: the phone's sound, a screenshot, the ringer and Do not disturb. What the
+/// phone is set to is read when they appear and after each press.
 struct MoreQuickControls: View {
     @EnvironmentObject private var env: AppEnvironment
     let columns: Int
@@ -11,31 +30,36 @@ struct MoreQuickControls: View {
 
     var body: some View {
         let reachable = env.adbReachable
+        let need = reachable ? nil : env.screenNeed ?? .cable
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HomeArrangement.tileSpacing), count: columns),
                   spacing: HomeArrangement.tileSpacing) {
-            PixelQuickTile(title: "Screenshot", subtitle: reachable ? "To this Mac's clipboard" : hint, icon: "screenshot", isActive: false) {
+            Observing(env.phoneSound) { sound in
+                let isHere = sound.output == .mac
+                HomeTile(title: "Phone sound here",
+                         line: sound.isCarried ? "On, with the phone's window" : isHere ? "On, click to stop" : "Instead of on the phone",
+                         icon: "volume_up", isActive: isHere, need: isHere ? nil : need) {
+                    sound.choose(isHere ? .phone : .mac)
+                }
+                // A window that was opened with its own sound keeps it until it closes.
+                .disabled(sound.isCarried)
+            }
+            HomeTile(title: "Screenshot", line: "To this Mac's clipboard", icon: "screenshot", need: need) {
                 env.commands.run(.shortcut(.takeScreenshot))
             }
-            .disabled(!reachable)
-            PixelQuickTile(title: "Ringer Mode", subtitle: reachable ? state.ringer?.title ?? "Ring, vibrate or mute" : hint,
-                           icon: "vibration", isActive: false) {
+            HomeTile(title: "Ringer", line: state.ringer?.title ?? "Ring, vibrate or mute", icon: "vibration", need: need) {
                 env.commands.run(.shortcut(.cycleRinger))
                 read(after: .milliseconds(1200))
             }
-            .disabled(!reachable)
-            PixelQuickTile(title: "Do Not Disturb", subtitle: reachable ? state.doNotDisturb.map { $0 ? "On" : "Off" } ?? "On or off" : hint,
-                           icon: "do_not_disturb_on", isActive: reachable && state.doNotDisturb == true) {
+            HomeTile(title: "Do Not Disturb", line: state.doNotDisturb.map { $0 ? "On" : "Off" } ?? "On or off",
+                     icon: "do_not_disturb_on", isActive: reachable && state.doNotDisturb == true, need: need) {
                 env.commands.run(.shortcut(.toggleDoNotDisturb))
                 read(after: .milliseconds(1200))
             }
-            .disabled(!reachable)
         }
         .onAppear { read(after: .zero) }
         .onChange(of: reachable) { _ in read(after: .zero) }
         .onDisappear { reading?.cancel() }
     }
-
-    private let hint = "Needs USB or Wireless scrcpy"
 
     private func read(after delay: Duration) {
         reading?.cancel()
@@ -51,11 +75,11 @@ struct MoreQuickControls: View {
     }
 }
 
-/// Something on the phone is off that Conduit needs.
+/// Something is off that Conduit needs.
 struct HomeNoticeRow: View {
     @Environment(\.pixelPalette) private var palette
     let notice: HomeNotice
-    let howToFix: () -> Void
+    let explain: (SettingsPart) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -64,9 +88,10 @@ struct HomeNoticeRow: View {
             Text(notice.text)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurface)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if notice.isPermission {
-                PixelPillButton("How to fix", role: .tonal, height: 32, action: howToFix)
+            if let part = notice.explained {
+                PixelPillButton("How to fix", role: .tonal, height: 32) { explain(part) }
             }
         }
         .padding(.horizontal, 16)
@@ -75,19 +100,60 @@ struct HomeNoticeRow: View {
     }
 }
 
+/// A word to click in a heading's row or on a card.
+struct HomeTextButton: View {
+    @Environment(\.pixelPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+    let title: String
+    var icon: String?
+    /// On a card it has a shape of its own.
+    var isFilled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 2) {
+                Text(title)
+                    .font(PixelTypography.labelMedium)
+                if let icon {
+                    PixelIcon(icon, size: 16)
+                }
+            }
+            .foregroundStyle(!isEnabled ? palette.onSurfaceVariant : isFilled ? palette.onSurface : palette.primary)
+            .padding(.horizontal, isFilled ? 12 : 8)
+            .frame(height: isFilled ? 34 : 28)
+            .background(isFilled ? hovering && isEnabled ? palette.surfaceContainerHighest : palette.surfaceContainerLow
+                : palette.onSurface.opacity(hovering && isEnabled ? 0.06 : 0), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PixelTactileButtonStyle())
+        .onHover { hovering = $0 }
+        .animation(PixelMotion.fastEffects, value: hovering)
+    }
+}
+
+extension HomeStep.Trouble {
+    @MainActor
+    init(_ env: AppEnvironment) {
+        switch env.tunnel.connectionProblem {
+        case nil: self = .none
+        case .pausedOnPhone?, .turnedOffOnPhone?: self = .endsOnThePhone
+        // Refused by macOS, or the saved address simply isn't on this network.
+        case .localNetworkBlocked?: self = env.tunnel.localNetworkBlocked ? .blockedByMacos : .notThere
+        case .authRejected?: self = .keyRefused
+        case .noLanAddress?, .phoneUnreachable?, .usbUnavailable?: self = .notThere
+        case .connectionRefused?, .other?: self = .other
+        }
+    }
+}
+
 extension HomeStep {
     @MainActor
     init(_ env: AppEnvironment) {
-        let trouble: Trouble
-        switch env.tunnel.connectionProblem {
-        case nil: trouble = .none
-        case .pausedOnPhone?, .turnedOffOnPhone?: trouble = .endsOnThePhone
-        case .localNetworkBlocked?: trouble = .blockedByMacos
-        case .authRejected?: trouble = .keyRefused
-        case .noLanAddress?, .phoneUnreachable?, .connectionRefused?, .usbUnavailable?, .other?: trouble = .other
-        }
         self = .next(isConnected: env.tunnel.state == .active,
                      isPaired: env.pairing.isMetadataLoaded ? env.pairing.isPaired : nil,
-                     pairedPhones: env.pairing.phones.count, isStopped: env.tunnel.state == .disconnected, trouble: trouble)
+                     pairedPhones: env.pairing.phones.count,
+                     isStopped: env.tunnel.state == .disconnected && !env.pairing.isSwitching, trouble: .init(env))
     }
 }

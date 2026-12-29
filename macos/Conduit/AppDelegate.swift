@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var screenshotHandoff = ScreenshotHandoffController(clipboard: clipboard)
     private lazy var handoff = HandoffController(clipboard: clipboard)
     private lazy var wireless = WirelessMediaController(clipboard: clipboard)
+    private lazy var handOver = makeHandOver()
     private let wirelessScrcpy = WirelessScrcpyController()
     private let scrcpy = ScrcpySessionManager()
     private lazy var pcMode = PcModeController(scrcpy: scrcpy)
@@ -44,10 +45,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var pairing: PairingController = PairingController(tunnel: model) { [weak self] in
         // Before the client goes: the phone on the cable is not auto-paired again until replugged.
         self?.autoConnect.userWillUnpair()
+        // Over Wi-Fi the phone gets its settings and its screen back through the bridge, so before that goes.
+        self?.pcMode.stop()
+        await AppDelegate.wait(seconds: 12) { self?.pcMode.isActive != true }
         // Async eject (off the main actor); unmountAll() is for app termination only (F-23).
         await self?.mounts.unmountForUnpair()
         self?.scrcpy.terminateAllNow()
         self?.camera.stop()
+        await self?.mirrorLetsGo()
         self?.wirelessScrcpy.forgetPairing()
         self?.lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
     }
@@ -117,51 +122,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// The status item's title is set only when it changes.
     private var statusTitle: String?
 
-    private let statusHeaderItem = NSMenuItem(title: "Disconnected", action: nil, keyEquivalent: "")
-    private let localNetworkHintItem = NSMenuItem(
-        title: "Local Network access denied (check System Settings)",
-        action: nil,
-        keyEquivalent: ""
-    )
-    /// The phone said (`sys.lan`) its Wireless Mode is off, so unplugging USB can't move to Wi-Fi.
-    private let wirelessOffHintItem = NSMenuItem(
-        title: "Wireless Mode is off on the phone: USB only",
-        action: nil,
-        keyEquivalent: ""
-    )
-    private lazy var openWorkspaceItem = makeItem("Open Conduit Workspace", #selector(openWorkspace))
-    private lazy var connectToggleItem = makeItem("Connect", #selector(toggleConnection))
-    private lazy var modeAutoItem = makeItem("Auto (USB Preferred)", #selector(setModeAuto))
-    private lazy var modeUsbItem = makeItem("USB Only", #selector(setModeUsbOnly))
-    private lazy var modeWifiItem = makeItem("Wi-Fi Only", #selector(setModeWifiOnly))
-    private lazy var modeMenuItem: NSMenuItem = {
-        let item = NSMenuItem(title: "Connection Mode", action: nil, keyEquivalent: "")
-        let sub = NSMenu(title: "Connection Mode")
-        sub.addItem(modeAutoItem)
-        sub.addItem(modeUsbItem)
-        sub.addItem(modeWifiItem)
-        item.submenu = sub
-        return item
+    private lazy var statusItems: [StatusMenu: NSMenuItem] = {
+        let actions: [StatusMenu: Selector] = [
+            .connect: #selector(toggleConnection), .open: #selector(openWorkspace),
+            .screen: #selector(toggleMirror), .pcMode: #selector(togglePCMode), .camera: #selector(toggleCamera),
+            .send: #selector(sendToPhone), .ring: #selector(toggleRing), .quit: #selector(quit),
+            .sharedClipboard: #selector(toggleAutoSync), .screenshots: #selector(toggleScreenshotHandoff),
+            .copyScreenshots: #selector(toggleScreenshotAutoCopy), .floatingAlerts: #selector(toggleFloatingAlerts),
+            .hideSensitive: #selector(toggleHideSensitive), .finder: #selector(toggleMount),
+            .screenOverWifi: #selector(toggleWirelessScrcpyArm), .recordCamera: #selector(toggleCameraRecording),
+            .disconnect: #selector(toggleConnection),
+        ]
+        var items: [StatusMenu: NSMenuItem] = [:]
+        for part in StatusMenu.allCases {
+            let item = NSMenuItem(title: part.title(), action: actions[part], keyEquivalent: part == .quit ? "q" : "")
+            item.target = actions[part] == nil ? nil : self
+            items[part] = item
+        }
+        items[.settings] = shortcutItem(.openSettings, title: StatusMenu.settings.title())
+        items[.phones] = menuExtras.phonesItem
+        return items
     }()
-    /// A call, remote control and the other phones.
+    /// A call, remote control, a recording and the other phones.
     private lazy var menuExtras = StatusMenuExtras(environment: environment)
-    private lazy var pairQrItem = makeItem("Pair Phone via QR…", #selector(pairViaQR))
-    private lazy var pairItem = makeItem("Pair via Code…", #selector(pairViaCode))
-    private lazy var unpairItem = makeItem("Unpair Device", #selector(unpairDevice))
-
-    private lazy var mountItem = makeItem("Mount in Finder", #selector(toggleMount))
-    private lazy var mirrorItem = makeItem("Mirror Screen", #selector(toggleMirror))
-    private lazy var pcModeItem = makeItem("PC Mode", #selector(togglePCMode))
-    private lazy var wirelessScrcpyItem = makeItem(WirelessScrcpyStatus().menuTitle, #selector(toggleWirelessScrcpyArm))
-    private lazy var cameraItem = makeItem("Phone Camera", #selector(toggleCamera))
-    private lazy var cameraRecordItem = makeItem("Record Phone Camera", #selector(toggleCameraRecording))
-    private lazy var ringItem = makeItem("Ring Phone", #selector(toggleRing))
-
-    private lazy var autoSyncItem = makeItem("Auto-Sync Clipboard", #selector(toggleAutoSync))
-    private lazy var screenshotHandoffItem = makeItem("Photo & Screenshot Popups", #selector(toggleScreenshotHandoff))
-    private lazy var screenshotAutoCopyItem = makeItem("Auto-Copy Photos & Screenshots", #selector(toggleScreenshotAutoCopy))
-    private lazy var floatingAlertsItem = makeItem("Floating Alerts", #selector(toggleFloatingAlerts))
-    private lazy var hideSensitiveItem = makeItem("Hide Sensitive Apps", #selector(toggleHideSensitive))
 
     /// R-06: explicit sleep and wake handling (see `SleepWakePolicy`).
     private func observeSleepAndWake() {
@@ -191,56 +174,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         setupMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
-        let menu = NSMenu()
+        let menu = statusMenu(StatusMenu.main)
         menu.delegate = self
-        menu.addItem(statusHeaderItem)
-        localNetworkHintItem.isHidden = true
-        menu.addItem(localNetworkHintItem)
-        wirelessOffHintItem.isHidden = true
-        wirelessOffHintItem.toolTip = "Turn on Wireless in the Conduit app on the phone, so this Mac can switch to Wi-Fi (or the phone's hotspot) when you unplug the cable."
-        menu.addItem(wirelessOffHintItem)
-        menuExtras.liveItems.forEach(menu.addItem)
-        menu.addItem(openWorkspaceItem)
-        menu.addItem(connectToggleItem)
-        menu.addItem(modeMenuItem)
-        menuExtras.phoneItems.forEach(menu.addItem)
-        menu.addItem(pairQrItem)
-        menu.addItem(pairItem)
-        menu.addItem(unpairItem)
-        menu.addItem(.separator())
-        menu.addItem(mountItem)
-        menu.addItem(mirrorItem)
-        menu.addItem(pcModeItem)
-        menu.addItem(cameraItem)
-        menu.addItem(cameraRecordItem)
-        menu.addItem(wirelessScrcpyItem)
-        menu.addItem(ringItem)
-        menu.addItem(.separator())
-        menu.addItem(autoSyncItem)
-        menu.addItem(screenshotHandoffItem)
-        menu.addItem(screenshotAutoCopyItem)
-        menu.addItem(floatingAlertsItem)
-        menu.addItem(hideSensitiveItem)
-        menu.addItem(.separator())
-        menu.addItem(makeItem("Quit Conduit", #selector(quit), key: "q"))
+        statusItems[.options]?.submenu = statusMenu(StatusMenu.submenu)
         item.menu = menu
         statusItem = item
 
         // Status menu items show (and, while the menu is open, take) the same shortcuts as the menu bar.
-        shortcuts.bind(openWorkspaceItem, to: .toggleWorkspace)
-        shortcuts.bind(mountItem, to: .toggleMount)
-        shortcuts.bind(mirrorItem, to: .toggleMirror)
-        shortcuts.bind(pcModeItem, to: .togglePcMode)
-        shortcuts.bind(cameraItem, to: .toggleCamera)
-        shortcuts.bind(cameraRecordItem, to: .toggleCameraRecording)
-        shortcuts.bind(autoSyncItem, to: .toggleClipboardSync)
+        let shortcutOf: [StatusMenu: ShortcutAction] = [
+            .open: .toggleWorkspace, .finder: .toggleMount, .screen: .toggleMirror, .pcMode: .togglePcMode,
+            .camera: .toggleCamera, .recordCamera: .toggleCameraRecording, .sharedClipboard: .toggleClipboardSync,
+        ]
+        for (part, action) in shortcutOf { statusItems[part].map { shortcuts.bind($0, to: action) } }
 
-        hideSensitiveItem.toolTip = "Hide content from banking, wallet, authenticator, and password-manager apps."
-        autoSyncItem.toolTip = "Keeps Mac and phone clipboards in sync while connected."
-        wirelessScrcpyItem.toolTip = WirelessScrcpyStatus.menuHelp
-        screenshotHandoffItem.toolTip = "Shows a floating preview when you take a photo or screenshot on the phone."
-        screenshotAutoCopyItem.toolTip = "Copies each new phone photo or screenshot to the Mac clipboard automatically."
-        cameraRecordItem.toolTip = "Records the phone camera to a file on this Mac (Mirror & Camera sets the folder, format and audio)."
+        let help: [StatusMenu: String] = [
+            .wirelessOff: "On the phone, open Conduit › Connect and turn on Wi-Fi, so this Mac can switch to Wi-Fi (or the phone's hotspot) when you unplug the cable.",
+            .sharedClipboard: "What you copy on the phone or on this Mac can be pasted on the other.",
+            .screenshots: "A new photo or screenshot of the phone appears here as a preview.",
+            .copyScreenshots: "Each new photo or screenshot of the phone is in this Mac's clipboard at once.",
+            .hideSensitive: "Alerts of banks, wallets, authenticators and password managers show without their text.",
+            .screenOverWifi: WirelessScrcpyStatus.menuHelp,
+            .recordCamera: "Records it to a file on this Mac. The folder, format and sound are on the Mirror page.",
+        ]
+        for (part, text) in help { statusItems[part]?.toolTip = text }
 
         observeSleepAndWake()
 
@@ -285,7 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 self.appCatalog.refresh(device: self.model.deviceModel)
                 self.mounts.peerIdentified()
             case .ended:
-                break
+                self.pairing.phoneLeft()
             }
             // These ran inside `onChange` before its trailing refresh; keep the UI in step.
             self.storeDidChange()
@@ -397,15 +353,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         camera.onChange = { [weak self] in self?.storeDidChange() }
         cameraRecording.onChange = { [weak self] in self?.storeDidChange() }
         environment.screenRecording.onChange = { [weak self] in self?.storeDidChange() }
-        // Only the menu item follows the 1 s tick; the card observes the controller itself.
-        cameraRecording.onTick = { [weak self] in
-            guard let self, self.statusMenuOpen else { return }
-            self.refreshCameraRecordItem()
-        }
+        // Only the open menu follows the 1 s tick; the card observes the controller itself.
+        cameraRecording.onTick = { [weak self] in self?.refreshWhileMenuOpenSoon() }
         scrcpy.onChange = { [weak self] in
             guard let self else { return }
             self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
             self.appWindows.sessionsChanged()
+            self.handOver.windowsChanged()
             // The Mirror Mode shortcuts follow the Mirror window.
             self.shortcuts.updateScope()
             self.phoneActions.mirrorSessionChanged(running: self.scrcpy.isRunning(.screen))
@@ -413,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         scrcpy.soundHasItsOwnStream = { [weak self] in self?.phoneSound.hasItsOwnStream ?? false }
         phoneSound.isReachable = { [weak self] in self?.environment.streamRoute.isScrcpy ?? false }
+        phoneSound.whyNot = { [weak self] in self?.environment.screenNeed?.sentence }
         phoneSound.onProblem = { [weak self] in self?.storeDidChange() }
         scrcpy.onPanelReport = { [weak self] key, on in
             if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
@@ -421,6 +376,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             if key == .screen { self?.phoneActions.doubleTap.doubleClicked() }
         }
         scrcpy.onWokePhone = { [weak self] in self?.phoneActions.doubleTap.wokePhone() }
+        scrcpy.onHandOver = { [weak self] key, notice in self?.handOver.reported(key, notice) }
+        wireless.onHandOver = { [weak self] source in self?.handOver.paste(source) { self?.wireless.pasteOnPhone() } }
         scrcpy.onInputRefused = { [weak self] in
             self?.phoneActions.toast.show(icon: "touch_app", title: ScrcpyNotice.inputRefusedTitle, detail: ScrcpyNotice.inputRefusedDetail, seconds: 15)
         }
@@ -474,6 +431,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         notifications.phoneInUse(pairing.pairedPeerId)
     }
 
+    private func makeHandOver() -> HandOverController {
+        HandOverController(scrcpy: scrcpy, surroundings: .init(
+            appName: { [unowned self] package in
+                let label = self.appCatalog.apps.first { $0.package == package }?.label ?? ""
+                return label.isEmpty ? PcModeTaskbarController.fallbackLabel(package) : label
+            },
+            pcMode: { [unowned self] in self.pcMode.phase.display.map { (self.pcMode.windows, $0.width, $0.height) } },
+            focus: { try await PhoneTaskClient().focusWindow(serial: $0, window: $1, display: $2) },
+            say: { [unowned self] in self.phoneActions.toast.show(icon: $0.icon, title: $0.title, detail: $0.detail, seconds: 8) },
+            askToInstall: { [unowned self] names, install in
+                let title = names.count == 1 ? "Install this app on the phone?" : "Install \(names.count) apps on the phone?"
+                let shown = names.prefix(3).joined(separator: "\n") + (names.count > 3 ? "\nand \(names.count - 3) more" : "")
+                self.phoneActions.toast.ask(icon: "download", title: title,
+                                            detail: "\(shown)\nOnly install apps from people and pages you trust.", button: "Install", action: install)
+            }))
+    }
+
     /// One attach/detach pair per store, so none can keep the client after it is shut down.
     private func registerClientAttachments() {
         let a = clientAttachments
@@ -485,6 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         a.register(attach: { [unowned self] in self.clipboard.attach($0) }, detach: { [unowned self] in self.clipboard.detach() })
         a.register(attach: { [unowned self] in self.screenshotHandoff.attach($0) }, detach: { [unowned self] in self.screenshotHandoff.detach() })
         a.register(attach: { [unowned self] in self.handoff.attach($0) }, detach: { [unowned self] in self.handoff.detach() })
+        a.register(attach: { [unowned self] in self.handOver.attach($0) }, detach: { [unowned self] in self.handOver.detach() })
         a.register(attach: { [unowned self] in self.wireless.attach($0) }, detach: { [unowned self] in self.wireless.detach() })
         a.register(attach: { [unowned self] in self.wirelessScrcpy.attach($0) }, detach: { [unowned self] in self.wirelessScrcpy.detach() })
         a.register(attach: { [unowned self] in self.camera.attach($0) }, detach: { [unowned self] in self.camera.detach() })
@@ -550,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         phoneActions.restoreScreenBlocking()
         phoneActions.doubleTap.restoreBlocking()
         scrcpy.terminateAllNow()
+        try? FileManager.default.removeItem(at: scrcpy.handOverMark)
         // Needs adb (and the bridge), so before Wireless scrcpy shuts down.
         pcMode.terminateNow()
         // adb disconnect before the bridge goes, so no offline 127.0.0.1 entry is left behind.
@@ -566,7 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Open Conduit Workspace", action: #selector(openWorkspace), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Open Conduit", action: #selector(openWorkspace), keyEquivalent: "")
         appMenu.addItem(shortcutItem(.openSettings, title: "Settings…"))
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide Conduit", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -722,70 +698,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    private func makeItem(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.target = self
-        return item
+    private func statusMenu(_ groups: [[StatusMenu]]) -> NSMenu {
+        let menu = NSMenu()
+        for (index, group) in groups.enumerated() {
+            if index > 0 { menu.addItem(.separator()) }
+            for part in group {
+                if part == .live { menuExtras.liveItems.forEach(menu.addItem) } else { statusItems[part].map(menu.addItem) }
+            }
+        }
+        return menu
     }
 
     private func refresh() {
         updateStatusTitle()
 
-        if model.state == .active {
-            var parts: [String] = [environment.phoneName ?? "Phone"]
-            if let route = model.routeBadge { parts.append(route) }
-            if let bat = telemetry.battery { parts.append("\(bat.levelPct)%") }
-            statusHeaderItem.title = parts.joined(separator: " · ")
-        } else {
-            statusHeaderItem.title = Self.label(model.state)
-        }
-
-        localNetworkHintItem.isHidden = !(lanDiscovery.localNetworkDenied || model.localNetworkBlocked)
-        wirelessOffHintItem.isHidden = !(model.state == .active && lanDiscovery.phoneLan?.wirelessEnabled == false)
-        modeAutoItem.state = model.transportMode == .auto ? .on : .off
-        modeUsbItem.state = model.transportMode == .usbOnly ? .on : .off
-        modeWifiItem.state = model.transportMode == .wifiOnly ? .on : .off
-
+        statusItems[.state]?.title = statusLine
+        statusItems[.localNetworkBlocked]?.isHidden = !(lanDiscovery.localNetworkDenied || model.localNetworkBlocked)
+        statusItems[.wirelessOff]?.isHidden = !(model.state == .active && lanDiscovery.phoneLan?.wirelessEnabled == false)
+        statusItems[.connect]?.isHidden = !pairing.isPaired || model.state != .disconnected
+        statusItems[.disconnect]?.isHidden = model.state == .disconnected
         menuExtras.refresh()
-        connectToggleItem.title = model.state == .disconnected ? "Connect" : "Disconnect"
-        pairQrItem.title = pairing.isPairing ? "QR Pairing Open…" : "Pair Phone via QR…"
-        pairItem.title = pairing.isPairing ? "Pairing…" : "Pair via Code…"
 
-        switch mounts.state {
-        case .unmounted, .failed: mountItem.title = "Mount in Finder"
-        case .mounting: mountItem.title = "Mounting…"
-        case .mounted: mountItem.title = "Eject in Finder"
-        case .unmounting: mountItem.title = "Ejecting…"
-        }
+        let isOn: [StatusMenu: Bool] = [
+            .screen: environment.isMirroring, .pcMode: pcMode.isActive, .camera: environment.isCameraRunning,
+            .ring: telemetry.isRinging, .finder: mounts.mountedURL != nil,
+        ]
+        for (part, on) in isOn { statusItems[part]?.title = part.title(isOn: on) }
+        statusItems[.screenOverWifi]?.title = wirelessScrcpy.status.menuTitle
 
-        mirrorItem.title = environment.isMirroring ? "Stop Mirror" : "Mirror Screen"
-        pcModeItem.title = pcMode.isActive ? "Stop PC Mode" : "PC Mode"
-        wirelessScrcpyItem.title = wirelessScrcpy.status.menuTitle
-        cameraItem.title = environment.isCameraRunning ? "Stop Phone Camera" : "Phone Camera"
-        refreshCameraRecordItem()
-        ringItem.title = telemetry.isRinging ? "Stop Ringing Phone" : "Ring Phone"
-
-        autoSyncItem.state = clipboard.autoSyncEnabled ? .on : .off
-        screenshotHandoffItem.state = screenshotHandoff.enabled ? .on : .off
-        screenshotAutoCopyItem.state = screenshotHandoff.autoCopyEnabled ? .on : .off
-        floatingAlertsItem.state = notifications.floatingAlertsEnabled ? .on : .off
-        hideSensitiveItem.state = notifications.hideSensitiveApps ? .on : .off
+        let switches: [StatusMenu: Bool] = [
+            .sharedClipboard: clipboard.autoSyncEnabled, .screenshots: screenshotHandoff.enabled,
+            .copyScreenshots: screenshotHandoff.autoCopyEnabled, .floatingAlerts: notifications.floatingAlertsEnabled,
+            .hideSensitive: notifications.hideSensitiveApps, .recordCamera: cameraRecording.isActive,
+        ]
+        for (part, on) in switches { statusItems[part]?.state = on ? .on : .off }
     }
 
-    /// Live recording state in the status menu: `● Stop Camera Recording · 01:23 · 12.4 MB`.
-    private func refreshCameraRecordItem() {
-        let r = cameraRecording
-        switch r.phase {
-        case .idle:
-            cameraRecordItem.title = "Record Phone Camera"
-        case .starting:
-            cameraRecordItem.title = "Starting Camera Recording…"
-        case .recording:
-            cameraRecordItem.title = "● Stop Camera Recording · \(CameraRecordingPlanner.formatElapsed(r.elapsed))"
-                + " · \(CameraRecordingPlanner.formatLiveSize(r.liveBytes))"
-        case .finalizing:
-            cameraRecordItem.title = "Saving Camera Recording…"
+    private var statusLine: String {
+        guard model.state == .active else {
+            if !pairing.isPaired { return "No phone yet" }
+            switch model.state {
+            case .disconnected, .active: return "Not connected"
+            case .reconnecting: return "Reconnecting…"
+            case .ensuringForward, .startingService, .connecting, .handshaking: return "Connecting…"
+            }
         }
+        var parts = [environment.phoneName ?? "Phone", model.isWifiRoute ? model.routeShortName : "Cable"]
+        if let battery = telemetry.battery { parts.append("\(battery.levelPct)%") }
+        return parts.joined(separator: " · ")
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -811,26 +771,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return environment.isCameraRunning || Self.routeUsable(environment.streamRoute)
         case #selector(toggleCameraRecording):
             return cameraRecording.canToggle
-        case #selector(pairViaQR):
-            return true
-        case #selector(pairViaCode):
-            return !pairing.isPairing
-        case #selector(unpairDevice):
-            return pairing.isPaired && !pairing.isPairing
+        case #selector(sendToPhone):
+            return model.state == .active
         default:
             return true
-        }
-    }
-
-    private static func label(_ s: ConnState) -> String {
-        switch s {
-        case .disconnected: return "Disconnected"
-        case .ensuringForward: return "Setting up ADB forward…"
-        case .startingService: return "Starting phone service…"
-        case .connecting: return "Connecting…"
-        case .handshaking: return "Authenticating…"
-        case .active: return "Connected"
-        case .reconnecting: return "Reconnecting…"
         }
     }
 
@@ -853,27 +797,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    @objc private func setModeAuto() {
-        model.setTransportMode(.auto)
+    @objc private func sendToPhone() {
+        workspaceController.show()
+        environment.commands.sheet = .sendToPhone
     }
 
-    @objc private func setModeUsbOnly() {
-        model.setTransportMode(.usbOnly)
-    }
-
-    @objc private func setModeWifiOnly() {
-        model.setTransportMode(.wifiOnly)
-    }
-
-    @objc private func pairViaQR() {
-        pairing.presentQrPairing()
-    }
-
-    @objc private func pairViaCode() {
+    private func pairViaCode() {
         activateForDialog()
         let alert = NSAlert()
-        alert.messageText = "Pair Android Device"
-        alert.informativeText = "Paste the one-time conduit://pair code shown on your phone."
+        alert.messageText = "Pair with a code"
+        alert.informativeText = "Paste the code that Conduit shows on your phone. It works once."
         alert.addButton(withTitle: "Pair")
         alert.addButton(withTitle: "Cancel")
 
@@ -890,28 +823,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             switch result {
             case .success(let creds):
                 done.messageText = "Paired with \(creds.deviceName)"
-                done.informativeText = "Security code: \(creds.sasCode)\nPeer ID: \(creds.peerId)"
+                done.informativeText = "Security code: \(creds.sasCode)"
             case .failure(let error):
                 done.alertStyle = .warning
-                done.messageText = "Pairing Failed"
+                done.messageText = "That didn't work"
                 done.informativeText = error.localizedDescription
             }
             done.addButton(withTitle: "OK")
             _ = await Dialogs.ask(done)
-        }
-    }
-
-    @objc private func unpairDevice() {
-        guard let peerId = pairing.pairedPeerId else { return }
-        activateForDialog()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Unpair \(pairing.pairedDeviceName ?? "Device")?"
-        alert.informativeText = "Removes this phone's session key from Keychain and disconnects it. Other paired phones stay paired."
-        alert.addButton(withTitle: "Unpair")
-        alert.addButton(withTitle: "Cancel")
-        Task {
-            if await Dialogs.ask(alert) == .alertFirstButtonReturn { pairing.unpair(peerId) }
         }
     }
 
@@ -929,9 +848,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard !quietly else { return nil }
             activateForDialog()
             let alert = NSAlert()
-            alert.messageText = "Switch Phones?"
+            alert.messageText = "Switch phones?"
             alert.informativeText = "This ends \(running.formatted(.list(type: .and))) on \(pairing.pairedDeviceName ?? "this phone")."
-            alert.addButton(withTitle: "End and Switch")
+            alert.addButton(withTitle: "End and switch")
             alert.addButton(withTitle: "Stay")
             guard await Dialogs.ask(alert) == .alertFirstButtonReturn else { return nil }
         }
@@ -944,15 +863,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return nil
         }
         await scrcpy.stopAllAndWait()
-        // The Mirror lights the phone's screen again and gives double-tap back over adb.
-        await Self.wait(seconds: 6) {
-            !UserDefaults.standard.bool(forKey: DefaultsKey.mirrorPanelDark.rawValue)
-                && (UserDefaults.standard.stringArray(forKey: DefaultsKey.mirrorDoubleTapHeld.rawValue) ?? []).isEmpty
-        }
+        await mirrorLetsGo()
         camera.stop()
         await mounts.unmountForUnpair()
         guard let arm = await wirelessScrcpy.leavePhone() else {
-            if !quietly { await showSwitchFailed("Wireless scrcpy is still working on the phone. Try again in a moment.") }
+            if !quietly { await showSwitchFailed("Screen over Wi-Fi is still being turned off. Try again in a moment.") }
             return nil
         }
         lanDiscovery.updatePairing(peerId: nil, lastKnownHost: nil)
@@ -962,9 +877,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func showSwitchFailed(_ why: String) async {
         activateForDialog()
         let alert = NSAlert()
-        alert.messageText = "Couldn't Switch Phones"
+        alert.messageText = "Couldn't switch phones"
         alert.informativeText = why
         _ = await Dialogs.ask(alert)
+    }
+
+    /// Once scrcpy has ended, the Mirror lights the phone's screen again and gives double-tap back over adb.
+    private func mirrorLetsGo() async {
+        // A note of another phone is not answered by this one, however long this waits.
+        let own = wirelessScrcpy.armedSerialNo
+        await Self.wait(seconds: 6) {
+            let held = UserDefaults.standard.stringArray(forKey: DefaultsKey.mirrorDoubleTapHeld.rawValue) ?? []
+            return !self.phoneActions.mirrorPanel.owesLight && !held.contains { own == nil || $0 == own }
+        }
     }
 
     private static func wait(seconds: Int, until done: @MainActor () -> Bool) async {

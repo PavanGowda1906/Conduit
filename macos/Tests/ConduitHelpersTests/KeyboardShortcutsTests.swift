@@ -135,15 +135,15 @@ import Testing
         #expect(action.rawValue == "action.cameraRecording")
         #expect(ShortcutAction(rawValue: "action.cameraRecording") == action)
         #expect(action.scope == .appActions)
-        #expect(action.title == "Toggle Camera Recording")
+        #expect(action.title == "Record the phone camera")
         #expect(action.icon == "fiber_manual_record")
         #expect(ShortcutDefaults.combo(for: action) == nil)
-        // Listed right after Toggle Phone Camera in Actions & Toggles.
+        // Listed right after the phone camera.
         let actions = ShortcutAction.actions(in: .appActions)
         let camera = try #require(actions.firstIndex(of: .toggleCamera))
         #expect(actions[camera + 1] == action)
         #expect(ShortcutAction(hotkeyId: action.hotkeyId) == action)
-        for query in ["record", "camera recording", "video", "actions toggles", "unassigned"] {
+        for query in ["record", "camera recording", "video", "actions switches", "actions toggles", "unassigned"] {
             #expect(action.matches(query: query, combo: nil), "\(query)")
         }
         #expect(!action.matches(query: "mirror", combo: nil))

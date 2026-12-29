@@ -1,6 +1,7 @@
 //! What a [`Session`](super::Session) needs from the app: routes to the phone, a decoder, a speaker and
 //! the clipboard rules. Tests and the demo put other hosts in its place.
 
+use super::session::Session;
 use crate::ui::Ctx;
 use crate::video;
 use conduit_adb::{Adb, Serial};
@@ -104,6 +105,13 @@ impl ClipboardRules {
     }
 }
 
+/// What a paste or drop brings to the phone.
+pub enum Handed {
+    /// The bytes of a picture file.
+    Picture(Vec<u8>),
+    Files(Vec<PathBuf>),
+}
+
 pub trait Host {
     fn runtime(&self) -> tokio::runtime::Handle;
     /// The installed scrcpy program.
@@ -151,6 +159,8 @@ pub trait Host {
     fn phone_clipboard(&self, _text: Zeroizing<String>) {}
     /// `text` goes to the phone's clipboard through the engine: its echo must not come back.
     fn sent_to_phone(&self, _text: &str) {}
+    /// Pasted or dropped on a session's picture, for the app that is open there. `at`: where on it, 0 to 1.
+    fn hand_over(&self, _what: Handed, _on: &Session, _at: Option<(f64, f64)>) {}
     /// A short message for the user, without phone content.
     fn notice(&self, _text: &str) {}
     /// The phone takes no clicks and keys from the session.
@@ -310,6 +320,10 @@ impl Host for AppHost {
 
     fn sound_has_a_stream(&self) -> bool {
         crate::features::phone_sound::has_its_own_stream()
+    }
+
+    fn hand_over(&self, what: Handed, on: &Session, at: Option<(f64, f64)>) {
+        crate::features::hand_over::hand_over(&self.0, what, on, at);
     }
 
     fn notice(&self, text: &str) {

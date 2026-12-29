@@ -3,6 +3,7 @@ package com.conduit.companion
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.BroadcastReceiver
 import android.content.Intent
@@ -126,6 +127,19 @@ class CompanionService : Service() {
         }
     }
 
+    /** Title, text and buttons of the ongoing notification as last built. */
+    private var shownOngoing: Any? = null
+
+    /** The computer came or went, or its name became known: post the ongoing notification again if it says something else now. */
+    private val ongoingRefresh = Runnable {
+        val before = shownOngoing
+        if (running) buildNotification().let { if (shownOngoing != before) post(it) }
+    }
+    private val ongoingChanged: () -> Unit = {
+        mainHandler.removeCallbacks(ongoingRefresh)
+        mainHandler.post(ongoingRefresh)
+    }
+
     /** The last [pauseTick] saw a pause. */
     @Volatile
     private var pauseShown = false
@@ -167,6 +181,7 @@ class CompanionService : Service() {
         running = true
         isRunning = true
         activeInstance = this
+        ShareNotice.clearLeftovers(this)
         listenerStatus.claim(listenerOwner)
         accessGuard.clear()
         bridgeInstance = AdbBridgeController(PrefsAdbBridgeStore(this), onSessionsChanged = CompanionLiveState::changed) { status ->
@@ -241,6 +256,9 @@ class CompanionService : Service() {
         )
         registerLockWatcher()
         mainHandler.postDelayed(shareSweep, ShareStaging.SWEEP_INTERVAL_MS)
+        CompanionLiveState.subscribe(ongoingChanged)
+        // The notification names the computer, also when Android started Conduit without the app.
+        if (!PairingSessionManager.currentSnapshot().loaded) PairingSessionManager.refreshAsync(this)
         pauseTick.run()
     }
 
@@ -479,6 +497,8 @@ class CompanionService : Service() {
         if (!promoted) NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
         mainHandler.removeCallbacks(shareSweep)
         mainHandler.removeCallbacks(pauseTick)
+        CompanionLiveState.unsubscribe(ongoingChanged)
+        mainHandler.removeCallbacks(ongoingRefresh)
         nsdAdvertiser?.stop()
         nsdAdvertiser = null
         bleBeacon?.stop()
@@ -513,33 +533,27 @@ class CompanionService : Service() {
 
     private fun buildNotification(): Notification {
         val pause = CompanionPrefs.pause(this).current()
-        val content = OngoingNotificationModel.select(
+        val pairing = PairingSessionManager.currentSnapshot()
+        val (state, actions) = OngoingNotificationModel.select(
             ringing = telemetryBridge?.ring?.isRinging == true,
             cameraActive = cameraStreaming,
             paused = pause != PauseState.None,
-            lanListening = listenerStatus.isLanListening,
+            connected = sessions.shownRouteIsLan() != null,
             bindFailing = listenerStatus.state is ListenerState.BindFailing,
+            paired = pairing.isPaired || !pairing.loaded,
         )
-        val text = when (content.text) {
-            OngoingText.Ringing -> getString(R.string.notification_ringing_text)
-            OngoingText.Camera -> getString(R.string.notification_camera_text)
-            OngoingText.Paused -> if (pause is PauseState.Timed) {
-                getString(R.string.notification_text_paused_minutes, PauseClock.minutesLeft(pause.anchor.leftMs))
-            } else {
-                getString(R.string.notification_text_paused)
-            }
-            OngoingText.BindFailing -> getString(R.string.notification_text_bind_failing)
-            OngoingText.Wireless -> getString(R.string.notification_text_wireless)
-            OngoingText.Usb -> getString(R.string.notification_text)
-        }
+        val minutes = (pause as? PauseState.Timed)?.let { PauseClock.minutesLeft(it.anchor.leftMs) }
+        val (title, text) = OngoingNotificationModel.lines(state, pairing.deviceName, minutes)
+        shownOngoing = Triple(title, text, actions)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(if (content.ringingTitle) R.string.notification_ringing_title else R.string.notification_title))
+            .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_conduit)
+            .setContentIntent(openApp())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-        for (action in content.actions) {
+        for (action in actions) {
             when (action) {
                 OngoingAction.StopRinging -> builder.addAction(0, getString(R.string.action_stop_ringing), serviceAction(0, ACTION_STOP_RING))
                 // Explicit intent to this service, immutable (F-27).
@@ -565,6 +579,12 @@ class CompanionService : Service() {
         return builder.build()
     }
 
+    /** As from the launcher: an open Conduit comes to the front instead of starting a second time. */
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 4, Intent.makeMainActivity(ComponentName(this, MainActivity::class.java)).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
+
     private fun serviceAction(requestCode: Int, action: String): PendingIntent = PendingIntent.getService(
         this, requestCode,
         Intent(this, CompanionService::class.java).setAction(action),
@@ -573,9 +593,12 @@ class CompanionService : Service() {
 
     /** Swaps the ongoing row to show (or drop) the "Stop ringing" action. */
     private fun updateNotification(@Suppress("UNUSED_PARAMETER") ringing: Boolean) {
-        if (!running) return
+        if (running) post(buildNotification())
+    }
+
+    private fun post(ongoing: Notification) {
         try {
-            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, buildNotification())
+            NotificationManagerCompat.from(this).notify(NOTIFICATION_ID, ongoing)
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS revoked; the ring still stops on timeout or from the Mac.
         }

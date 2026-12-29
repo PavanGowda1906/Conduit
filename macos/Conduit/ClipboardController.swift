@@ -44,7 +44,8 @@ final class ClipboardController {
     private var timer: Timer?
     /// Pasteboard generation we have already handled (or wrote ourselves).
     private var handledChangeCount: Int
-    private var lastSentDigest: SHA256.Digest?
+    /// What went over last, to the phone or from it.
+    private var last: ClipboardSync.Last?
     /// Open `beginExternalPasteboardWrite` brackets.
     private var externalWrites = 0
     private var connection = ConnectionEdge()
@@ -83,6 +84,8 @@ final class ClipboardController {
         case .started:
             // Whatever is on the pasteboard right now predates this session: never auto-send it.
             handledChangeCount = pasteboard.changeCount
+            // It may be another phone, and this one's clipboard may have changed.
+            last = nil
             configurePoller()
         case .ended:
             // Task 12: no pasteboard timer while there is no phone to send to.
@@ -158,7 +161,7 @@ final class ClipboardController {
             guard let self, let client = self.client,
                   ClipboardSync.shouldSend(readAtChangeCount: count, changeCountNow: self.pasteboard.changeCount,
                                            connected: self.connected, digest: encoded.digest,
-                                           lastSent: self.lastSentDigest) else { return }
+                                           last: self.last) else { return }
             self.send(Payload(encoded.payload), digest: encoded.digest, with: client, auto: true)
         }
     }
@@ -291,7 +294,6 @@ final class ClipboardController {
     private func send(_ payload: Payload, digest known: SHA256.Digest? = nil, with client: ConduitClient, auto: Bool,
                       keep: Bool = true) {
         let digest = known ?? payload.digest
-        if auto, digest == lastSentDigest { return }
         if case .image(_, let d) = payload, d.count > Self.maxImageBytes {
             return set("Image is larger than 8 MB")
         }
@@ -302,7 +304,7 @@ final class ClipboardController {
                 case .text(let s): try await client.clipSetText(text: s)
                 case .image(let mime, let data): try await client.clipSetImage(mime: mime, bytes: data)
                 }
-                self?.lastSentDigest = digest
+                self?.last = .init(digest: digest)
                 self?.set("Sent to phone")
                 if keep { self?.recent.record(payload.clip, from: .mac) }
             } catch {
@@ -363,8 +365,8 @@ final class ClipboardController {
     private func didWritePasteboard(text: String? = nil, imageBytes: Data? = nil, status: String = "Copied from phone") {
         // Our own write must not bounce back to the phone.
         handledChangeCount = pasteboard.changeCount
-        if let text { lastSentDigest = SHA256.hash(data: Data(text.utf8)) }
-        if let imageBytes { lastSentDigest = SHA256.hash(data: imageBytes) }
+        if let text { last = .init(digest: SHA256.hash(data: Data(text.utf8))) }
+        if let imageBytes { last = .init(digest: SHA256.hash(data: imageBytes)) }
         set(status)
     }
 
@@ -378,7 +380,7 @@ final class ClipboardController {
         switch e {
         case .NotConnected: return "Phone not connected"
         case .Timeout: return "Phone did not answer"
-        case .FocusRequired: return "Open Conduit on the phone, then Pull"
+        case .FocusRequired: return "Open Conduit on the phone, then Get"
         case .InvalidArgument(let reason): return "Not sent: \(reason)"
         case .Remote(let status):
             switch status {

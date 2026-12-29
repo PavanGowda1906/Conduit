@@ -26,9 +26,9 @@ final class WirelessScrcpyController: ObservableObject {
         var label: String {
             switch self {
             case .enabling: return "Turning on…"
-            case .arming: return "Arming…"
+            case .arming: return "Turning on…"
             case .connecting: return "Connecting…"
-            case .disarming: return "Disarming…"
+            case .disarming: return "Turning off…"
             }
         }
     }
@@ -152,23 +152,23 @@ final class WirelessScrcpyController: ObservableObject {
     /// Why Mirror, Camera, PC Mode and App Windows are off on Wi-Fi right now, and what brings
     /// them back: shown instead of the old encrypted H.264 fallback.
     var routeHint: String {
-        if busy == .arming || busy == .connecting || busy == .enabling { return "Turning on scrcpy over Wi-Fi…" }
-        if !info.supported { return peerKnown ? "Update Conduit on the phone to use scrcpy over Wi-Fi" : "Waiting for the phone…" }
+        if busy == .arming || busy == .connecting || busy == .enabling { return "Turning on Screen over Wi-Fi…" }
+        if !info.supported { return peerKnown ? "Update Conduit on the phone to use its screen over Wi-Fi" : "Waiting for the phone…" }
         if !info.enabled {
-            if !autoArm { return "Turn on Wireless scrcpy in Settings" }
-            if phoneSwitchRefused { return "Turn on Wireless scrcpy in the Conduit app on the phone" }
+            if !autoArm { return "Turn on Screen over Wi-Fi in Settings" }
+            if phoneSwitchRefused { return "Turn on Screen over Wi-Fi in the Conduit app on the phone" }
             return canArmOverWifi && !status.cableOnly
-                ? "Arming over Wireless debugging: keep it on in the phone's Developer options"
-                : "Plug the phone in once to turn on scrcpy over Wi-Fi"
+                ? "Turning on Screen over Wi-Fi: keep Wireless debugging on in the phone's Developer options"
+                : "Plug the phone in once to use its screen over Wi-Fi"
         }
-        if isArmed { return "Connecting scrcpy over the encrypted link…" }
+        if isArmed { return "Connecting to the phone's screen over Wi-Fi…" }
         if canArmOverWifi {
             return userDisarmed && !needsRearm
-                ? "Disarmed: press Arm in Settings to turn scrcpy on over Wi-Fi"
-                : "Arming over Wireless debugging: keep it on in the phone's Developer options"
+                ? "Screen over Wi-Fi is off: turn it on in Settings"
+                : "Turning on Screen over Wi-Fi: keep Wireless debugging on in the phone's Developer options"
         }
-        if needsRearm { return "Your phone restarted: plug it in for a few seconds to turn scrcpy back on" }
-        return "Plug the phone in once to turn on scrcpy over Wi-Fi"
+        if needsRearm { return "Your phone restarted: plug it in for a few seconds to turn Screen over Wi-Fi on again" }
+        return "Plug the phone in once to use its screen over Wi-Fi"
     }
 
     // MARK: Inputs
@@ -305,7 +305,7 @@ final class WirelessScrcpyController: ObservableObject {
                     WirelessScrcpy.wirelessDebuggingBackoff(misses: self.wirelessDebuggingMisses))
                 Self.log.info("re-arm over Wireless debugging: phone not advertising yet")
                 if explicit, serial == nil {
-                    self.lastError = self.status.cableOnly ? "The phone's adb port is closed. Plug the phone in for a few seconds to arm it."
+                    self.lastError = self.status.cableOnly ? "The phone's adb port is closed. Plug the phone in for a few seconds to turn this on."
                         : "Conduit didn't find the phone's Wireless debugging. \(WirelessScrcpyStatus.withoutTheCable)"
                 } else if explicit {
                     // adbd usually still listens on the shared 5555 (only a reboot or `adb usb` closes
@@ -363,7 +363,7 @@ final class WirelessScrcpyController: ObservableObject {
             armedPort = WirelessScrcpy.sharedPort
             userDisarmed = false
             autoArm = true
-            notice = "Armed over Wi-Fi, no cable needed."
+            notice = "On, no cable needed."
         } then: { [self] in
             if bridgeSerial == nil { armOverWirelessDebugging(explicit: explicit) }
         }
@@ -414,8 +414,8 @@ final class WirelessScrcpyController: ObservableObject {
             lastActivity = Date()
             Self.log.info("re-arm over Wireless debugging: done (\(current == WirelessScrcpy.sharedPort ? "reused" : "moved", privacy: .public))")
             notice = isNewPhone
-                ? "Armed over Wireless debugging, no cable needed."
-                : "The phone restarted; Conduit re-armed it over Wireless debugging, no cable needed."
+                ? "On, no cable needed."
+                : "The phone restarted. Screen over Wi-Fi is on again, no cable needed."
         } catch {
             _ = await AdbRunner.run(["disconnect", target], timeout: 5)
             // Something is wrong on the phone (not paired, not trusted): wait 10 min, not 1.
@@ -513,8 +513,8 @@ final class WirelessScrcpyController: ObservableObject {
             autoArm = true
             lastActivity = Date()
             notice = persisted
-                ? "Armed on port \(port), shared with Shizuku. It comes back after a phone restart, so no cable is needed again."
-                : "Armed on port \(port), shared with Shizuku. Unplug the cable to keep using scrcpy over encrypted Wi-Fi; after a phone restart, plug in once."
+                ? "On, through adb port \(port), which Shizuku uses too. It comes back after a phone restart, so no cable is needed again."
+                : "On, through adb port \(port), which Shizuku uses too. You can unplug the cable. After a phone restart, plug in once."
         }
     }
 
@@ -553,7 +553,7 @@ final class WirelessScrcpyController: ObservableObject {
             if shared {
                 notice = "The phone stopped forwarding. adb stays on port \(WirelessScrcpy.sharedPort) for Shizuku."
             } else if !closed {
-                notice = "The phone stopped forwarding, but its adb port stays open until the phone restarts or you disarm with the cable plugged in."
+                notice = "The phone stopped forwarding, but its adb port stays open until the phone restarts or you turn this off with the cable plugged in."
             }
         }
     }
@@ -704,7 +704,7 @@ final class WirelessScrcpyController: ObservableObject {
                 wirelessDebuggingNextTry = Date().addingTimeInterval(600)
                 info = (try? await client.adbBridgeDisarm()) ?? info
                 armedPort = nil
-                throw Failure("Re-arming after the phone restarted didn't work. Plug the phone in for a few seconds to re-arm.")
+                throw Failure("Turning it on again after the phone restarted didn't work. Plug the phone in for a few seconds.")
             }
             bridgeConnectFailures += 1
             if wirelessRearmPending {
@@ -717,7 +717,7 @@ final class WirelessScrcpyController: ObservableObject {
                     armedSerialNo = nil
                     armedPort = nil
                 }
-                throw Failure("Arming over Wi-Fi didn't connect: the phone's adb port is closed (it closes at every phone restart). Plug the phone in for a few seconds to arm it.")
+                throw Failure("That didn't work over Wi-Fi: the phone's adb port is closed (it closes at every phone restart). Plug the phone in for a few seconds to turn this on.")
             }
             throw error
         }
@@ -916,12 +916,12 @@ final class WirelessScrcpyController: ObservableObject {
             switch e {
             case .NotConnected: return "The phone isn't connected."
             case .Timeout: return "The phone didn't answer in time."
-            case .Remote(let status) where status == 409: return "Wireless scrcpy is turned off on the phone. Turn it on in the Conduit app on the phone."
-            case .Remote(let status) where status == 404: return "Update Conduit on the phone to use Wireless scrcpy."
-            case .Remote(let status) where status == 503: return "Wireless scrcpy isn't available on the phone."
+            case .Remote(let status) where status == 409: return "Screen over Wi-Fi is turned off on the phone. Turn it on in the Conduit app on the phone."
+            case .Remote(let status) where status == 404: return "Update Conduit on the phone to use this."
+            case .Remote(let status) where status == 503: return "The phone can't do this right now."
             case .Remote(let status): return "The phone answered with status \(status)."
             case .InvalidArgument(let reason): return "Invalid setting: \(reason)."
-            default: return "Wireless scrcpy failed: \(e.localizedDescription)"
+            default: return "That didn't work: \(e.localizedDescription)"
             }
         }
         return error.localizedDescription
@@ -929,7 +929,8 @@ final class WirelessScrcpyController: ObservableObject {
 
     // MARK: Persistence (non-secret: a port number and a hardware serial)
 
-    private var armedSerialNo: String? {
+    /// The phone's own serial number, known once it was armed from here.
+    private(set) var armedSerialNo: String? {
         get { UserDefaults.standard.string(forKey: Keys.armedSerialNo) }
         set { UserDefaults.standard.set(newValue, forKey: Keys.armedSerialNo) }
     }

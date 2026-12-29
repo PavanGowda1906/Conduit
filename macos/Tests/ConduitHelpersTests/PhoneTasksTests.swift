@@ -170,7 +170,7 @@ enum Fixture {
           taskId=9: com.a.b/.Main bounds=[0,0][10,10] userId=0 visible=true
         RootTask id=7 bounds=[0,0][10,10] displayId=3 userId=0
           taskId=8: com.a.b/.Main bounds=[0,0][0,10] userId=0 visible=true
-          taskId=10: com.a.b/.Ma$in bounds=[0,0][10,10] userId=0 visible=true
+          taskId=10: com.a.b/.Ma$(in) bounds=[0,0][10,10] userId=0 visible=true
           taskId=11: com.a.b;reboot/.Main bounds=[0,0][10,10] userId=0 visible=true
           taskId=12: com.a.b/.Main bounds=[-20,5][300,400] userId=0 visible=false
         """
@@ -228,6 +228,47 @@ enum Fixture {
     }
 }
 
+@Suite struct InnerClassTaskTests {
+    /// Android 14's own words for a Wi-Fi page that an app opened.
+    @Test func aSettingsPageIsAWindowLikeAnyOther() throws {
+        let page = "com.android.settings/com.android.settings.Settings$WifiSettingsActivity"
+        let text = """
+        RootTask id=10 bounds=[0,0][1080,2340] displayId=6 userId=0
+          taskId=10: \(page) bounds=[0,0][1080,2340] userId=0 visible=true topActivity=ComponentInfo{\(page)}
+        RootTask id=11 bounds=[0,0][1080,2340] displayId=6 userId=0
+          taskId=11: com.android.settings/com.android.settings.Settings bounds=[0,0][1080,2340] userId=0 visible=true
+        """
+        let tasks = PhoneTaskParser.parse(stackList: text)
+        #expect(tasks.map(\.taskId) == [10, 11])
+        #expect(tasks.first?.component == page && tasks.first?.package == "com.android.settings")
+    }
+
+    @Test func itsNameReachesTheShellOnlyInQuotes() throws {
+        let page = "com.android.settings/com.android.settings.Settings$WifiSettingsActivity"
+        let target = PhoneShellCommand.RaiseTarget(component: page, taskId: 10, bounds: PixelRect(left: 0, top: 0, right: 10, bottom: 10))
+        for tokens in try [PhoneShellCommand.raise(target, display: 6), PhoneShellCommand.desktopToFront(display: 6, raising: [target])] {
+            #expect(tokens.filter { $0.contains("$") } == ["'\(page)'"])
+        }
+        for bad in ["com.a.b/.Main$(reboot)", "com.a.b/.Main$X'", "com.a.b/.Main$X;reboot"] {
+            #expect(throws: PhoneShellCommand.Failure.self) {
+                try PhoneShellCommand.raise(.init(component: bad, taskId: 10, bounds: nil), display: 6)
+            }
+        }
+    }
+}
+
+@Suite struct LauncherCacheTests {
+    @Test func everyPhoneHasItsOwn() {
+        var cache = LauncherCache()
+        cache["A", "com.android.camera"] = "com.android.camera/.VivoCamera"
+        #expect(cache["B", "com.android.camera"] == nil)
+        cache["B", "com.android.camera"] = "com.android.camera/.Camera"
+        #expect(cache["A", "com.android.camera"] == "com.android.camera/.VivoCamera")
+        #expect(cache.forget("A") && !cache.forget("A"), "nothing to look up again: no second try")
+        #expect(cache["A", "com.android.camera"] == nil && cache["B", "com.android.camera"] == "com.android.camera/.Camera")
+    }
+}
+
 @Suite struct AndroidNameTests {
     @Test func validatesPackagesAndComponents() {
         #expect(AndroidName.isValidComponent("com.android.settings/.Settings"))
@@ -235,7 +276,12 @@ enum Fixture {
         for bad in ["com.android.settings", "com.a/", "/.Main", "com.a.b/.", "com.a.b/..Main", "com.a.b/.Ma in",
                     "com.a.b/.Main$X", "com.a.b/.Main;reboot", "com.a.b/.Main/x", "com/.Main", "com.a.b/.9Main"] {
             #expect(!AndroidName.isValidComponent(bad), "\(bad)")
+            #expect(AndroidName.isListedComponent(bad) == (bad == "com.a.b/.Main$X"), "\(bad)")
         }
+        for bad in ["com.a.b/.Main$", "com.a.b/.Main$X'", "com.a.b/.Main$(reboot)", "com.a$b.c/.Main", "com.a.b/$X", "com.a.b/.Main${IFS}x"] {
+            #expect(!AndroidName.isListedComponent(bad), "\(bad)")
+        }
+        #expect(AndroidName.package(ofComponent: "com.a.b/.Main$X") == "com.a.b")
         #expect(AndroidName.package(ofComponent: "com.a.b/.Main") == "com.a.b")
         #expect(AndroidName.isValidPackage("com.spotify.music"))
         #expect(!AndroidName.isValidPackage("com..a"))

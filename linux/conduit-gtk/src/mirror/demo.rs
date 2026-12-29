@@ -140,7 +140,7 @@ impl Env for DemoEnv {
         self.route.get()
     }
     fn blocker(&self) -> Option<String> {
-        self.route.get().is_none().then(|| "Plug the phone in over USB to stream.".to_owned())
+        self.route.get().is_none().then(|| "Plug in the cable first.".to_owned())
     }
     fn built_in(&self) -> bool {
         true
@@ -190,11 +190,11 @@ impl Env for DemoEnv {
         self.app.decorate(m);
         m.sample = true;
         m.connection = Connection {
-            state: "Ready to arm".into(),
-            detail: "Plugged in: use Arm via USB.".into(),
+            state: "Can turn on".into(),
+            detail: "Plugged in: turn it on once.".into(),
             on: true,
             can_toggle: true,
-            arm: Some("Arm via USB".into()),
+            arm: Some("Turn on".into()),
             can_arm: true,
             idle_labels: ["Never", "30 min", "2 h"].map(str::to_owned).to_vec(),
             idle: 1,

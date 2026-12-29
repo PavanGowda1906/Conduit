@@ -72,23 +72,13 @@ struct Panel {
     drag: Cell<Option<Rect>>,
 }
 
-thread_local!(static BUTTONS: glib::WeakRef<gtk::Widget> = glib::WeakRef::new());
-
-/// A page's own floating buttons, for what comes up in their corner.
-pub(crate) fn keep_clear_of(buttons: &impl IsA<gtk::Widget>) {
-    BUTTONS.with(|b| b.set(Some(buttons.upcast_ref())));
-}
-
-/// Moves `f` clear of the dock and of the page's floating buttons.
+/// Moves `f` clear of the dock.
 pub(crate) fn step_aside(f: Rect, dock: Option<gtk::Widget>, overlay: &gtk::Overlay, above: bool, bounds: &Rect) -> Rect {
-    let place = |w: Option<gtk::Widget>| {
-        let b = w.filter(|w| w.is_mapped())?.compute_bounds(overlay)?;
+    let place = dock.filter(|w| w.is_mapped()).and_then(|w| w.compute_bounds(overlay)).map(|b| {
         let (y, h) = (f64::from(b.y()), f64::from(b.height()));
-        Some(Rect::new(f64::from(b.x()), f64::from(overlay.height()) - y - h, f64::from(b.width()), h))
-    };
-    let f = placement::avoiding(f, place(dock), GAP, above, bounds);
-    // Below them is the dock.
-    placement::avoiding(f, place(BUTTONS.with(glib::WeakRef::upgrade)), GAP, true, bounds)
+        Rect::new(f64::from(b.x()), f64::from(overlay.height()) - y - h, f64::from(b.width()), h)
+    });
+    placement::avoiding(f, place, GAP, above, bounds)
 }
 
 /// Puts the panel over the window's pages, clear of the dock.
@@ -466,7 +456,7 @@ fn samples(p: &Rc<Panel>) {
     state("transfer-stopped", true, |m| {
         use crate::features::transfers::meter::Snapshot;
         use crate::features::transfers::monitor::Row;
-        let row = |id, name: &str, incoming, done, state| Row { file: Snapshot { id, name: name.into(), incoming, total: 61_000_000, done }, state };
+        let row = |id, name: &str, incoming, done, state| Row { file: Snapshot { id, name: name.into(), incoming, total: 61_000_000, done, waiting: false }, state };
         for i in 0..20 {
             let rows = vec![
                 row(1, "Sample album.zip", false, i * 2_000_000, FileState::Running),
@@ -486,7 +476,7 @@ fn sample_run(m: &mut crate::features::transfers::Monitor, running: bool, feed: 
     use crate::features::transfers::meter::Snapshot;
     use crate::features::transfers::monitor::Row;
     let row = |id, name: &str, incoming, total: u64, done: u64| Row {
-        file: Snapshot { id, name: name.into(), incoming, total, done: done.min(total) },
+        file: Snapshot { id, name: name.into(), incoming, total, done: done.min(total), waiting: false },
         state: if done >= total { FileState::Done } else { FileState::Running },
     };
     let mut done = 0;

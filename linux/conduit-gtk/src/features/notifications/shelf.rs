@@ -16,6 +16,8 @@ fn covered(item: &NotificationItem) -> NotificationItem {
 #[derive(Default)]
 pub struct AlertShelf {
     active: HashMap<String, NotificationItem>,
+    /// Off the list by "Clear all", while it can still be undone: the phone has them yet.
+    held: HashMap<String, NotificationItem>,
     /// Newest first.
     earlier: VecDeque<HistoryEntry>,
     /// Keys of alerts that came in open, so nobody asked whether their app is a sensitive one.
@@ -37,12 +39,35 @@ impl AlertShelf {
         } else {
             self.unchecked.insert(item.key.clone());
         }
-        self.active.insert(item.key.clone(), item);
+        // The same alert again stays off the list; one with news comes back.
+        let held = self.held.remove(&item.key).is_some_and(|h| h.post_time_ms >= item.post_time_ms);
+        if held { &mut self.held } else { &mut self.active }.insert(item.key.clone(), item);
+    }
+
+    /// Takes every alert that can be cleared off the list, and says which.
+    pub fn hold(&mut self) -> Vec<String> {
+        let keys: Vec<String> = self.active.values().filter(|i| !i.is_ongoing).map(|i| i.key.clone()).collect();
+        for key in &keys {
+            self.held.extend(self.active.remove_entry(key));
+        }
+        keys
+    }
+
+    /// Those of `keys` that are still held are on the list again.
+    pub fn give_back(&mut self, keys: &[String]) {
+        for key in keys {
+            self.active.extend(self.held.remove_entry(key));
+        }
+    }
+
+    /// Those of `keys` that are still held.
+    pub fn still_held(&self, keys: &[String]) -> Vec<String> {
+        keys.iter().filter(|k| self.held.contains_key(*k)).cloned().collect()
     }
 
     /// It left the phone. Ongoing rows and test alerts are not worth keeping.
     pub fn retire(&mut self, key: &str, now_ms: i64) {
-        let Some(item) = self.active.remove(key) else { return };
+        let Some(item) = self.active.remove(key).or_else(|| self.held.remove(key)) else { return };
         let checked = !self.unchecked.remove(key);
         if item.is_ongoing || is_local_key(key) {
             return;
@@ -59,6 +84,7 @@ impl AlertShelf {
         let mut gone: Vec<(i64, String)> = self
             .active
             .values()
+            .chain(self.held.values())
             .filter(|i| !is_local_key(&i.key) && !here.contains(i.key.as_str()))
             .map(|i| (i.post_time_ms, i.key.clone()))
             .collect();
@@ -75,7 +101,7 @@ impl AlertShelf {
     /// to the event stream, and a newer version of an alert stays.
     pub fn show_again(&mut self, items: Vec<NotificationItem>, hiding: bool) {
         for item in items {
-            if self.active.get(&item.key).is_some_and(|shown| shown.post_time_ms <= item.post_time_ms) {
+            if self.active.get(&item.key).or(self.held.get(&item.key)).is_some_and(|shown| shown.post_time_ms <= item.post_time_ms) {
                 self.keep(item, hiding);
             }
         }
@@ -89,7 +115,7 @@ impl AlertShelf {
         self.earlier.retain(|e| e.checked);
         let mut keys = Vec::new();
         for key in &self.unchecked {
-            if let Some(item) = self.active.get_mut(key) {
+            if let Some(item) = self.active.get_mut(key).or(self.held.get_mut(key)) {
                 *item = covered(item);
                 keys.push(key.clone());
             }
@@ -158,6 +184,44 @@ mod tests {
         assert_eq!(earlier(&s), ["gone"]);
         s.forget_earlier();
         assert!(s.earlier().is_empty());
+    }
+
+    /// "Clear all" with its undo: only what was there at the click, and nothing new gets lost.
+    #[test]
+    fn what_is_cleared_can_come_back() {
+        let mut s = AlertShelf::default();
+        s.keep(NotificationItem { is_ongoing: true, ..alert("music", 0, "x") }, true);
+        for key in ["a", "b", "c", "d"] {
+            s.keep(alert(key, 1, "x"), true);
+        }
+        let mut keys = s.hold();
+        keys.sort();
+        assert_eq!((active(&s), keys.join(" ").as_str()), (vec!["music"], "a b c d"));
+        s.keep(alert("later", 2, "x"), true);
+        s.keep(alert("a", 1, "x"), true);
+        s.keep(alert("b", 5, "one more message"), true);
+        s.retire("c", 9);
+        assert_eq!(active(&s), ["b", "later", "music"], "news come back, the same alert does not");
+        assert_eq!(earlier(&s), ["c"], "gone from the phone meanwhile");
+        let mut left = s.still_held(&keys);
+        left.sort();
+        assert_eq!(left, ["a", "d"], "this is what the phone is told");
+        s.sync(&[alert("a", 1, "x"), alert("b", 5, "x"), alert("later", 2, "x")], true, 10);
+        assert_eq!(active(&s), ["b", "later"]);
+        assert_eq!(earlier(&s), ["d", "c"]);
+        s.give_back(&keys);
+        assert_eq!(active(&s), ["a", "b", "later"]);
+        assert!(s.still_held(&keys).is_empty());
+    }
+
+    #[test]
+    fn hiding_also_covers_what_is_being_cleared() {
+        let mut s = AlertShelf::default();
+        s.keep(alert("bank", 1, "content"), false);
+        let keys = s.hold();
+        s.cover_unchecked();
+        s.give_back(&keys);
+        assert!(s.active()["bank"].redacted);
     }
 
     #[test]

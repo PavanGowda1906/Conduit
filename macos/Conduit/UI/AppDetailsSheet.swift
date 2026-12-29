@@ -73,7 +73,7 @@ struct AppDetailsSheet: View {
         .background(palette.surfaceContainerHigh)
         .confirmationDialog(questionTitle, isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } }),
                             titleVisibility: .visible, presenting: question) { asked in
-            Button(asked == .forceStop ? "Force Stop" : "Clear Cache", role: .destructive) { run(asked) }
+            Button(asked == .forceStop ? "Force stop" : "Clear cache", role: .destructive) { run(asked) }
             Button("Cancel", role: .cancel) { question = nil }
         } message: { asked in
             Text(asked == .forceStop
@@ -129,12 +129,12 @@ struct AppDetailsSheet: View {
     private var openRow: some View {
         HStack(spacing: 8) {
             if !env.appWindows.isOpen(app.package) {
-                openButton("Open in Window", "desktop_windows", .window, role: .primary)
+                openButton("Open here", "desktop_windows", .window, role: .primary)
                     .disabled(!env.scrcpy.isAvailable || !isValid)
-                openButton("Landscape", "screen_rotation", .landscape)
+                openButton("Wide window", "screen_rotation", .landscape)
                     .disabled(!env.scrcpy.isAvailable || !isValid)
             }
-            openButton("Phone", "smartphone", .phone)
+            openButton("On phone", "smartphone", .phone)
                 .disabled(!isValid)
             if env.canOpenInPcMode {
                 openButton("PC Mode", "aspect_ratio", .pcMode)
@@ -209,21 +209,21 @@ struct AppDetailsSheet: View {
 
     private var manage: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
-            manageButton("App Info", "info") {
+            manageButton("App info", "info") {
                 dismiss()
                 openAppInfo()
             }
-            .help("Opens Android's App info page for this app on the phone's screen")
-            manageButton("Force Stop…", "block") { question = .forceStop }
+            .help("Opens Android's page about this app on the phone's screen")
+            manageButton("Force stop…", "block") { question = .forceStop }
                 .disabled(busy || !PhoneAppCommands.canForceStop(package: app.package))
                 .help(app.package == PhoneAppCommands.companionPackage
                     ? "Conduit on the phone keeps this Mac connected" : "Stops every process of the app. Its data stays.")
-            manageButton("Clear Cache…", "cleaning_services") { question = .clearCache }
+            manageButton("Clear cache…", "cleaning_services") { question = .clearCache }
                 .disabled(busy || !knowsCacheOnly)
                 .help(knowsCacheOnly
                     ? "Deletes only cached files the app can download again. Accounts, settings and data stay."
                     : PhoneAppInspector.clearCacheNeedsNewerAndroid)
-            manageButton(env.appLibrary.isPinned(app.package) ? "Unpin" : "Pin to Top", "push_pin") {
+            manageButton(env.appLibrary.isPinned(app.package) ? "Unpin" : "Pin to top", "push_pin") {
                 if !env.appLibrary.togglePin(app.package) { note = (AppsView.pinsAreFull, true) }
             }
             if PhoneAppCommands.canUninstall(package: app.package, isSystem: app.isSystem) {
@@ -255,6 +255,7 @@ struct AppDetailsSheet: View {
             Text(title)
                 .font(PixelTypography.labelLarge)
                 .foregroundStyle(palette.onSurfaceVariant)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 8, content: content)
                 .padding(16)

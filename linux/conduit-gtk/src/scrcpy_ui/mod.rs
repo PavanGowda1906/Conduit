@@ -150,9 +150,9 @@ impl StreamRoute {
 
     pub fn label(self) -> &'static str {
         match self {
-            StreamRoute::Usb => "USB",
-            StreamRoute::Bridge => "encrypted Wi-Fi bridge",
-            StreamRoute::Tunnel => "the encrypted tunnel",
+            StreamRoute::Usb => "cable",
+            StreamRoute::Bridge => "encrypted Wi-Fi",
+            StreamRoute::Tunnel => "the basic view",
         }
     }
 }
@@ -440,7 +440,7 @@ impl Scrcpy {
         done: impl FnOnce(Result<u32, String>) + 'static,
     ) {
         let Some(m) = self.manager() else {
-            return done(Err("scrcpy is not installed".into()));
+            return done(Err(NO_SCRCPY.into()));
         };
         let r = route::for_serial(Some(serial.as_str()), conduit_scrcpy::wireless::is_bridge_serial);
         // Every stream plays all of the phone's sound: a second one would be heard as an echo. Over the bridge
@@ -618,11 +618,11 @@ impl Scrcpy {
                 if !requested {
                     let why = summary
                         .filter(|s| !s.trim().is_empty())
-                        .map(|s| format!("scrcpy stopped: {s}"))
+                        .map(|s| format!("The window closed: {s}"))
                         .unwrap_or_else(|| match code {
                             Some(0) => "The window was closed.".to_owned(),
-                            Some(c) => format!("scrcpy stopped (exit status {c})."),
-                            None => "scrcpy was stopped by a signal.".to_owned(),
+                            Some(c) => format!("The window closed with an error ({c})."),
+                            None => "The window was closed from outside.".to_owned(),
                         });
                     if code != Some(0) {
                         self.exits.borrow_mut().insert(key.clone(), why);

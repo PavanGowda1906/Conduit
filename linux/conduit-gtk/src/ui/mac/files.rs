@@ -1522,6 +1522,7 @@ fn on_item(w: &gtk::Widget, x: f64, y: f64) -> bool {
 pub(super) fn popup_at(on: &gtk::Widget, x: f64, y: f64, items: &[MenuItem]) {
     let pop = menu_popover(items);
     pop.set_halign(gtk::Align::Start);
+    pop.set_hexpand(false);
     pop.set_parent(on);
     pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
     pop.connect_closed(|pop| {

@@ -119,6 +119,8 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
         css,
         "window.cg-glass-window, window.cg-glass-window.background {{ background-color: @cg_window; color: @cg_ink; font-family: {FONT_STACK}; }}"
     );
+    // The theme gives popovers its own face again.
+    let _ = writeln!(css, "window.cg-glass-window popover > contents {{ font-family: {FONT_STACK}; }}");
     css.push_str("window.cg-glass-window.cg-has-ambient, window.cg-glass-window.cg-has-ambient.background { background-color: transparent; }\n");
     css.push_str(WINDOW_CHROME);
 
@@ -507,7 +509,7 @@ button.cg-nav-item {
   color: @cg_ink_muted;
 }
 button.cg-nav-item:hover { background-color: @cg_state_hover; color: @cg_ink; }
-button.cg-nav-item:checked { background-color: @cg_lens_accent; color: @cg_on_accent; padding: 0 16px 0 12px; }
+button.cg-nav-item:checked { background-color: @cg_lens_accent; color: @cg_on_accent; }
 .cg-nav-glider { color: @cg_lens_accent; }
 .cg-nav-pill.cg-gliding button.cg-nav-item:checked { background-color: transparent; }
 button.cg-nav-item image { -gtk-icon-size: {ICON}px; }
@@ -935,6 +937,12 @@ button.cg-tile .cg-tile-title { font-size: 14px; }
 button.cg-tile .cg-tile-subtitle { font-size: 11px; font-weight: 500; }
 button.cg-tile:checked .cg-tile-subtitle { color: alpha(@cg_on_accent, 0.82); }
 button.cg-tile:disabled { opacity: 0.45; }
+/* Waits for something: its words stay readable. */
+button.cg-tile.px-wait .cg-tile-icon { opacity: 0.5; }
+/* The phone's name on Home opens its panel. */
+menubutton.px-name > button { min-height: 0; padding: 2px 10px; margin-left: -10px; border: none; border-radius: 14px; background: none; box-shadow: none; }
+menubutton.px-name > button:hover, menubutton.px-name > button:checked { background-color: alpha(@cg_ink, 0.06); }
+menubutton.px-name:disabled, menubutton.px-name *:disabled { opacity: 1; filter: none; color: @cg_ink; }
 
 /* Filter chips. */
 button.cg-chip { min-height: 36px; padding: 0 14px; font-size: 12px; font-weight: 500; background-color: @cg_quiet; box-shadow: none; }
@@ -968,9 +976,9 @@ button.cg-fab.cg-tonal:hover { background-color: @cg_raised; }
   box-shadow: inset 0 0 0 1px alpha(@cg_outline_variant, 0.28), 0 6px 16px @cg_lift, 0 1px 2px @cg_lift_edge;
 }
 button.cg-nav-pill.cg-status-pill { min-height: 56px; padding: 0 16px 0 14px; font-size: 14px; font-weight: 600; }
-button.cg-nav-item { min-width: 36px; padding: 0 4px; }
-button.cg-nav-item:checked { padding: 0 16px 0 8px; }
-.cg-nav-pill.cg-tight button.cg-nav-item, .cg-nav-pill.cg-tight button.cg-nav-item:checked { min-width: 30px; padding: 0 3px; }
+/* The same size chosen or not: nothing in the bar moves. */
+button.cg-nav-item { min-width: 36px; padding: 0 14px 0 6px; }
+.cg-nav-pill.cg-tight button.cg-nav-item { min-width: 30px; padding: 0 3px; }
 button.cg-nav-pill.cg-status-pill.cg-tight { padding: 0 10px; }
 .cg-nav-label { font-size: 14px; }
 .cg-badge { min-height: 18px; font-size: 10px; font-weight: 700; box-shadow: 0 0 0 1.5px @cg_float; }

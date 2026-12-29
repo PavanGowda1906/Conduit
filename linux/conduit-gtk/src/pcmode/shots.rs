@@ -216,7 +216,7 @@ pub(super) fn sample() -> ShellModel {
             .map(DesktopIcon::new)
             .to_vec(),
         layout: None,
-        link: Link { kind: LinkKind::Usb, detail: "USB, 4 ms".into(), latency_ms: Some(4) },
+        link: Link { kind: LinkKind::Usb, detail: "Cable, 4 ms".into(), latency_ms: Some(4) },
         battery: Some(BatteryLevel { percent: 78, charging: true }),
         clock: Clock::Fixed { time: "21:47".into(), date: "Fri 18 Dec".into() },
         notifications: vec![
@@ -399,7 +399,7 @@ fn pc_shell_shots() {
         busy: vec!["b".into()],
         problems: [("c".to_owned(), "Couldn't dismiss: the phone is not connected".to_owned())].into(),
         clear_problem: Some("Some alerts weren't cleared: the phone is not connected".into()),
-        note: Some("Phone notifications: not live (phone disconnected)".into()),
+        note: Some("The phone is not connected.".into()),
         ..NoteState::default()
     });
     shoot("notifications-trouble", FULL, trouble, &|s| s.show_panel(Panel::Notifications));

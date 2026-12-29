@@ -58,6 +58,8 @@ final class WirelessMediaController: ObservableObject {
     @Published var orientation: Orientation = .auto { didSet { if orientation != oldValue { scheduleUpdate() } } }
 
     var onChange: (() -> Void)?
+    /// ⌘V with a picture or file on the clipboard (`HandOverController`).
+    var onHandOver: ((HandOverSource) -> Void)?
 
     private let clipboard: ClipboardController
     private let decoder = VideoToolboxDecoder()
@@ -540,6 +542,13 @@ final class WirelessMediaController: ObservableObject {
         pumpInput()
     }
 
+    /// Presses Paste on the phone, for what was put on its clipboard.
+    func pasteOnPhone() {
+        guard acceptsLiveInput else { return }
+        inputs.edit(.paste)
+        pumpInput()
+    }
+
     /// A key press from the viewer. Returns false when the Mac should handle it itself
     /// (Cmd+W, Cmd+Q, or no typing on this phone).
     @discardableResult
@@ -562,8 +571,11 @@ final class WirelessMediaController: ObservableObject {
         case .edit(let e): inputs.edit(e)
         case .pasteFromMac:
             // The user pasted into the phone on purpose: the Mac's clipboard text goes in as
-            // typed text (never logged). No text on the clipboard: the phone's own paste.
-            if let s = NSPasteboard.general.string(forType: .string), !s.isEmpty {
+            // typed text (never logged). A picture or file goes its own way. Nothing: the phone's own paste.
+            if let source = HandOverSource(.general) {
+                onHandOver?(source)
+                return true
+            } else if let s = NSPasteboard.general.string(forType: .string), !s.isEmpty {
                 inputs.text(String(s.prefix(Self.maxPasteCharacters)))
             } else {
                 inputs.edit(.paste)

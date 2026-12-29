@@ -112,6 +112,9 @@ pub fn run() -> glib::ExitCode {
     app.connect_shutdown(|_| {
         crate::features::forget_clips();
         crate::features::end_remote_control();
+        if let Some(f) = crate::features::existing() {
+            f.notifications.tell_cleared_now();
+        }
         if let Some(c) = CONTROLLER.with(|c| c.borrow_mut().take()) {
             // What still has to happen on the phone goes through the client (and its ADB bridge).
             if let Some(s) = crate::scrcpy_ui::existing() {
@@ -425,6 +428,14 @@ impl Controller {
                 self.present(&app);
                 ui::pairing::present_code(&self.ctx);
             }
+            TrayCommand::Send => {
+                self.present(&app);
+                ui::send_sheet::present(&self.ctx);
+            }
+            TrayCommand::Settings => {
+                self.present(&app);
+                self.ctx.navigate(Section::Settings);
+            }
             TrayCommand::Unpair => {
                 let peer = self.ctx.state.with(|d| d.active_phone().map(|p| p.peer_id.clone()));
                 if let Some(peer) = peer {
@@ -485,15 +496,13 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
     let line = match &d.paired {
         Some(None) => "Not paired".to_owned(),
         None => "Starting…".to_owned(),
-        Some(Some(_)) => match d.route_badge() {
-            Some(b) => {
-                let battery = d.telemetry.as_ref().filter(|_| d.is_active()).map(|t| t.battery.level_pct.min(100));
-                let parts = [Some(d.phone_name()), Some(b), battery.map(|p| format!("{p}%"))];
-                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-            }
-            None if !d.client_alive => "Not connected".to_owned(),
-            None => state_label(d.session.state).to_owned(),
-        },
+        Some(Some(_)) if d.is_active() => {
+            let battery = d.telemetry.as_ref().map(|t| format!("{}%", t.battery.level_pct.min(100)));
+            let parts = [Some(d.phone_name()), Some(ui::settings::way(d).to_owned()), battery];
+            parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        }
+        Some(Some(_)) if !d.client_alive => "Not connected".to_owned(),
+        Some(Some(_)) => state_label(d.session.state).to_owned(),
     };
     TrayStatus {
         paired: d.is_paired(),
@@ -540,11 +549,11 @@ mod tests {
         d.latency_ms = Some(3);
         let s = tray_status_from(&d);
         assert!(s.paired && s.connected && s.client_running);
-        assert_eq!(s.line, "Phone · USB · 3 ms");
+        assert_eq!(s.line, "Phone · Cable");
         assert!(!s.wireless_off, "the phone has not said");
         // The battery comes last, and only while the phone is connected.
         d.telemetry = Some(crate::state::tests::telemetry());
-        assert_eq!(tray_status_from(&d).line, "Phone · USB · 3 ms · 50%");
+        assert_eq!(tray_status_from(&d).line, "Phone · Cable · 50%");
         d.session.state = ConnState::Reconnecting;
         assert!(!tray_status_from(&d).line.contains('%'));
         d.session.state = ConnState::Active;

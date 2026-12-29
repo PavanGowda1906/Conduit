@@ -151,3 +151,29 @@ import Testing
         #expect(PanelPowerLog.parse(line: "[server] INFO: Device display turned off by x") == nil)
     }
 }
+
+@Suite struct DarkPanelsTests {
+    @Test func onlyThePhoneLeftDarkIsLit() {
+        var dark = DarkPanels(stored: nil)
+        #expect(dark.isEmpty && !dark.concerns("A") && !dark.concerns(nil))
+        dark.add("A")
+        dark = DarkPanels(stored: dark.phones)
+        #expect(dark.concerns("A") && !dark.concerns("B") && !dark.concerns(nil))
+        dark.remove("B")
+        #expect(dark.concerns("A"), "another phone's light changes nothing")
+        dark.add("B")
+        dark.remove("A")
+        #expect(dark.phones == ["B"])
+    }
+
+    /// The panel can go dark before the phone has told its number, and older versions noted only a yes.
+    @Test func aPhoneWithoutANumberIsWhicheverComesNext() {
+        var dark = DarkPanels(stored: true)
+        #expect(dark.concerns("A") && dark.concerns(nil))
+        dark.remove("A")
+        #expect(dark.isEmpty && DarkPanels(stored: false).isEmpty)
+        dark.add(nil)
+        dark.add("A")
+        #expect(dark.phones == ["A"], "its number replaces the note without one")
+    }
+}

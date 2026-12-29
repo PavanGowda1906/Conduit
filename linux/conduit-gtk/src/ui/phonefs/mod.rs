@@ -22,7 +22,7 @@ pub(crate) mod thumbs;
 mod tests;
 
 pub(crate) use browser::{Browser, BrowserEvent};
-pub(crate) use ops::{Ops, OpsEvent};
+pub(crate) use ops::{hang, open_on, Ops, OpsEvent};
 
 use crate::client::error_text;
 use crate::design::icon::sym;
@@ -118,9 +118,9 @@ pub(crate) const fn kind(symbol: &'static str, label: &'static str, cat: MediaCa
 /// The browser's media types; 1..=4 are also the storage breakdown (see [`BREAKDOWN`]).
 pub(crate) const KINDS: [Kind; 7] = [
     kind("schedule", "Recent", MediaCategory::Recent),
-    kind("photo", "Images", MediaCategory::Images),
+    kind("photo", "Photos", MediaCategory::Images),
     kind("movie", "Videos", MediaCategory::Videos),
-    kind("graphic_eq", "Audio", MediaCategory::Audio),
+    kind("music_note", "Music", MediaCategory::Audio),
     kind("description", "Documents", MediaCategory::Documents),
     kind(sym::CHAT, "WhatsApp", MediaCategory::WhatsApp),
     kind(sym::DOWNLOAD, "Downloads", MediaCategory::Downloads),
@@ -129,6 +129,9 @@ pub(crate) const KINDS: [Kind; 7] = [
 /// The storage breakdown: indices into [`KINDS`], in a fixed order (tints are never cycled).
 pub(crate) const BREAKDOWN: [usize; 4] = [1, 2, 3, 4];
 
+/// Those that stand beside "Storage" on the page; the others are in its menu.
+pub(crate) const CHIPS: [usize; 5] = [1, 2, 3, 4, 6];
+pub(crate) const RECENT: usize = 0;
 pub(crate) const WHATSAPP: usize = 5;
 
 /// Quick places: symbol, label, virtual path (shown under the label as a trail).
@@ -231,23 +234,6 @@ pub(crate) fn group_digits(n: usize) -> String {
     let rev: Vec<char> = n.to_string().chars().rev().collect();
     let groups: Vec<String> = rev.chunks(3).map(|c| c.iter().rev().collect()).collect();
     groups.into_iter().rev().collect::<Vec<_>>().join(",")
-}
-
-/// The count beside a place: `None` = the folder isn't on this phone (pure).
-pub(crate) fn place_count_text(listed: Option<(usize, bool)>) -> String {
-    match listed {
-        None => "Not on this phone".to_owned(),
-        Some((0, false)) => "Empty".to_owned(),
-        Some((1, false)) => "1 item".to_owned(),
-        Some((n, more)) => {
-            let n = group_digits(n);
-            if more {
-                format!("{n}+ items")
-            } else {
-                format!("{n} items")
-            }
-        }
-    }
 }
 
 pub(crate) fn items_text(n: usize) -> String {

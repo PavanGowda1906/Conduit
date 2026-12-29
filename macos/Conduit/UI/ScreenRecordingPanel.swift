@@ -1,7 +1,7 @@
 import ConduitHelpers
 import SwiftUI
 
-/// Screen Mirror card: Record with its timer, and the last take. Folder and format are the camera's, below.
+/// Phone screen card: Record with its timer, and the last take. Folder and format are the camera's, below.
 struct ScreenRecordingPanel: View {
     @ObservedObject var recorder: ScreenRecordingController
     /// Handed in, so that the card follows the connection and the camera's choices.
@@ -15,7 +15,7 @@ struct ScreenRecordingPanel: View {
                 recorder.toggle()
             }
             .disabled(recorder.phase == .idle ? refusal != nil : !recorder.canToggle)
-            .help("Records the phone's screen to a file. A running mirror starts again for it")
+            .help("Records the phone's screen to a file. If it is open here, its window opens again for that")
 
             HStack(alignment: .top, spacing: 8) {
                 Text(line)
@@ -27,9 +27,12 @@ struct ScreenRecordingPanel: View {
                     Button { recorder.clearError() } label: {
                         PixelIcon("close", size: 14)
                             .foregroundStyle(palette.onSurfaceVariant)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                     .help("Dismiss")
+                    .accessibilityLabel("Dismiss")
                 }
             }
 
@@ -48,7 +51,7 @@ struct ScreenRecordingPanel: View {
                             .foregroundStyle(palette.onSurfaceVariant)
                     }
                     Spacer(minLength: 0)
-                    PixelPillButton("Reveal in Finder", icon: "folder_open", role: .surface, height: 32) {
+                    PixelPillButton("Show in Finder", icon: "folder_open", role: .surface, height: 32) {
                         recorder.revealLastRecording()
                     }
                 }
@@ -62,6 +65,6 @@ struct ScreenRecordingPanel: View {
     private var line: String {
         if let error = recorder.lastError { return error }
         if recorder.isActive { return "Some players show a recording distorted from where the phone was turned." }
-        return refusal ?? "\(place), as chosen for the camera. With the phone's sound if Audio Passthrough is on."
+        return refusal ?? "Saved \(place), as chosen for the camera. With sound if “Phone sound here” is on."
     }
 }

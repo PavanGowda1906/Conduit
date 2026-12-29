@@ -512,8 +512,7 @@ fn fill_layouts(button: &gtk::MenuButton, o: &Rc<Scrcpy>) {
     pop.set_child(Some(&col));
     button.set_popover(Some(&pop));
     let weak = Rc::downgrade(o);
-    let mut options: Vec<(Option<TileLayout>, &str)> = vec![(None, "Floating windows")];
-    options.extend(TileLayout::ALL.iter().map(|l| (Some(*l), l.short_label())));
+    let options = std::iter::once(None).chain(TileLayout::ALL.into_iter().map(Some)).map(|l| (l, crate::pcmode::layouts::title(l)));
     let mut buttons: Vec<(Option<TileLayout>, gtk::CheckButton)> = Vec::new();
     let syncing = Rc::new(Cell::new(false));
     let mut group: Option<gtk::CheckButton> = None;
@@ -618,7 +617,7 @@ fn dock_button(o: &Rc<Scrcpy>, k: &ItemKey, windows: &[PhoneTask]) -> gtk::Widge
         let Some(w) = g.widget() else { return };
         let Some(o) = weak.upgrade() else { return };
         let pop = gtk::Popover::new();
-        pop.set_parent(&w);
+        crate::ui::phonefs::hang(&pop, &w, None);
         pop.set_position(gtk::PositionType::Top);
         let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let head = gtk::Label::new(Some(&label));
@@ -657,17 +656,17 @@ fn dock_button(o: &Rc<Scrcpy>, k: &ItemKey, windows: &[PhoneTask]) -> gtk::Widge
                 }
                 let w2 = win.clone();
                 if maximized {
-                    add("Restore Size", Box::new(move |o| o.pcmode.restore_size(&w2)));
+                    add("Restore size", Box::new(move |o| o.pcmode.restore_size(&w2)));
                 } else {
                     add("Maximize", Box::new(move |o| o.pcmode.maximize(&w2)));
                 }
                 let w3 = win.clone();
-                add("Snap Left", Box::new(move |o| o.pcmode.snap(&w3, TileSnap::Left)));
+                add("Snap left", Box::new(move |o| o.pcmode.snap(&w3, TileSnap::Left)));
                 let w4 = win.clone();
-                add("Snap Right", Box::new(move |o| o.pcmode.snap(&w4, TileSnap::Right)));
+                add("Snap right", Box::new(move |o| o.pcmode.snap(&w4, TileSnap::Right)));
                 let ids = item.windows.clone();
                 add(
-                    if ids.len() > 1 { "Close All Windows" } else { "Close" },
+                    if ids.len() > 1 { "Close all windows" } else { "Close" },
                     Box::new(move |o| {
                         for w in o.pcmode.windows().iter().filter(|w| ids.contains(&w.task_id)) {
                             o.pcmode.close(w);

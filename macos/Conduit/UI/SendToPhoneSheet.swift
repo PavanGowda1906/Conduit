@@ -18,7 +18,7 @@ struct SendToPhoneSheet: View {
                         .foregroundStyle(palette.onPrimaryContainer)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Send to Phone")
+                    Text("Send to phone")
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
                     Text("Links open from a notification. Files land in Download/Conduit.")

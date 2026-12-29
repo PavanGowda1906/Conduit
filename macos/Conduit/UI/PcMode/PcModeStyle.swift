@@ -191,16 +191,3 @@ struct PcModeLayoutGlyph: Shape {
         }
     }
 }
-
-extension TileLayout {
-    /// Tooltip / accessibility name.
-    var title: String {
-        switch self {
-        case .split50: return "50/50 Split"
-        case .split60: return "60/40 Split"
-        case .masterStack: return "Master + Stack"
-        case .grid2x2: return "2 × 2 Grid"
-        case .monocle: return "Monocle"
-        }
-    }
-}

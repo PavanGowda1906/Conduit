@@ -76,6 +76,7 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-true-mouse.patch"
   "$ROOT/scripts/scrcpy-record-start.patch"
   "$ROOT/scripts/scrcpy-home-click.patch"
+  "$ROOT/scripts/scrcpy-hand-over.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

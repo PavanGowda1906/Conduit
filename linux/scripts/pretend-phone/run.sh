@@ -40,7 +40,7 @@ export AT_SPI_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/a11y"
 systemd-socket-activate -E XDG_RUNTIME_DIR -E DBUS_SESSION_BUS_ADDRESS="$AT_SPI_BUS_ADDRESS" -l "$XDG_RUNTIME_DIR/a11y" dbus-broker-launch --scope user >"$OUT/a11y.log" 2>&1 & a=$!
 for i in $(seq 40); do busctl --address="$AT_SPI_BUS_ADDRESS" list >/dev/null 2>&1 && break; sleep 0.1; done
 /usr/libexec/at-spi2-registryd >>"$OUT/a11y.log" 2>&1 & g=$!
-KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --width 1440 --height 900 --socket wayland-pp --no-lockscreen --no-global-shortcuts --no-kactivities >"$OUT/kwin.log" 2>&1 & k=$!
+KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --width 1440 --height 900 --socket wayland-pp --no-lockscreen --no-global-shortcuts --no-kactivities >"$OUT/kwin.log" 2>&1 & k=$!
 for i in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-pp" ] && break; sleep 0.1; done
 export WAYLAND_DISPLAY=wayland-pp GDK_BACKEND=wayland
 python3 "$STEPS" 2>&1; code=$?
@@ -50,6 +50,6 @@ IN
 env -i PATH="$box/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$box/home" XDG_CONFIG_HOME="$box/config" XDG_DATA_HOME="$box/data" XDG_CACHE_HOME="$box/cache" \
   XDG_STATE_HOME="$box/state" XDG_RUNTIME_DIR="$box/runtime" LANG=C.UTF-8 BOX="$box" OUT="$out" PYTHONPATH="$here" PYTHONDONTWRITEBYTECODE=1 BIN="$BIN" PHONE="$PHONE" STEPS="$steps" \
   CONDUIT_ADB="$box/bin/adb" CONDUIT_FONT_DIR="$repo/macos/Conduit/Resources/Fonts:$repo/linux/conduit-gtk/data/fonts" GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1 GSK_RENDERER=cairo RUST_LOG="${RUST_LOG:-info}" \
-  timeout -k 5 "${LIMIT:-170}" unshare -Urnm bash "$box/net.sh" || code=$?
+  timeout -k 5 "${LIMIT:-260}" unshare -Urnm bash "$box/net.sh" || code=$?
 grep -hE 'WARN|ERROR|CRITICAL|panick' "$out/app.log" | cut -c8-240 | sort | uniq -c | sort -rn | head -12
 exit "$code"

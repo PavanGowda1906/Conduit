@@ -19,6 +19,8 @@ public struct PhoneReady: Equatable, Sendable {
         public let mark: Mark
         /// An offer with a click of its own; `PhoneReady.button` leaves it alone.
         public var button: String?
+        /// In the line that sums up what works.
+        var short = ""
         public var id: String { title }
     }
 
@@ -27,6 +29,10 @@ public struct PhoneReady: Equatable, Sendable {
     /// In this order, before anything else can happen.
     public let toDo: [String]
     public let lines: [Line]
+    /// Those of them that need an answer: the card shows only these until somebody asks for all.
+    public let open: [Line]
+    /// "Works already: alerts, files, calls".
+    public let works: String?
     /// Sets up whatever is missing, those that need a yes included.
     public let button: String?
     /// Nothing is left.
@@ -36,6 +42,7 @@ public struct PhoneReady: Equatable, Sendable {
 
     private struct Feature {
         let title: String
+        let short: String
         /// What it is good for, once it works.
         let gives: String
         let needs: [Grant]
@@ -44,20 +51,20 @@ public struct PhoneReady: Equatable, Sendable {
     }
 
     private static let features = [
-        Feature(title: "Phone alerts", gives: "Notifications and verification codes show up on this Mac.",
+        Feature(title: "Phone alerts", short: "alerts", gives: "Notifications and verification codes show up on this Mac.",
                 needs: [.notificationAccess]),
-        Feature(title: "Files and photos", gives: "Browse the phone's storage and send files both ways.",
+        Feature(title: "Files and photos", short: "files", gives: "Browse the phone's storage and send files both ways.",
                 needs: [.allFilesAccess, .storage]),
-        Feature(title: "Stays connected", gives: "The phone comes back by itself, over the cable or the same Wi-Fi.",
+        Feature(title: "Stays connected", short: "reconnecting", gives: "The phone comes back by itself, over the cable or the same Wi-Fi.",
                 needs: [.batteryUnrestricted, .autostart, .postNotifications]),
-        Feature(title: "Screen and control", gives: "See the phone's screen here, click and type on it.",
+        Feature(title: "Screen and control", short: "screen", gives: "See the phone's screen here, click and type on it.",
                 needs: [.screenCaptureNoPrompt, .conduitInput, .screenWake],
                 asks: "May this Mac show the phone's screen without asking there each time, and click and type on it?"),
-        Feature(title: "Phone camera", gives: "Use the phone's camera on this Mac: Phone Camera on Home.",
-                needs: [.camera], asks: "May this Mac use the phone's camera when you open Phone Camera here?"),
-        Feature(title: "Without the cable", gives: "The phone's screen and its apps open over Wi-Fi too.",
+        Feature(title: "Phone camera", short: "camera", gives: "Use the phone's camera on this Mac: Phone camera on Home.",
+                needs: [.camera], asks: "May this Mac use the phone's camera when you open Phone camera here?"),
+        Feature(title: "Without the cable", short: "Wi-Fi", gives: "The phone's screen and its apps open over Wi-Fi too.",
                 needs: [.wirelessDebuggingKeeper]),
-        Feature(title: "Phone nearby", gives: "Finds the phone over Bluetooth when the network hides it.",
+        Feature(title: "Phone nearby", short: "Bluetooth", gives: "Finds the phone over Bluetooth when the network hides it.",
                 needs: [.nearbyDevices]),
     ]
 
@@ -78,6 +85,8 @@ public struct PhoneReady: Equatable, Sendable {
         guard !granted.isEmpty else {
             lines = isBusy ? [] : [Line(title: "No cable?", detail: "On the phone, open Conduit › Setup and allow what is listed there.",
                                         mark: .optional)]
+            open = lines
+            works = nil
             button = nil
             isDone = false
             if isBusy {
@@ -108,8 +117,14 @@ public struct PhoneReady: Equatable, Sendable {
             lines.filter { $0.mark == mark } + (mark == .yourYes ? [offer].compactMap { $0 } : [])
         }
         toDo = []
-        isDone = refused + yes == 0
+        let isDone = refused + yes == 0
+        self.isDone = isDone
+        let working = self.lines.filter { $0.mark == .ready && !$0.short.isEmpty }.map(\.short)
+        works = working.isEmpty ? nil : "Works already: \(working.joined(separator: ", "))"
+        // An offer stays in sight until it is taken, or the card is closed.
+        open = self.lines.filter { $0.mark == .onPhone || $0.mark == .yourYes || $0.button != nil || $0.title == StaysAllowed.title && staysTrouble != nil }
         switch refused {
+        case 0 where isDone: title = "Everything is set up"
         case 0: title = "\(phone) is ready"
         case 1: title = "\(phone) is paired. One thing is left"
         default: title = "\(phone) is paired. \(refused) things are left"
@@ -137,12 +152,12 @@ public struct PhoneReady: Equatable, Sendable {
         guard missing.isEmpty else {
             return Line(title: feature.title, detail: feature.asks, mark: .yourYes)
         }
-        return Line(title: feature.title, detail: feature.gives, mark: .ready)
+        return Line(title: feature.title, detail: feature.gives, mark: .ready, short: feature.short)
     }
 
     private static func calls(_ on: Bool) -> Line {
-        Line(title: "Calls", detail: on ? "See who is calling, and answer or decline from here."
-            : "If you want them here: on the phone, open Conduit › Settings and switch on Call awareness.", mark: on ? .ready : .optional)
+        Line(title: "Calls", detail: on ? "See that the phone rings, and answer or decline from here."
+            : "If you want them here: on the phone, open Conduit › Settings and switch on Calls.", mark: on ? .ready : .optional, short: "calls")
     }
 
     /// What to do about grants the phone refused.
@@ -165,7 +180,7 @@ public struct PhoneReady: Equatable, Sendable {
         case .postNotifications: return "Show notifications"
         case .batteryUnrestricted: return "Unrestricted battery"
         case .nearbyDevices: return "Nearby devices"
-        case .conduitInput: return "Conduit Input"
+        case .conduitInput: return "Control from the computer"
         case .camera: return "Camera"
         case .autostart, .screenWake, .wirelessDebuggingKeeper, .screenCaptureNoPrompt: return nil
         }

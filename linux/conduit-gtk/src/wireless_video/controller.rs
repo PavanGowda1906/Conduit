@@ -1788,7 +1788,7 @@ impl Drop for WirelessVideo {
 }
 
 /// What the view says while nothing can control the phone.
-pub const VIEW_ONLY_HINT: &str = "View-only: plug the phone in over USB or arm Wireless scrcpy to control it, or enable Conduit Input in the phone's Accessibility settings";
+pub const VIEW_ONLY_HINT: &str = "View only. To control the phone, plug in the cable, turn on Screen over Wi-Fi in Settings, or switch on Conduit in the phone's Accessibility settings";
 
 fn lens_of(f: conduit_scrcpy::config::CameraFacing) -> WirelessLens {
     match f {

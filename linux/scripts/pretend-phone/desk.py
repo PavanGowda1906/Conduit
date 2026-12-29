@@ -1,5 +1,5 @@
 """The desktop around the app: its notifications, its accessibility tree, and orders for the pretend phone."""
-import os, struct, subprocess, sys, threading, time, zlib
+import json, os, socket, struct, subprocess, sys, threading, time, zlib
 from urllib.parse import quote
 import gi
 gi.require_version("Atspi", "2.0")
@@ -39,7 +39,8 @@ def wait(s):
 def until(what, s=10, every=0.15):
     t = time.time()
     while time.time() - t < s:
-        r = what()
+        try: r = what()
+        except GLib.Error: r = None # gone while it was read: look again
         if r: return r
         wait(every)
     return None
@@ -73,9 +74,10 @@ def walk(n, depth=0):
     except Exception: return
     if depth > 1 and not st.contains(Atspi.StateType.SHOWING): return
     yield n, st
-    try: c = min(n.get_child_count(), 400)
+    # All windows at once: asked for a window that closed meanwhile, GTK 4.22 answers with a hidden one and crashes.
+    try: below = (list if depth == 0 else iter)(n.get_child_at_index(i) for i in range(min(n.get_child_count(), 400)))
     except Exception: return
-    for i in range(c): yield from walk(n.get_child_at_index(i), depth + 1)
+    for child in below: yield from walk(child, depth + 1)
 def name(n):
     try:
         t = n.get_name() or ""
@@ -94,8 +96,9 @@ def click(want):
     hit = [n for n, st in walk(app()) if n.get_role_name() in BUTTONS and name(n) == want] or \
           [n for n, st in walk(app()) if n.get_role_name() in BUTTONS and want.lower() in name(n).lower()]
     if not hit: return f"!! no button {want!r}"
-    a = hit[0].get_action_iface()
-    if not a or hit[0].get_n_actions() == 0: return f"!! {want!r} has no action"
+    # A menu's button is two: the outer one can't be pressed.
+    a = next((n.get_action_iface() for n in hit if n.get_n_actions()), None)
+    if not a: return f"!! {want!r} has no action"
     return "ok" if a.do_action(0) else "!! failed"
 def entry(text, nth=0):
     e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)]
@@ -158,6 +161,47 @@ def picture(name):
     with open(f"{OUT}/{name}.png", "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", i["width"], i["height"], 8, 2, 0, 0, 0))
                 + part(b"IDAT", zlib.compress(bytes(rows), 3)) + part(b"IEND", b""))
+class Keys:
+    """A keyboard and a mouse for KWin (org_kde_kwin_fake_input, spoken directly): what the accessibility tree can't tell."""
+    CODES = dict(esc=1, tab=15, enter=28, ctrl=29, shift=42, space=57, down=108, k=37)
+    def __init__(self):
+        self.s = socket.socket(socket.AF_UNIX); self.s.connect(f"{os.environ['XDG_RUNTIME_DIR']}/{os.environ['WAYLAND_DISPLAY']}"); self.s.settimeout(3)
+        text = lambda t: struct.pack("=I", len(t) + 1) + t + b"\0" * (4 - len(t) % 4)
+        self.send(1, 1, struct.pack("=I", 2)); self.send(1, 0, struct.pack("=I", 3)) # the registry, and an answer when all is listed
+        found, ready, buf = None, False, b""
+        while not ready:
+            buf += self.s.recv(65536)
+            while len(buf) >= 8 and len(buf) >= (size := struct.unpack("=I", buf[4:8])[0] >> 16):
+                who, body, buf = struct.unpack("=I", buf[:4])[0], buf[8:size], buf[size:]
+                if who == 2 and b"org_kde_kwin_fake_input\0" in body: found = body[:4]
+                ready = ready or who == 3
+        if not found: raise SystemExit("KWin offers no fake input: run.sh starts it with KWIN_WAYLAND_NO_PERMISSION_CHECKS=1")
+        self.send(2, 0, found + text(b"org_kde_kwin_fake_input") + struct.pack("=II", 4, 4)); self.send(4, 0, text(b"test") + text(b"test"))
+    def send(self, who, what, body): self.s.sendall(struct.pack("=II", who, (8 + len(body)) << 16 | what) + body)
+    def key(self, combo):
+        codes = [self.CODES[k] for k in combo.split("+")]
+        for c, down in [(c, 1) for c in codes] + [(c, 0) for c in reversed(codes)]: self.send(4, 10, struct.pack("=II", c, down)); wait(0.02)
+        wait(0.1)
+def focused(): return next((n for n, st in reversed(list(walk(app()))) if st.contains(Atspi.StateType.FOCUSED)), None)
+def place(n):
+    """x, y, width, height in its window."""
+    e = n.get_component_iface().get_extents(Atspi.CoordType.WINDOW); return e.x, e.y, e.width, e.height
+def round_with(keys, combo, most=80):
+    """Names of what the focus lands on until it is back at the first; ends with "!! stuck" when it stays somewhere."""
+    names, first = [], None
+    for _ in range(most):
+        keys.key(combo); n = focused(); at = (name(n), place(n)) if n else None
+        if at == first and first: return names
+        if names and at == last: return names + ["!! stuck"]
+        first, last = first or at, at; names.append(at[0] if at else "")
+    return names + ["!! no end"]
+def size(w, h):
+    """The app's window at that size, in the corner."""
+    f = f"{BOX}/size.js"
+    with open(f, "w") as o: o.write("for (const c of workspace.windowList()) if (c.normalWindow) { c.setMaximize(false, false); c.frameGeometry = {x: 0, y: 0, width: %d, height: %d}; }" % (w, h))
+    kwin = lambda path, i, what, args: bus.call_sync("org.kde.KWin", path, i, what, args, None, 0, 4000, None)
+    n = kwin("/Scripting", "org.kde.kwin.Scripting", "loadScript", GLib.Variant("(ss)", (f, f"size{time.time()}"))).unpack()[0]
+    kwin(f"/Scripting/Script{n}", "org.kde.kwin.Script", "run", None); wait(1)
 failed = []
 def say(what, r):
     good = bool(r) and not str(r).startswith("!!")

@@ -15,6 +15,9 @@ import android.os.Binder
  * Read access requires `android.permission.DUMP`, which only the adb shell (and the system)
  * holds, so other apps cannot read it. It exposes nothing but this one word, and (path
  * `usb_pair`, shell or root callers only) the zero-click USB pairing window ([UsbPairing]).
+ *
+ * What became of a picture or file the computer handed over ([HandOver]): `pasted?by=<app>&since=<ms>` answers
+ * `pasted=yes|no`, and `given?id=<id>` answers `given=opened|none|failed|late`. Both wait a moment for it.
  */
 class CompanionStateProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -27,7 +30,15 @@ class CompanionStateProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor {
         val ctx = context ?: return MatrixCursor(arrayOf(COLUMN))
-        if (uri.lastPathSegment == UsbPairing.PATH) return usbPair(ctx)
+        when (uri.lastPathSegment) {
+            UsbPairing.PATH -> return usbPair(ctx)
+            "pasted" -> {
+                val since = uri.getQueryParameter("since")?.toLongOrNull() ?: 0
+                val read = HandOver.awaitRead(uri.getQueryParameter("by").orEmpty(), since, PASTE_WAIT_MS)
+                return row("pasted", if (read) "yes" else "no")
+            }
+            "given" -> return row("given", HandOver.awaitOutcome(uri.getQueryParameter("id").orEmpty(), GIVE_WAIT_MS) ?: "late")
+        }
         val state = when {
             CompanionPrefs.isUserDisabled(ctx) -> "off"
             CompanionPrefs.isPaused(ctx) -> "paused"
@@ -54,7 +65,9 @@ class CompanionStateProvider : ContentProvider() {
         return if (pairUri == null) errorRow("busy") else MatrixCursor(arrayOf("uri")).apply { addRow(arrayOf(pairUri)) }
     }
 
-    private fun errorRow(reason: String): Cursor = MatrixCursor(arrayOf("error")).apply { addRow(arrayOf(reason)) }
+    private fun errorRow(reason: String): Cursor = row("error", reason)
+
+    private fun row(column: String, value: String): Cursor = MatrixCursor(arrayOf(column)).apply { addRow(arrayOf(value)) }
 
     override fun getType(uri: Uri): String? = null
     override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -63,5 +76,7 @@ class CompanionStateProvider : ContentProvider() {
 
     private companion object {
         const val COLUMN = "state"
+        const val PASTE_WAIT_MS = 1_500L
+        const val GIVE_WAIT_MS = 3_000L
     }
 }

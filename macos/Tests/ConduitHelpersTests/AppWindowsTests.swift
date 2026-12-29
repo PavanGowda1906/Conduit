@@ -54,7 +54,7 @@ import Testing
 
 @Suite struct WorkspaceSectionTests {
     @Test func thePillHasSixSectionsWithoutSettingsAndActivityLast() {
-        #expect(WorkspaceSection.allCases.map(\.rawValue) == ["Home", "Files", "Apps", "Alerts", "Mirror & Camera", "Activity"])
+        #expect(WorkspaceSection.allCases.map(\.rawValue) == ["Home", "Files", "Apps", "Alerts", "Mirror", "Activity"])
     }
 
     @Test func theirDefaultKeysRunLeftToRight() {

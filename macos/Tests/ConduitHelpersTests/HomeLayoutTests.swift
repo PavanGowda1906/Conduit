@@ -27,11 +27,11 @@ import Testing
         #expect(side >= 350 && side <= 430)
     }
 
-    /// Nothing playing is the usual state: no big empty card in either layout.
-    @Test func withNothingPlayingThePlayerIsSlimAndTheRestMovesUp() {
-        #expect(HomeArrangement(style: .horizontal, width: 1064, hasMedia: false).player == .slimTop)
+    /// Nothing playing is the usual state: nothing says so, in either layout.
+    @Test func withNothingPlayingThereIsNoPlayerAndTheRestMovesUp() {
+        #expect(HomeArrangement(style: .horizontal, width: 1064, hasMedia: false).player == .none)
         let vertical = HomeArrangement(style: .vertical, width: 1064, hasMedia: false)
-        #expect(vertical.player == .slimSide)
+        #expect(vertical.player == .none)
         #expect(vertical.alerts == .side, "the free side column holds the alerts")
         #expect(vertical.sideWidth != nil)
     }

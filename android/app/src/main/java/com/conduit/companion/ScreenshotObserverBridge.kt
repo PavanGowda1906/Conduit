@@ -25,8 +25,11 @@ interface ScreenshotWatchPlatform {
     /** Max existing `_ID` plus the wall clock instant at which watching started. */
     fun captureBaseline(): ScreenshotBaseline
 
-    /** Finalized images indexed after the baseline id, ordered by `_ID`. */
+    /** Images indexed after the baseline id, ordered by `_ID`; one still being saved is marked `isPending`. */
     fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate>
+
+    /** The images with these ids as they are now, ordered by `_ID`; one that is gone is left out. */
+    fun lookAgain(mediaIds: Collection<Long>): List<ScreenshotCandidate>
 
     /** Scaled JPEG preview (long edge <= [HandoffCodec.PREVIEW_MAX_EDGE], <= 64 KiB). */
     fun preview(candidate: ScreenshotCandidate): ByteArray?
@@ -66,6 +69,13 @@ class ScreenshotObserverBridge(
     private var registration: AutoCloseable? = null
     private var owner: Any? = null
     private var baseline: ScreenshotBaseline? = null
+
+    /**
+     * Pictures a scan went past before they were ready: still being saved, or without a preview yet. They are
+     * asked for by id, so the scan floor moves on without them. The value is the row as it was last seen. A new
+     * map per watch; only the scan thread changes it.
+     */
+    private var unfinished = LinkedHashMap<Long, ScreenshotCandidate>()
     private var scanQueued = false
 
     @Volatile
@@ -135,6 +145,7 @@ class ScreenshotObserverBridge(
         registration = null
         owner = null
         baseline = null
+        unfinished = LinkedHashMap()
         scanQueued = false
         deduplicator.clear()
         return reg
@@ -158,12 +169,17 @@ class ScreenshotObserverBridge(
     private fun scan() {
         val baseline: ScreenshotBaseline
         val owner: Any
+        val unfinished: LinkedHashMap<Long, ScreenshotCandidate>
         synchronized(lock) {
             baseline = this.baseline ?: return
             owner = this.owner ?: return
+            unfinished = this.unfinished
         }
         val candidates = try {
-            platform.newCandidates(baseline)
+            val again = if (unfinished.isEmpty()) emptyList() else platform.lookAgain(unfinished.keys.toList())
+            // Deleted before it was finished.
+            unfinished.keys.retainAll(again.mapTo(HashSet()) { it.mediaId })
+            again + platform.newCandidates(baseline)
         } catch (_: SecurityException) {
             return
         } catch (_: RuntimeException) {
@@ -172,8 +188,20 @@ class ScreenshotObserverBridge(
         var newestId = baseline.maxMediaId
         for (candidate in candidates) {
             newestId = maxOf(newestId, candidate.mediaId)
-            if (!ScreenshotClassifier.isHandoffImage(candidate.relativePath, candidate.isPending)) continue
-            if (!ScreenshotClassifier.isNewerThanBaseline(candidate.mediaId, candidate.takenMs, baseline)) continue
+            val before = unfinished.remove(candidate.mediaId)
+            if (!ScreenshotClassifier.isHandoffImage(candidate.relativePath, isPending = false)) continue
+            // The id of one seen before was checked then; the floor has passed it since.
+            val from = if (before == null) baseline else baseline.copy(maxMediaId = 0)
+            if (candidate.isPending) {
+                if (candidate.mediaId > from.maxMediaId) unfinished[candidate.mediaId] = candidate
+                continue
+            }
+            if (!ScreenshotClassifier.isNewerThanBaseline(candidate.mediaId, candidate.takenMs, from)) continue
+            // Nothing happened to it since its preview failed.
+            if (candidate == before) {
+                unfinished[candidate.mediaId] = candidate
+                continue
+            }
             val vfsPath = candidate.vfsPath ?: continue
             if (!HandoffCodec.isHandoffImagePath(vfsPath)) continue
             try {
@@ -189,15 +217,18 @@ class ScreenshotObserverBridge(
                 null
             } catch (_: RuntimeException) {
                 null
-            } ?: continue
+            }
+            if (preview == null) {
+                unfinished[candidate.mediaId] = candidate
+                continue
+            }
             if (!HandoffCodec.isJpeg(preview) || preview.size > HandoffCodec.MAX_PREVIEW_JPEG_BYTES) continue
             // A stale scan that outlived its watcher must not consume ids in the new dedupe set.
             val stillWatching = synchronized(lock) {
                 !closed && this.owner === owner && this.baseline === baseline
             }
             if (!stillWatching) return
-            // Consume an id only once its preview is ready; the scan floor advances regardless, so
-            // an undecodable row is not retried forever.
+            // Consume an id only once its preview is ready.
             if (!deduplicator.firstSighting(candidate.mediaId)) continue
             val event = ScreenshotEvent(
                 mediaId = candidate.mediaId,
@@ -216,6 +247,9 @@ class ScreenshotObserverBridge(
                 // A closed session must never break the observer.
             }
         }
+        // Some phones leave entries behind that never get finished: only the newest few are kept.
+        while (unfinished.size > MAX_UNFINISHED) unfinished.remove(unfinished.keys.first())
+        if (newestId == baseline.maxMediaId) return
         // Move the query floor past everything this scan saw, even filtered rows. Dedupe is
         // bounded, so without this an evicted id would be emitted again on a later callback.
         synchronized(lock) {
@@ -223,6 +257,12 @@ class ScreenshotObserverBridge(
                 this.baseline = baseline.copy(maxMediaId = newestId)
             }
         }
+        // A scan reads a limited number of rows: look for more until there is nothing new.
+        scheduleScan()
+    }
+
+    private companion object {
+        const val MAX_UNFINISHED = 32
     }
 }
 
@@ -265,12 +305,15 @@ class AndroidScreenshotWatchPlatform(
         return ScreenshotBaseline(maxId, now)
     }
 
-    override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> {
+    override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> =
+        query("${MediaStore.MediaColumns._ID} > ?", arrayOf(baseline.maxMediaId.toString()))
+
+    override fun lookAgain(mediaIds: Collection<Long>): List<ScreenshotCandidate> =
+        query("${MediaStore.MediaColumns._ID} IN (${mediaIds.joinToString { "?" }})", mediaIds.map(Long::toString).toTypedArray())
+
+    private fun query(selection: String, args: Array<String>): List<ScreenshotCandidate> {
         // Android 9 has neither column: a file shows up there once it is written, and its folder is in DATA.
         val hasPending = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-        val selection = "${MediaStore.MediaColumns._ID} > ?" +
-            if (hasPending) " AND ${MediaStore.Images.Media.IS_PENDING} = 0" else ""
-        val args = arrayOf(baseline.maxMediaId.toString())
         val sort = "${MediaStore.MediaColumns._ID} ASC"
         @Suppress("DEPRECATION") // DATA is needed to map MediaStore rows onto VFS paths.
         val projection = listOfNotNull(
@@ -286,22 +329,20 @@ class AndroidScreenshotWatchPlatform(
             MediaStore.MediaColumns.DATA,
             MediaStore.Images.Media.IS_PENDING.takeIf { hasPending },
         ).toTypedArray()
+        val images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val extras = Bundle().apply {
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
                 putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
                 putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sort)
                 putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_NEW_ROWS)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
             }
-            resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, extras, null)
+            resolver.query(images, projection, extras, null)
         } else {
-            resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                args,
-                "$sort LIMIT $MAX_NEW_ROWS",
-            )
+            @Suppress("DEPRECATION") // Android 10's way to include them.
+            val uri = if (hasPending) MediaStore.setIncludePending(images) else images
+            resolver.query(uri, projection, selection, args, "$sort LIMIT $MAX_NEW_ROWS")
         }
         return cursor?.use { readRows(it) } ?: emptyList()
     }
@@ -332,7 +373,8 @@ class AndroidScreenshotWatchPlatform(
             val mimeType = normalizedMime(cursor.getString(mime), displayName)
             var imageWidth = cursor.getInt(width)
             var imageHeight = cursor.getInt(height)
-            if ((imageWidth <= 0 || imageHeight <= 0) && absolute != null) {
+            val isPending = pending >= 0 && cursor.getInt(pending) != 0
+            if ((imageWidth <= 0 || imageHeight <= 0) && absolute != null && !isPending) {
                 val bounds = boundsOf(absolute)
                 if (bounds != null) {
                     imageWidth = bounds.first
@@ -354,7 +396,7 @@ class AndroidScreenshotWatchPlatform(
                 width = imageWidth,
                 height = imageHeight,
                 takenMs = takenMs,
-                isPending = pending >= 0 && cursor.getInt(pending) != 0,
+                isPending = isPending,
             )
         }
         return rows

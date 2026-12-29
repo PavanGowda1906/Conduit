@@ -3,31 +3,21 @@
     <string name="app_name">Conduit</string>
     <string name="channel_name">Conduit connection</string>
     <string name="channel_description">Shows while your computer is linked to this phone</string>
-    <string name="notification_title">Conduit is running</string>
-    <string name="notification_text">Waiting for your computer over USB</string>
-    <string name="notification_text_wireless">Waiting for your computer (USB &amp; encrypted Wi-Fi)</string>
-    <string name="notification_text_bind_failing">Can\'t open port 27777 · retrying</string>
-    <string name="notification_text_paused">Disconnected · your computer can\'t connect until you tap Reconnect</string>
-    <string name="notification_text_paused_minutes">Disconnected · your computer can reconnect in %1$d min</string>
     <string name="action_reconnect">Reconnect</string>
     <string name="listener_label">Conduit notification relay</string>
 
 
-    <string name="notif_restricted_hint">If Android shows \"Restricted setting\": open App info, tap the ⋮ menu (top right) and choose \"Allow restricted settings\", then come back and enable Notification access. Android 15 and 16 apply this to apps installed outside an app store, and the ⋮ option only appears after you have tried to enable access once.</string>
 
 
 
     <string name="battery_autostart_hint">If your phone still closes Conduit in the background, look in its battery settings for auto-start or background activity and allow Conduit there.</string>
     <string name="makers_saver_hint">This phone has a battery saver of its own. It may close Conduit until you allow it there:</string>
 
-    <string name="notification_ringing_title">Ringing this phone</string>
-    <string name="notification_ringing_text">Your computer is playing the Find My Phone alarm</string>
     <string name="action_stop_ringing">Stop ringing</string>
-    <string name="notification_camera_text">Your computer is using this phone\'s camera</string>
     <string name="action_stop_camera">Stop camera</string>
 
     <string name="call_description">Lets your computer show whether a call is ringing or active, and answer or end it. Only the call state is shared: never numbers, contacts, audio or history. Off by default.</string>
-    <string name="call_unsupported">This device has no telephony hardware.</string>
+    <string name="call_unsupported">This device can\'t make phone calls.</string>
     <string name="call_off">Off. Nothing about calls is shared.</string>
 
     <string name="desktop_title">Conduit Desktop</string>
@@ -37,18 +27,17 @@
     <string name="desktop_icons_arrange">Arrange icons by name</string>
 
 
-    <string name="usb_pair_notice_title">Paired over USB</string>
-    <string name="usb_pair_notice_text">%1$s is now trusted and connects by itself over USB or Wi-Fi.</string>
+    <string name="usb_pair_notice_title">Paired by cable</string>
+    <string name="usb_pair_notice_text">%1$s is now trusted and connects by itself, by cable or Wi-Fi.</string>
     <string name="usb_pair_notice_replaced">%1$s replaced the previous computer. You can unpair it in Conduit.</string>
-    <string name="qr_pair_title">Scan computer QR to pair</string>
-    <string name="qr_pair_scanning">Point camera at the QR code on your computer…</string>
-    <string name="qr_pair_camera_denied">Camera permission is needed to scan QR codes. You can still paste the pairing code below.</string>
+    <string name="qr_pair_title">Pair with your computer</string>
+    <string name="qr_pair_scanning">Point the camera at the code on your computer…</string>
+    <string name="qr_pair_camera_denied">To scan the code, Conduit needs the camera. You can also paste the code below.</string>
     <string name="qr_pair_no_camera">No camera available. Paste the pairing code below.</string>
     <string name="qr_pair_camera_error">Camera error. Paste the pairing code below.</string>
-    <string name="qr_pair_connecting">Verifying computer identity and deriving encrypted key…</string>
-    <string name="qr_pair_reverse">Your computer is on another network. Waiting for it to find this phone over Bluetooth…</string>
+    <string name="qr_pair_connecting">Connecting securely…</string>
+    <string name="qr_pair_reverse">Can\'t reach the computer directly. Waiting for it to find this phone over Bluetooth…</string>
     <string name="qr_pair_success">Paired with %1$s and enabled encrypted Wi-Fi.</string>
-    <string name="qr_pair_failed">Pairing failed: %1$s</string>
     <string name="qr_pair_try_again">Try again</string>
     <string name="qr_pair_replace_title">Replace the current pairing?</string>
     <string name="qr_pair_replace_text">This phone is already paired with a computer. Pairing with this code removes that pairing, and the old computer can no longer connect.</string>
@@ -59,31 +48,53 @@
     <string name="permission_settings_storage">Files are blocked for Conduit. Turn on Storage (or Files and media) in App info › Permissions.</string>
     <string name="permission_settings_camera">Camera is blocked for Conduit. Turn it on in App info › Permissions.</string>
     <string name="permission_settings_notifications">Notifications are blocked for Conduit. Turn them on in App info › Notifications.</string>
-    <string name="permission_settings_phone">Phone access is blocked for Conduit. Turn it on in App info › Permissions to use Call awareness.</string>
+    <string name="permission_settings_phone">Phone access is blocked for Conduit. Turn it on in App info › Permissions to use Calls.</string>
     <string name="handoff_channel_name">Handoff from computer</string>
     <string name="handoff_link_title">Open link from your computer</string>
     <string name="handoff_file_title">File from your computer</string>
     <string name="share_target_label">Send to computer</string>
     <string name="share_sent">Sent to your computer</string>
     <string name="share_failed">Couldn\u2019t send to your computer</string>
+    <string name="share_part_sent">%1$d of %2$d files sent</string>
+    <string name="share_waiting">Waiting for the computer</string>
+    <string name="share_cancel">Cancel</string>
+    <string name="share_cancelled">Stopped. %1$d of %2$d files sent</string>
+    <plurals name="share_left_unreadable">
+        <item quantity="one">%d file couldn\u2019t be read.</item>
+        <item quantity="other">%d files couldn\u2019t be read.</item>
+    </plurals>
+    <plurals name="share_left_too_large">
+        <item quantity="one">%d file is larger than 4 GB.</item>
+        <item quantity="other">%d files are larger than 4 GB.</item>
+    </plurals>
+    <plurals name="share_left_no_space">
+        <item quantity="one">%d file needs more free space on this phone.</item>
+        <item quantity="other">%d files need more free space on this phone.</item>
+    </plurals>
+    <plurals name="share_left_cut_off">
+        <item quantity="one">%d file wasn\u2019t sent: the connection to your computer ended.</item>
+        <item quantity="other">%d files weren\u2019t sent: the connection to your computer ended.</item>
+    </plurals>
+    <plurals name="share_left_refused">
+        <item quantity="one">Your computer didn\u2019t take %d file.</item>
+        <item quantity="other">Your computer didn\u2019t take %d files.</item>
+    </plurals>
     <string name="share_nothing">Nothing to send</string>
-    <string name="share_not_connected">Conduit isn\u2019t connected to your computer. Pair via QR, then try again.</string>
     <string name="tile_clipboard_label">Clipboard to computer</string>
     <string name="tile_clipboard_ready">Tap to send</string>
     <string name="tile_clipboard_offline">Computer not connected</string>
     <string name="tile_files_label">Files to computer</string>
     <string name="tile_files_ready">Tap to pick files</string>
-    <string name="send_files_sent">Sent. Your computer is saving them to Downloads/Conduit.</string>
+    <string name="send_files_sent">Sent to Downloads/Conduit on your computer</string>
     <string name="send_files_no_picker">No file picker is available on this phone</string>
     <plurals name="send_files_sending">
         <item quantity="one">Sending %d file to your computer\u2026</item>
         <item quantity="other">Sending %d files to your computer\u2026</item>
     </plurals>
-    <string name="action_send_clipboard">Send Clipboard to computer</string>
+    <string name="action_send_clipboard">Send clipboard</string>
     <string name="clipboard_push_sent">Clipboard sent to your computer</string>
     <string name="clipboard_push_empty">Clipboard has no text</string>
     <string name="clipboard_push_too_large">Clipboard text is too large</string>
-    <string name="clipboard_push_not_connected">Conduit isn\u2019t connected to your computer</string>
     <string name="media_channel_name">Screen &amp; camera requests from computer</string>
     <string name="media_mirror_prompt_title">Your computer wants to mirror this screen</string>
     <string name="media_mirror_prompt_text">Tap to choose what to share. Video stays end-to-end encrypted.</string>
@@ -91,6 +102,6 @@
     <string name="media_camera_prompt_text">Tap to start encrypted camera streaming to your computer.</string>
     <string name="input_service_label">Conduit Input</string>
     <string name="input_service_description">Lets your paired computer tap, swipe, scroll, type into the text field you have open, and press Back, Home or Recents on this phone, only while it is mirroring this screen over Conduit\u2019s encrypted connection. It cannot read what is on screen, and what you type is never stored. Leave it off for view-only mirroring.</string>
-    <string name="wireless_media_description">Your computer can show this phone\u2019s camera or screen over the encrypted tunnel without USB. Android asks you every time screen mirroring starts.</string>
-    <string name="wireless_media_input_disclosure">Optional. Turning on Conduit Input lets the computer send taps, swipes and Back/Home/Recents to this phone while mirroring. It reads no screen content and works only for your paired computer.</string>
+    <string name="wireless_media_description">Your computer can show this phone\u2019s camera or screen over Wi-Fi, encrypted. When Conduit shares the screen itself, Android asks you every time.</string>
+    <string name="wireless_media_input_disclosure">Optional. In Android\u2019s list it is called Conduit Input. Your computer can then tap, swipe and press Back, Home or Recents here while it shows this screen. It reads no screen content and works only for your paired computer.</string>
 </resources>

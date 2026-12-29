@@ -54,9 +54,9 @@ impl Op {
     pub fn label(self) -> &'static str {
         match self {
             Op::Enabling => "Turning on…",
-            Op::Arming => "Arming…",
+            Op::Arming => "Turning on…",
             Op::Connecting => "Connecting…",
-            Op::Disarming => "Disarming…",
+            Op::Disarming => "Turning off…",
         }
     }
 }
@@ -127,19 +127,14 @@ impl StatusInputs {
         self.can_toggle() && (self.is_armed() || (self.port_may_be_open() && self.adb_reachable()))
     }
 
-    /// The Arm button's text.
+    /// The text of the button that turns it on.
     pub fn arm_label(&self) -> &'static str {
-        match (self.needs_rearm(), self.arms_over_wifi()) {
-            (true, true) => "Re-arm over Wi-Fi",
-            (true, false) => "Re-arm via USB",
-            (false, true) => "Arm over Wi-Fi",
-            (false, false) => "Arm via USB",
-        }
+        if self.needs_rearm() { "Turn on again" } else { "Turn on" }
     }
 
-    /// Why Arm is unavailable, for its tooltip.
-    pub fn arm_tooltip(&self) -> Option<&'static str> {
-        (!self.usb_attached && !self.arms_over_wifi()).then_some("Plug the phone in once")
+    /// Paused until it is turned on again or the phone is plugged in; the switch stays on.
+    pub fn disarm_label(&self) -> &'static str {
+        if self.is_armed() { "Pause" } else { "Close the port" }
     }
 
     pub fn label(&self) -> String {
@@ -148,128 +143,129 @@ impl StatusInputs {
         }
         if self.bridge_ready && !self.tunnel_active {
             // The bridge outlives a short control-tunnel reconnect (BRIDGE_HOLD).
-            return "Connected · encrypted".into();
+            return "On, encrypted".into();
         }
         if !self.tunnel_active {
-            return "Phone offline".into();
+            return "Phone not connected".into();
         }
         if !self.supported {
-            return if self.peer_known { "Update phone app" } else { "Checking phone…" }.into();
+            return if self.peer_known { "Update Conduit on the phone" } else { "Checking the phone…" }.into();
         }
         if self.bridge_ready {
-            return "Connected · encrypted".into();
+            return "On, encrypted".into();
         }
         if !self.enabled {
             return if self.port_may_be_open() { "Off on phone" } else { "Off" }.into();
         }
-        if let Some(p) = self.armed_port {
-            return format!("Armed · port {p}");
+        if self.armed_port.is_some() {
+            return "Ready without the cable".into();
         }
         if self.needs_rearm() {
-            return if self.usb_attached || self.arms_over_wifi() { "Ready to re-arm" } else { "Re-arm needed" }.into();
+            return if self.usb_attached || self.arms_over_wifi() { "Can turn on again" } else { "Needs the cable once" }.into();
         }
-        if self.usb_attached || self.arms_over_wifi() { "Ready to arm" } else { "Needs cable once" }.into()
+        if self.user_disarmed {
+            return "Paused".into();
+        }
+        if self.usb_attached || self.arms_over_wifi() { "Can turn on" } else { "Needs the cable once" }.into()
     }
 
     pub fn detail(&self) -> &'static str {
         if self.bridge_ready && !self.tunnel_active {
-            return "The phone's control link is reconnecting; scrcpy keeps running through the encrypted bridge.";
+            return "The phone is connecting again. What is open keeps running.";
         }
         if !self.tunnel_active {
-            return "Connect your phone to set up Wireless scrcpy.";
+            return "Connect your phone first.";
         }
         if !self.supported {
             return if self.peer_known {
-                "Update Conduit on the phone to use stock scrcpy over Wi-Fi."
+                "Update Conduit on the phone to use this."
             } else {
-                "Waiting for the phone to say hello…"
+                "Waiting for the phone…"
             };
         }
         if self.bridge_ready {
-            return "Mirror, PC Mode, App Windows and Camera run through the encrypted bridge.";
+            return "The phone's screen, PC Mode, apps and the camera work without the cable.";
         }
         if !self.enabled {
             if self.port_may_be_open() {
                 return if self.adb_reachable() {
-                    "Turned off on the phone. Use Disarm to close the phone's adb port now."
+                    "Turned off on the phone, but its debugging port is still open."
                 } else {
-                    "Turned off on the phone. Its adb port stays open until you plug in and disarm, or the phone restarts."
+                    "Turned off on the phone. Its debugging port stays open until you plug in and close it here, or the phone restarts."
                 };
             }
             return if self.known_phone && !self.cable_only {
-                "Stock scrcpy over Wi-Fi, end-to-end encrypted. Turn it on and it arms over Wireless debugging, or with the cable."
+                "The phone's screen, PC Mode, apps and the camera without the cable, encrypted from end to end."
             } else {
-                "Stock scrcpy over Wi-Fi, end-to-end encrypted. Plug the phone in once and it arms by itself."
+                "The phone's screen, PC Mode, apps and the camera without the cable, encrypted from end to end. Plug in the cable once to set it up."
             };
         }
         if self.needs_rearm() {
             return if self.usb_attached {
-                "The phone restarted, so its adb port closed. Re-arming over USB…"
+                "The phone restarted. Turning it on again over the cable…"
             } else if self.cable_only {
-                "The phone restarted, so its adb port closed. Plug it in for a few seconds to arm it again."
+                "The phone restarted. Plug in the cable for a few seconds to turn it on again."
             } else {
-                "The phone restarted, so its adb port closed. Conduit re-arms it over Wireless debugging once the phone is on Wi-Fi, or plug it in for a few seconds."
+                "The phone restarted. It turns on again once the phone is on Wi-Fi, or when you plug in the cable for a few seconds."
             };
         }
         if self.is_armed() {
             return if self.usb_attached {
-                "Armed. Unplug the cable and scrcpy continues over encrypted Wi-Fi."
+                "Ready. You can unplug the cable now."
             } else {
-                "Armed. Waiting for the phone on Wi-Fi…"
+                "Ready. Waiting for the phone on Wi-Fi…"
             };
         }
         if self.user_disarmed {
             return if self.usb_attached {
-                "Disarmed. Press Arm to turn it on again."
-            } else if self.arms_over_wifi() && self.cable_only {
-                "Disarmed. Press Arm to turn it on again, no cable needed."
+                "Paused."
             } else if self.arms_over_wifi() {
-                "Disarmed. Press Arm to turn it on again over Wireless debugging, no cable needed."
+                "Paused. Turning it on again needs no cable."
             } else {
-                "Disarmed. Plug the phone in to turn it on again."
+                "Paused. Plug in the cable to turn it on again."
             };
         }
         if self.usb_attached {
-            "Plugged in: arming by itself…"
+            "Plugged in. It turns on by itself…"
         } else if self.arms_over_wifi() {
-            "Arms over Wireless debugging on this network, no cable needed. Keep Wireless debugging on (with \"Always allow on this network\") in the phone's Developer options."
+            "Needs no cable on this network. Keep Wireless debugging on in the phone's Developer options, with \"Always allow on this network\"."
         } else {
-            "Plug the phone in once and it arms by itself, on port 5555 shared with Shizuku."
+            "Plug in the cable once. It turns on by itself, and stays on without it."
         }
     }
 
     /// Why Mirror, PC Mode, App windows and Camera don't run without a cable right now, and what brings them back.
     pub fn route_hint(&self) -> &'static str {
         if matches!(self.busy, Some(Op::Arming | Op::Connecting | Op::Enabling)) {
-            return "Turning on scrcpy over Wi-Fi…";
+            return "Turning on Screen over Wi-Fi…";
         }
         if !self.tunnel_active {
             return "Connect your phone first";
         }
         if !self.supported {
-            return if self.peer_known { "Update Conduit on the phone to use scrcpy over Wi-Fi" } else { "Waiting for the phone…" };
+            return if self.peer_known { "Update Conduit on the phone to use this over Wi-Fi" } else { "Waiting for the phone…" };
         }
         if !self.enabled {
             return if self.switched_off || self.arms_over_wifi() {
-                "Turn on Wireless scrcpy in Settings"
+                "Turn on Screen over Wi-Fi in Settings"
             } else {
-                "Plug the phone in once to turn on scrcpy over Wi-Fi"
+                "Plug in the cable once to use this over Wi-Fi"
             };
         }
         if self.is_armed() {
-            return "Connecting scrcpy over the encrypted link…";
+            return "Connecting over Wi-Fi…";
         }
         if self.arms_over_wifi() {
             return if self.user_disarmed && !self.needs_rearm() {
-                "Disarmed: press Arm in Settings to turn scrcpy on over Wi-Fi"
+                "Turn on Screen over Wi-Fi in Settings"
             } else {
-                "Arming over Wireless debugging: keep it on in the phone's Developer options"
+                "Turning on: keep Wireless debugging on in the phone's Developer options"
             };
         }
         if self.needs_rearm() {
-            "Your phone restarted: plug it in for a few seconds to turn scrcpy back on"
+            "Your phone restarted: plug in the cable for a few seconds"
         } else {
-            "Plug the phone in once to turn on scrcpy over Wi-Fi"
+            "Plug in the cable once to use this over Wi-Fi"
         }
     }
 }
@@ -312,13 +308,13 @@ pub fn message(e: &ConduitError) -> String {
         ConduitError::NotConnected => "The phone isn't connected.".into(),
         ConduitError::Timeout => "The phone didn't answer in time.".into(),
         ConduitError::Remote { status: 409 } => {
-            "Wireless scrcpy is turned off on the phone. Turn it on in the Conduit app on the phone.".into()
+            "Screen over Wi-Fi is turned off on the phone. Turn it on in Conduit there.".into()
         }
-        ConduitError::Remote { status: 404 } => "Update Conduit on the phone to use Wireless scrcpy.".into(),
-        ConduitError::Remote { status: 503 } => "Wireless scrcpy isn't available on the phone.".into(),
+        ConduitError::Remote { status: 404 } => "Update Conduit on the phone to use Screen over Wi-Fi.".into(),
+        ConduitError::Remote { status: 503 } => "Screen over Wi-Fi isn't available on the phone.".into(),
         ConduitError::Remote { status } => format!("The phone answered with status {status}."),
         ConduitError::InvalidArgument { reason } => format!("Invalid setting: {reason}."),
-        other => format!("Wireless scrcpy failed: {other}"),
+        other => format!("Screen over Wi-Fi didn't work: {other}"),
     }
 }
 
@@ -508,6 +504,11 @@ impl Wireless {
 
     pub fn notice(&self) -> Option<String> {
         self.notice.borrow().clone()
+    }
+
+    /// The serial number of the phone behind the bridge.
+    pub fn armed_serial_no(&self) -> Option<String> {
+        self.prefs.borrow().armed_serial_no.clone()
     }
 
     pub fn idle_auto_disarm(&self) -> IdleAutoDisarm {
@@ -830,7 +831,7 @@ impl Wireless {
 
     /// Tells the phone to forward to the shared port and lets the bridge prove that adbd listens there.
     async fn arm_on_the_open_port(self: Rc<Self>, c: Arc<ConduitClient>) -> Result<(), NoBridge> {
-        let host = self.wifi_host.borrow().clone().ok_or("The phone left Wi-Fi while arming.")?;
+        let host = self.wifi_host.borrow().clone().ok_or("The phone left Wi-Fi meanwhile.")?;
         if !self.info.get().enabled {
             let c1 = Arc::clone(&c);
             let info = self.call(async move { c1.adb_bridge_set_enabled(true).await }).await.map_err(|e| message(&e))?;
@@ -943,16 +944,16 @@ impl Wireless {
         self.last_activity.set(Instant::now());
         if !over_wifi {
             *self.notice.borrow_mut() = Some(if kept {
-                format!("Armed on port {port}, shared with Shizuku. It comes back after a phone restart, so no cable is needed again.")
+                "Screen over Wi-Fi is on. You can unplug the cable. It comes back by itself after the phone restarts.".to_owned()
             } else {
-                format!("Armed on port {port}, shared with Shizuku. Unplug the cable to keep using scrcpy over encrypted Wi-Fi; after a phone restart, plug in once.")
+                "Screen over Wi-Fi is on. You can unplug the cable. After the phone restarts, plug in once.".to_owned()
             });
             return Ok(());
         }
         // `adb tcpip` dropped the Wireless debugging link; the bridge's own `ro.serialno` check
         // proves the port took. adbd needs a moment to listen again.
         *self.wifi_adb.borrow_mut() = None;
-        let host = self.wifi_host.borrow().clone().ok_or("The phone left Wi-Fi while arming.")?;
+        let host = self.wifi_host.borrow().clone().ok_or("The phone left Wi-Fi meanwhile.")?;
         let mut last = String::new();
         for attempt in 0..3u64 {
             glib::timeout_future(Duration::from_millis(1500 + 1500 * attempt)).await;
@@ -961,14 +962,13 @@ impl Wireless {
             }
             match Rc::clone(&self).connect_bridge(Arc::clone(&c), host.clone()).await {
                 Ok(()) => {
-                    *self.notice.borrow_mut() =
-                        Some(format!("Armed on port {port} over Wi-Fi. scrcpy runs through the encrypted bridge."));
+                    *self.notice.borrow_mut() = Some("Screen over Wi-Fi is on.".to_owned());
                     return Ok(());
                 }
                 Err(e) => last = e.text(),
             }
         }
-        Err(format!("Armed on port {port}, but the bridge didn't answer yet ({last}). Conduit keeps retrying."))
+        Err(format!("The phone doesn't answer over Wi-Fi yet ({last}). Conduit keeps trying."))
     }
 
     /// The phone stops forwarding and forgets the port. The shared 5555 stays open for Shizuku; an
@@ -1040,9 +1040,9 @@ impl Wireless {
         self.save_prefs();
         let notice = match port {
             PortAfterDisarm::Closed => None,
-            PortAfterDisarm::Shared => Some("The phone stopped forwarding. adb stays on port 5555 for Shizuku."),
+            PortAfterDisarm::Shared => Some("Screen over Wi-Fi is off. The debugging port stays open for Shizuku."),
             PortAfterDisarm::StillOpen => Some(
-                "The phone stopped forwarding, but its adb port stays open until the phone restarts or you disarm with the cable plugged in.",
+                "Screen over Wi-Fi is off, but the phone's debugging port stays open until it restarts, or you turn this off with the cable plugged in.",
             ),
         };
         if let Some(text) = notice {
@@ -1189,7 +1189,7 @@ impl Wireless {
 
     async fn connect_bridge(self: Rc<Self>, c: Arc<ConduitClient>, host: String) -> Result<(), NoBridge> {
         let adb = self.ctx.adb().ok_or("adb was not found")?;
-        let expected = self.prefs.borrow().armed_serial_no.clone().ok_or("Arm Wireless scrcpy with the cable first.")?;
+        let expected = self.prefs.borrow().armed_serial_no.clone().ok_or("Turn on Screen over Wi-Fi with the cable first.")?;
         let c1 = Arc::clone(&c);
         let port = self.call(async move { c1.start_adb_bridge().await }).await.map_err(|e| message(&e))?;
         let serial = Serial::bridge(port).map_err(|_| "The bridge picked an unusable port.".to_owned())?;
@@ -1605,26 +1605,26 @@ mod tests {
     #[test]
     fn labels_follow_the_macos_order() {
         let mut s = StatusInputs::default();
-        assert_eq!(s.label(), "Phone offline");
+        assert_eq!(s.label(), "Phone not connected");
         s.tunnel_active = true;
-        assert_eq!(s.label(), "Checking phone…");
+        assert_eq!(s.label(), "Checking the phone…");
         s.peer_known = true;
-        assert_eq!(s.label(), "Update phone app");
+        assert_eq!(s.label(), "Update Conduit on the phone");
         let mut s = base();
         assert_eq!(s.label(), "Off");
         s.remembered_port = true;
         s.port_is_ours = true;
         assert_eq!(s.label(), "Off on phone");
         s.enabled = true;
-        assert_eq!(s.label(), "Re-arm needed");
+        assert_eq!(s.label(), "Needs the cable once");
         s.usb_attached = true;
-        assert_eq!(s.label(), "Ready to re-arm");
+        assert_eq!(s.label(), "Can turn on again");
         s.armed_port = Some(50123);
-        assert_eq!(s.label(), "Armed · port 50123");
+        assert_eq!(s.label(), "Ready without the cable");
         s.bridge_ready = true;
-        assert_eq!(s.label(), "Connected · encrypted");
+        assert_eq!(s.label(), "On, encrypted");
         s.busy = Some(Op::Disarming);
-        assert_eq!(s.label(), "Disarming…");
+        assert_eq!(s.label(), "Turning off…");
     }
 
     #[test]
@@ -1666,10 +1666,9 @@ mod tests {
     fn wireless_debugging_arms_without_the_cable() {
         let mut s = base();
         s.enabled = true;
-        assert_eq!(s.label(), "Needs cable once");
-        assert_eq!(s.arm_label(), "Arm via USB");
-        assert!(s.arm_tooltip().is_some());
-        assert!(s.detail().contains("arms by itself"));
+        assert_eq!(s.label(), "Needs the cable once");
+        assert_eq!(s.arm_label(), "Turn on");
+        assert!(s.detail().contains("turns on by itself"));
         s.known_phone = true;
         assert!(!s.can_arm(), "the phone isn't on this network");
         s.on_wifi = true;
@@ -1678,15 +1677,14 @@ mod tests {
         (s.known_phone, s.on_wifi) = (false, false);
         s.wifi_adb = true;
         assert!(s.can_arm());
-        assert_eq!(s.label(), "Ready to arm");
-        assert_eq!(s.arm_label(), "Arm over Wi-Fi");
-        assert_eq!(s.arm_tooltip(), None);
+        assert_eq!(s.label(), "Can turn on");
+        assert_eq!(s.arm_label(), "Turn on");
         s.remembered_port = true;
-        assert_eq!(s.label(), "Ready to re-arm");
-        assert_eq!(s.arm_label(), "Re-arm over Wi-Fi");
+        assert_eq!(s.label(), "Can turn on again");
+        assert_eq!(s.arm_label(), "Turn on again");
         // The cable wins when both are there.
         s.usb_attached = true;
-        assert_eq!(s.arm_label(), "Re-arm via USB");
+        assert_eq!(s.arm_label(), "Turn on again");
         // Switch off on the phone with the port maybe open: Wireless debugging can disarm too.
         let mut s = base();
         s.remembered_port = true;
@@ -1706,7 +1704,7 @@ mod tests {
                 assert!(!s.route_hint().contains("Wireless debugging"), "{}", s.route_hint());
             }
         }
-        assert_eq!(StatusInputs { cable_only: true, on_wifi: true, known_phone: true, enabled: true, ..base() }.label(), "Needs cable once");
+        assert_eq!(StatusInputs { cable_only: true, on_wifi: true, known_phone: true, enabled: true, ..base() }.label(), "Needs the cable once");
     }
 
     #[test]
@@ -1717,16 +1715,16 @@ mod tests {
             s.route_hint()
         };
         assert_eq!(hint(&|s| s.tunnel_active = false), "Connect your phone first");
-        assert_eq!(hint(&|_| {}), "Plug the phone in once to turn on scrcpy over Wi-Fi");
-        assert_eq!(hint(&|s| s.switched_off = true), "Turn on Wireless scrcpy in Settings");
-        assert_eq!(hint(&|s| s.busy = Some(Op::Arming)), "Turning on scrcpy over Wi-Fi…");
+        assert_eq!(hint(&|_| {}), "Plug in the cable once to use this over Wi-Fi");
+        assert_eq!(hint(&|s| s.switched_off = true), "Turn on Screen over Wi-Fi in Settings");
+        assert_eq!(hint(&|s| s.busy = Some(Op::Arming)), "Turning on Screen over Wi-Fi…");
         let away = |s: &mut StatusInputs| (s.enabled, s.on_wifi, s.known_phone) = (true, true, true);
-        assert!(hint(&away).starts_with("Arming over Wireless debugging"));
+        assert!(hint(&away).starts_with("Turning on: keep Wireless debugging on"));
         assert!(hint(&|s| {
             away(s);
             s.user_disarmed = true;
         })
-        .starts_with("Disarmed"));
+        .starts_with("Turn on Screen over Wi-Fi"));
         let restarted = |s: &mut StatusInputs| (s.enabled, s.remembered_port) = (true, true);
         assert!(hint(&restarted).starts_with("Your phone restarted"));
         assert!(hint(&|s| (s.enabled, s.armed_port) = (true, Some(5555))).starts_with("Connecting"));
@@ -1741,7 +1739,7 @@ mod tests {
         assert!(!s.detail().contains("stays open"));
         // After a phone restart it is armed again like any other.
         let s = StatusInputs { enabled: true, ..s };
-        assert_eq!(s.label(), "Ready to re-arm");
+        assert_eq!(s.label(), "Can turn on again");
     }
 
     #[test]
@@ -1759,8 +1757,8 @@ mod tests {
         assert!(!bridge_kept(true, false, true, false, &armed, None), "phone moved to another address");
         // The status text stays honest while held.
         let s = StatusInputs { bridge_ready: true, enabled: true, armed_port: Some(50000), ..StatusInputs::default() };
-        assert_eq!(s.label(), "Connected · encrypted");
-        assert!(s.detail().contains("reconnecting"));
+        assert_eq!(s.label(), "On, encrypted");
+        assert!(s.detail().contains("connecting again"));
     }
 
     #[test]

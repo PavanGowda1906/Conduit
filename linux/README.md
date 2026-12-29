@@ -17,7 +17,7 @@ Status: **preview**. Arch Linux is the first-class target. Each release also has
 - The pairing secret goes into the Secret Service (GNOME Keyring, KWallet or KeePassXC). If none is running, it
   goes into a file that only you can read (`0600`) under `$XDG_DATA_HOME/conduit`, and the app tells you so.
 - Every ADB command addresses one validated phone (`adb -s <serial>`). Other ADB devices, such as development
-  boards, are never touched. Wireless scrcpy shares TCP port 5555 with Shizuku
+  boards, are never touched. Screen over Wi-Fi (wireless scrcpy) shares TCP port 5555 with Shizuku
   and leaves it open.
 
 ## Install
@@ -251,11 +251,16 @@ Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland an
 doesn't let apps watch the clipboard, so there text copied on the computer isn't sent to the phone by itself; text
 from the phone still arrives.
 
+In the Mirror and PC Mode, Ctrl+V also brings a copied picture or copied files to the app that is open on the phone, and so
+does dropping files there. A picture goes into the text field if the app takes one; otherwise, and for other files, the
+app's own "send to" page opens. Files are also kept in *Download/Conduit* on the phone; APK files are installed after a
+question.
+
 Remote PC shows this screen on the phone with `grim` on Hyprland and Sway, by itself on X11, and through the desktop's
 own screen sharing on GNOME and KDE: that asks you first and needs `gst-plugin-pipewire` (Arch), `pipewire-gstreamer`
 (Fedora) or `gstreamer1.0-pipewire` (Debian, Ubuntu). The phone's pointer and keyboard work without setup on Hyprland
 and Sway. On GNOME and KDE they go through the desktop's own remote control, with no access to `/dev/uinput`: when you
-turn on "Allow this phone to control this computer", the desktop asks once, for the pointer, the keyboard and the screen
+turn on "Let this phone control this computer", the desktop asks once, for the pointer, the keyboard and the screen
 together. Turning it off takes that back. Only a desktop without such a portal needs a writable `/dev/uinput` or ydotool.
 
 ## Mouse, games and controllers

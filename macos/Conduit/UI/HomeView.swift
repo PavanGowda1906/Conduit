@@ -2,9 +2,9 @@ import ConduitHelpers
 import ConduitScrcpy
 import SwiftUI
 
-/// PixelOS Home dashboard: the phone's name and state, Now Playing (across the top or tall at the
-/// side, `PlayerStyle`), six Quick Controls, Recent Alerts, and the Screenshot Handoff, Clipboard
-/// and Storage cards.
+/// Home: the phone's name and state, and below it what `HomePage` says. Connected that is Now Playing (across the
+/// top or tall at the side, `PlayerStyle`) while something plays, the quick controls, recent alerts, and the cards for
+/// screenshots, clipboard and storage.
 struct HomeView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -17,45 +17,46 @@ struct HomeView: View {
     @State private var showingSendSheet = false
     @State private var dropTargeted = false
     @State private var showsMoreControls = false
+    /// The link broke off while something played: the player stays as long as the page does.
+    @State private var keepsPlayer = false
     @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
     @AppStorage(DefaultsKey.homePlayerStyle.rawValue) private var savedPlayerStyle: String?
 
     var body: some View {
+        let page = env.homePage
         ScrollView {
             VStack(alignment: .leading, spacing: HomeArrangement.sectionSpacing) {
                 headerBar
 
-                if let err = env.tunnel.lastError ?? env.telemetry.lastError ?? env.phoneSound.problem, !err.isEmpty {
-                    statusBanner(err)
-                }
+                if let problem = problem(on: page) { statusBanner(problem) }
 
-                ForEach(HomeNotice.all(isConnected: env.tunnel.state == .active, cable: env.tunnel.cable,
-                                       alertsBlocked: env.notifications.accessIsOff,
-                                       allFilesAccess: env.notifications.permissions?.allFilesAccess)) { notice in
-                    HomeNoticeRow(notice: notice) { env.commands.showSettings(.permissions) }
-                }
-
-                if showsCalls, let call = env.telemetry.call, call.enabled, call.phase != .idle {
+                if page == .connected, showsCalls, let call = env.telemetry.call, call.enabled, call.phase != .idle {
                     callCard(call)
                 }
 
+                ForEach(HomeNotice.all(isConnected: page == .connected, cable: env.tunnel.cable,
+                                       alertsBlocked: env.notifications.accessIsOff,
+                                       allFilesAccess: env.notifications.permissions?.allFilesAccess,
+                                       screen: env.screenNeed)) { notice in
+                    HomeNoticeRow(notice: notice) { env.commands.showSettings($0) }
+                }
+
                 Observing(env.firstSteps.ready) { ready in
-                    if ready.isOpen {
+                    // Away it only asks for the cable, as the page itself does.
+                    if ready.isOpen, page == .connected || ready.isBusy || env.adbReachable {
                         PhoneReadyCard(ready: ready, phone: env.pairing.pairedDeviceName ?? "",
                                        calls: env.telemetry.call.flatMap { $0.supported ? $0.enabled && $0.permissionGranted : nil })
                     }
                 }
 
-                if isNew {
-                    FirstStepsView(guide: env.firstSteps, autoConnect: env.autoConnect)
-                } else {
-                    // Only whether something plays changes the layout (Task 11): not every track.
-                    Observing(env.telemetry.mediaPresence) { presence in
-                        dashboard(HomeArrangement(style: PlayerStyle(saved: savedPlayerStyle), width: containerWidth,
-                                                  hasMedia: presence.hasMedia))
-                    }
+                switch page {
+                case .loading: EmptyView()
+                case .guide: FirstStepsView(guide: env.firstSteps, autoConnect: env.autoConnect)
+                case .away: PhoneAwayView().transition(arrival)
+                case .connected: connected.transition(arrival)
                 }
             }
+            .animation(PixelMotion.defaultSpatial, value: page)
             // Behind the content, not a row in it: a zero-height row would double the spacing.
             .background {
                 GeometryReader { proxy in
@@ -110,6 +111,28 @@ struct HomeView: View {
     @State private var containerWidth: CGFloat = 1064
     @State private var viewportHeight: CGFloat = 712
 
+    /// The new page slides in a little; the old one is gone at once, or the two would lie over each other.
+    private var arrival: AnyTransition {
+        .asymmetric(insertion: PixelMotion.reduceMotion ? .opacity : .offset(y: 12).combined(with: .opacity), removal: .identity)
+    }
+
+    /// Only whether something plays changes the layout (Task 11): not every track.
+    private var connected: some View {
+        Observing(env.telemetry.mediaPresence) { presence in
+            let isActive = env.tunnel.state == .active
+            dashboard(HomeArrangement(style: PlayerStyle(saved: savedPlayerStyle), width: containerWidth,
+                                      hasMedia: presence.hasMedia || keepsPlayer))
+                .task(id: [presence.hasMedia, isActive]) {
+                    if presence.hasMedia { return keepsPlayer = true }
+                    guard isActive else { return }
+                    // The phone may be on its way out, or just back and about to say what plays.
+                    try? await Task.sleep(for: .seconds(1))
+                    if !Task.isCancelled { keepsPlayer = false }
+                }
+                .onDisappear { keepsPlayer = false }
+        }
+    }
+
     @ViewBuilder
     private func dashboard(_ home: HomeArrangement) -> some View {
         // A real stack, not a `Group`: a group hands the animation to each child, and then a player
@@ -133,7 +156,6 @@ struct HomeView: View {
                             nowPlayingCard(isTall: true)
                                 .frame(maxHeight: HomeArrangement.tallPlayerHeight(viewport: viewportHeight))
                         } else {
-                            nothingPlayingRow
                             recentAlerts(home.alerts)
                         }
                     }
@@ -146,8 +168,6 @@ struct HomeView: View {
                 if home.player == .top {
                     nowPlayingCard(isTall: false)
                         .frame(height: HomeArrangement.playerHeight(viewport: viewportHeight))
-                } else {
-                    nothingPlayingRow
                 }
                 quickControlsSection(columns: home.tileColumns)
                 recentAlerts(home.alerts)
@@ -158,7 +178,8 @@ struct HomeView: View {
                 } else {
                     HStack(spacing: HomeArrangement.tileSpacing) {
                         handoffCard
-                        clipboardCard
+                        // Its buttons are words.
+                        clipboardCard.frame(minWidth: 330)
                         storageCard
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -172,7 +193,7 @@ struct HomeView: View {
     private func nowPlayingCard(isTall: Bool) -> some View {
         NowPlayingCard(
             model: env.telemetry.mediaModel, player: env.telemetry.player, art: env.nowPlayingArt,
-            sound: env.phoneSound, phoneName: phoneName, isTall: isTall,
+            sound: env.phoneSound, phoneName: env.phoneInUse, isTall: isTall,
             sourceLabel: mediaSourceLabel(for:),
             onPrevious: { env.telemetry.prev() },
             onPlayPause: { env.telemetry.togglePlayPause() },
@@ -180,131 +201,53 @@ struct HomeView: View {
         )
     }
 
-    private var nothingPlayingRow: some View {
-        let connected = env.tunnel.state == .active
-        // Media is read through the phone's notification access.
-        let blocked = connected && env.notifications.accessIsOff
-        return NothingPlayingRow(
-            message: blocked ? "Notification access is off on the phone."
-                : connected ? "Play something on your phone and it appears here."
-                : "Connect your phone to control its music and videos.",
-            fix: blocked ? ("Open Settings", onOpenSettings) : nil,
-            sound: env.phoneSound, phoneName: phoneName
-        )
-    }
-
-    private var phoneName: String { env.phoneName ?? "Phone" }
-
-    /// No phone has been paired: the guide is shown, and it has the buttons for pairing.
-    private var isNew: Bool { env.pairing.isMetadataLoaded && !env.pairing.isPaired }
-
     // MARK: - Header
 
-    @ViewBuilder
     private var headerBar: some View {
-        let active = env.tunnel.state == .active
         HStack(alignment: .center, spacing: 12) {
-            deviceTitle
-
-            Spacer(minLength: 12)
-
-            // Unknown yet whether a phone is paired: offer neither.
-            if !active, env.pairing.isMetadataLoaded, !isNew {
-                PixelPillButton(
-                    env.pairing.isPairing ? "Pairing…" : "Pair via QR",
-                    icon: "qr_code_2",
-                    role: env.pairing.isPaired ? .tonal : .primary,
-                    height: 36
-                ) {
-                    env.pairing.presentQrPairing()
-                }
-                .help("Show a QR code to pair your phone over encrypted Wi-Fi")
-            }
-
-            if !isNew {
-                PixelPillButton(
-                    env.tunnel.state == .disconnected ? "Connect" : "Disconnect",
-                    icon: env.tunnel.state == .disconnected ? "link" : "link_off",
-                    role: env.tunnel.state == .disconnected && env.pairing.isPaired ? .primary : .tonal,
-                    height: 36
-                ) {
-                    if env.tunnel.state == .disconnected {
-                        env.tunnel.connect()
-                    } else {
-                        env.tunnel.disconnect()
+            VStack(alignment: .leading, spacing: 2) {
+                HomePhoneTitle()
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(env.tunnel.state == .active ? palette.primary : palette.outline)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    // The battery is a small model of its own, and "last seen" goes on by the minute.
+                    Observing(env.telemetry.batteryModel) { battery in
+                        TimelineView(.everyMinute) { context in
+                            let line = statusLine(battery.battery, now: context.date)
+                            Text(line)
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                                .lineLimit(1)
+                                .help(line)
+                        }
                     }
                 }
             }
 
-            SettingsGearButton(action: onOpenSettings)
+            Spacer(minLength: 12)
+
+            if env.homePage != .guide {
+                HeaderButton(icon: "search", words: "Search", shortcut: .openCommands) { env.commands.isSearchOpen = true }
+            }
+            HeaderButton(icon: "settings", shortcut: .openSettings, action: onOpenSettings)
         }
         .frame(height: HomeArrangement.headerHeight)
     }
 
-    @ViewBuilder
-    private var deviceTitle: some View {
-        let active = env.tunnel.state == .active
-        VStack(alignment: .leading, spacing: 2) {
-            HomePhoneTitle()
-
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(active ? palette.primary : palette.outline)
-                    .frame(width: 8, height: 8)
-
-                if let desc = env.tunnel.peerDescription, active {
-                    Text(desc)
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                } else {
-                    Text(heroStatusLine)
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                }
-
-                Observing(env.tunnel.latency) { _ in
-                    if let badge = env.tunnel.routeBadge {
-                        HStack(spacing: 5) {
-                            PixelIcon(env.tunnel.routeIconName, size: 14, isFilled: true)
-                            Text(badge)
-                                .font(PixelTypography.numeric(12, weight: .semibold))
-                                .pixelNumericTransition(value: badge)
-                        }
-                        .foregroundStyle(palette.onPrimaryContainer)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(palette.primaryContainer, in: Capsule())
-                        .help(env.tunnel.isWifiRoute ? "Encrypted \(env.tunnel.routeShortName) tunnel (Protocol v3 PFS + AEAD)" : "USB tunnel via adb forward")
-                    }
-                }
-
-                Observing(env.telemetry.batteryModel) { batteryModel in
-                    if let bat = batteryModel.battery, active {
-                        Text("·")
-                            .foregroundStyle(palette.outline)
-                        HStack(spacing: 4) {
-                            PixelIcon(bat.isCharging ? "battery_charging_full" : "battery_full", size: 15, isFilled: true)
-                                .foregroundStyle(palette.primary)
-                            Text("\(bat.levelPct)%")
-                                .font(PixelTypography.numeric(13, weight: .medium))
-                                .foregroundStyle(palette.onSurface)
-                                .pixelNumericTransition(value: bat.levelPct)
-                            if bat.isCharging {
-                                let src = TelemetryStore.chargeSourceLabel(bat.chargeSource)
-                                if !src.isEmpty {
-                                    Text("(\(src))")
-                                        .font(PixelTypography.labelSmall)
-                                        .foregroundStyle(palette.onSurfaceVariant)
-                                }
-                            }
-                            Text("· \(FormatHelpers.formatTemperature(bat.tempTenthsC))")
-                                .font(PixelTypography.numeric(12, weight: .regular))
-                                .foregroundStyle(palette.onSurfaceVariant)
-                                .pixelNumericTransition(value: bat.tempTenthsC)
-                        }
-                    }
-                }
-            }
+    private func statusLine(_ battery: BatteryInfo?, now: Date) -> String {
+        switch env.homePage {
+        case .connected where env.tunnel.state == .active:
+            return PhoneLine.connected(env.linkWay, battery: battery.map { Int($0.levelPct) }, isCharging: battery?.isCharging ?? false)
+        case .connected: return "Connecting…"
+        case _ where env.pairing.isPairing: return "Waiting for your phone to scan the code…"
+        case .away: return PhoneLine.away(lastSeen: env.lastSeen, now: now)
+        case .guide: return "Your phone and this Mac, together. No account, no server"
+        case .loading:
+            return env.pairing.isWaitingForKeychain
+                ? "macOS is asking for your password: choose Always Allow, so Conduit can read its pairing"
+                : "Reading this Mac's pairing…"
         }
     }
 
@@ -312,130 +255,103 @@ struct HomeView: View {
 
     @ViewBuilder
     private func quickControlsSection(columns: Int) -> some View {
-        let mounted = env.mounts.mountedURL != nil
-        let mirrorRunning = env.isMirroring
-        let pcRunning = env.pcMode.isActive
-        let camRunning = env.isCameraRunning
-        let ringing = env.telemetry.isRinging
-        let activeCount = [mounted, mirrorRunning, pcRunning, camRunning, ringing].filter { $0 }.count
-
-        VStack(alignment: .leading, spacing: 12) {
+        let need = env.screenNeed
+        let isActive = env.tunnel.state == .active
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Quick Controls")
-                    .font(PixelTypography.titleMedium)
-                    .foregroundStyle(palette.onSurface)
+                heading("Quick controls")
                 Spacer()
-                Text(activeCount > 0 ? "\(activeCount) active" : "\(showsMoreControls ? 9 : 6) controls")
-                    .font(PixelTypography.numeric(12, weight: .medium))
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    .pixelNumericTransition(value: activeCount > 0 ? activeCount : showsMoreControls ? 9 : 6)
-                Text("·")
-                    .foregroundStyle(palette.outline)
-                Button(showsMoreControls ? "Less" : "More") {
+                HomeTextButton(title: showsMoreControls ? "Less" : "More", icon: showsMoreControls ? "expand_less" : "expand_more") {
                     withAnimation(PixelMotion.defaultSpatial) { showsMoreControls.toggle() }
                 }
-                .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
-                .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.primary)
+                .accessibilityLabel("More quick controls")
+                .accessibilityValue(showsMoreControls ? "Open" : "Closed")
             }
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HomeArrangement.tileSpacing), count: columns),
                       spacing: HomeArrangement.tileSpacing) {
-                PixelQuickTile(
-                    title: mounted ? "Mounted in Finder" : "Mount in Finder",
-                    subtitle: mountSubtitle,
-                    icon: "folder_shared",
-                    isActive: mounted
-                ) {
-                    if mounted { env.mounts.unmount() } else { env.mounts.mount() }
-                }
-                .disabled(env.mounts.isBusy || (!mounted && env.tunnel.state != .active))
-
-                PixelQuickTile(
-                    title: "Mirror Screen",
-                    subtitle: streamSubtitle(running: mirrorRunning, wireless: env.wireless.isActive(.mirror)),
-                    icon: "screen_share",
-                    isActive: mirrorRunning
-                ) {
+                let isMirroring = env.isMirroring || env.isMirrorOpening
+                HomeTile(title: "Phone screen",
+                         line: !isMirroring ? "See and use it here" : running(isOpening: env.isMirrorOpening, over: .mirror),
+                         icon: "smartphone", isActive: isMirroring, need: isMirroring ? nil : need) {
                     env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
                 }
-                .disabled(!mirrorRunning && !streamRouteUsable)
 
-                PixelQuickTile(
-                    title: "PC Mode",
-                    subtitle: pcRunning ? (env.pcMode.statusLine ?? "Virtual display active") : pcModeSubtitle,
-                    icon: "desktop_windows",
-                    isActive: pcRunning
-                ) {
+                let isPcMode = env.pcMode.isActive
+                HomeTile(title: "PC Mode", line: pcModeLine, icon: "desktop_windows", isActive: isPcMode,
+                         need: isPcMode ? nil : need) {
                     env.pcMode.toggle()
                 }
-                .disabled(!pcRunning && !env.streamRoute.isScrcpy)
 
-                PixelQuickTile(
-                    title: "Phone Camera",
-                    subtitle: env.camera.isRunning ? cameraSubtitle : streamSubtitle(running: camRunning, wireless: env.wireless.isActive(.camera)),
-                    icon: "photo_camera",
-                    isActive: camRunning
-                ) {
+                let isCameraOn = env.isCameraRunning
+                HomeTile(title: "Phone camera",
+                         line: !isCameraOn ? "See it here, or record it" : running(isOpening: env.isCameraOpening, over: .camera),
+                         icon: "photo_camera", isActive: isCameraOn, need: isCameraOn ? nil : need) {
                     env.toggleCamera()
                 }
-                .disabled(!camRunning && !streamRouteUsable)
 
-                PixelQuickTile(
-                    title: ringing ? "Ringing Phone" : "Ring Phone",
-                    subtitle: ringing ? "Tap to silence" : "Play alarm tone",
-                    icon: "ring_volume",
-                    isActive: ringing
-                ) {
-                    env.telemetry.toggleRing()
-                }
-                .disabled(env.tunnel.state != .active)
-
-                PixelQuickTile(
-                    title: "Send to Phone",
-                    subtitle: env.handoff.statusLine ?? (env.handoff.canSend ? "Link or file, or drop one here" : "Connect to send"),
-                    icon: "upload_file",
-                    isActive: env.handoff.isSending
-                ) {
+                HomeTile(title: "Send to phone", line: env.handoff.statusLine ?? "A link or a file", icon: "upload_file",
+                         isActive: env.handoff.isSending) {
                     showingSendSheet = true
                 }
                 .disabled(!env.handoff.canSend)
+
+                let isMounted = env.mounts.mountedURL != nil
+                HomeTile(title: "Show in Finder", line: finderLine, icon: "folder_shared", isActive: isMounted) {
+                    if isMounted { env.mounts.unmount() } else { env.mounts.mount() }
+                }
+                .disabled(env.mounts.isBusy || (!isMounted && !isActive))
+                .help(isMounted ? "Hide from Finder" : "Opens the phone's files as a folder in Finder")
+
+                let isRinging = env.telemetry.isRinging
+                HomeTile(title: "Ring phone", line: isRinging ? "Ringing, click to stop" : "Find it by its sound", icon: "ring_volume",
+                         isActive: isRinging) {
+                    env.telemetry.toggleRing()
+                }
+                .disabled(!isActive)
             }
 
-            if showsMoreControls { MoreQuickControls(columns: columns) }
+            if showsMoreControls {
+                MoreQuickControls(columns: columns)
+                    .padding(.top, 6)
+            }
         }
     }
 
-    // MARK: - Screenshot Handoff, Clipboard and Storage
+    private func heading(_ title: String) -> some View {
+        Text(title)
+            .font(PixelTypography.titleMedium)
+            .foregroundStyle(palette.onSurface)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    // MARK: - Screenshots, Clipboard and Storage
 
     private var handoffCard: some View {
         let on = env.screenshotHandoff.enabled
-        return HomeCard(icon: "screenshot", isHighlighted: on, title: "Screenshot Handoff",
-                        subtitle: on ? (env.screenshotHandoff.autoCopyEnabled ? "Preview and auto-copy" : "Floating preview")
-                            : "Show phone screenshots here") {
-            PixelSwitch(isOn: Binding(
+        return HomeCard(icon: "screenshot", isHighlighted: on, title: "Phone screenshots",
+                        subtitle: on && !env.screenshotHandoff.autoCopyEnabled ? "Appear here as a preview" : "Appear here, ready to paste") {
+            PixelSwitch("Phone screenshots", isOn: Binding(
                 get: { env.screenshotHandoff.enabled },
                 set: { env.screenshotHandoff.setEnabled($0) }
             ))
-            .accessibilityLabel("Screenshot Handoff")
         }
     }
 
     private var clipboardCard: some View {
         HomeCard(icon: "content_paste", isHighlighted: false, title: "Clipboard",
-                 subtitle: env.clipboard.statusLine.isEmpty ? "Copy across once" : env.clipboard.statusLine) {
-            // One tight row: three buttons and the title share a narrow card.
+                 subtitle: env.clipboard.statusLine.isEmpty ? "Copy here, paste there" : env.clipboard.statusLine) {
             HStack(spacing: 4) {
                 Group {
-                    HomeIconButton(icon: "arrow_upward", label: "Push", help: "Push: send this Mac's clipboard to the phone") {
-                        env.clipboard.pushToPhone()
-                    }
-                    HomeIconButton(icon: "arrow_downward", label: "Pull", help: "Pull: copy the phone's clipboard to this Mac") {
-                        env.clipboard.pullFromPhone()
-                    }
+                    HomeTextButton(title: "Send", isFilled: true) { env.clipboard.pushToPhone() }
+                        .help("Send what is on this Mac's clipboard to the phone")
+                        .accessibilityLabel("Send this Mac's clipboard to the phone")
+                    HomeTextButton(title: "Get", isFilled: true) { env.clipboard.pullFromPhone() }
+                        .help("Get what is on the phone's clipboard")
+                        .accessibilityLabel("Get the phone's clipboard")
                 }
                 .disabled(env.tunnel.state != .active)
-                HomeIconButton(icon: "history", label: "Recent Clips", help: "Recent Clips: what went over the clipboard in the last hour") {
+                HomeIconButton(icon: "history", label: "Recent clips", help: "Recent clips: what went over the clipboard in the last hour") {
                     env.commands.sheet = .recentClips
                 }
             }
@@ -450,16 +366,16 @@ struct HomeView: View {
             icon: "storage", isHighlighted: storage != nil, title: "Storage",
             subtitle: storage.map { "\(FormatHelpers.formatBytes($0.freeBytes)) free of \(FormatHelpers.formatBytes($0.totalBytes))" }
                 ?? (env.tunnel.state == .active ? "Loading…" : "Connect your phone"),
-            warning: accessOff ? "All Files Access is off" : nil,
+            warning: accessOff ? "All files access is off" : nil,
             progress: storage.map { FormatHelpers.storageProgress(used: $0.usedBytes, total: $0.totalBytes) }
         ) {
             HStack(spacing: 8) {
                 if env.mounts.mountedURL != nil {
-                    HomeIconButton(icon: "open_in_new", label: "Open in Finder", help: "Open the mounted phone storage in Finder") {
+                    HomeIconButton(icon: "open_in_new", label: "Open in Finder", help: "Open the phone's folder in Finder") {
                         env.mounts.openInFinder()
                     }
                 }
-                HomeIconButton(icon: "folder", label: "Browse Files", help: "Browse the phone's files", action: onOpenFiles)
+                HomeIconButton(icon: "folder", label: "Browse files", help: "Browse the phone's files", action: onOpenFiles)
             }
         }
     }
@@ -468,28 +384,24 @@ struct HomeView: View {
 
     @ViewBuilder
     private func recentAlerts(_ place: HomeArrangement.Alerts) -> some View {
-        let items = Array(sortedAlerts.prefix(3))
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Recent Alerts")
-                    .font(PixelTypography.titleMedium)
-                    .foregroundStyle(palette.onSurface)
+        // Alerts only: ongoing and silent rows are listed apart in Alerts and never shown as recent.
+        let items = Array(env.notifications.alerting.prefix(3))
+        // While the link is on its way back nothing here changes.
+        let isLive = env.notifications.isLive || env.tunnel.state != .active
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                heading("Recent alerts")
                 Spacer()
                 if !env.notifications.active.isEmpty {
-                    Button("See all") { onOpenAlerts() }
-                        .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.primary)
-                    Text("·")
-                        .foregroundStyle(palette.outline)
+                    HomeTextButton(title: "See all") { onOpenAlerts() }
                 }
-                Button("Clear all") {
-                    Task { _ = await env.notifications.clearAll() }
+                if env.notifications.clearedCount > 0 {
+                    HomeTextButton(title: "Undo", isFilled: true) { env.notifications.undoClear() }
+                } else if env.notifications.hasClearable {
+                    HomeTextButton(title: "Clear all") {
+                        Task { _ = await env.notifications.clearAll() }
+                    }
                 }
-                .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(4)))
-                .font(PixelTypography.labelSmall)
-                .foregroundStyle(env.notifications.hasClearable ? palette.onSurfaceVariant : palette.outline)
-                .disabled(!env.notifications.hasClearable)
             }
 
             if items.isEmpty {
@@ -542,8 +454,8 @@ struct HomeView: View {
                 }
                 .animation(PixelMotion.defaultSpatial, value: items.map(\.key))
                 // Not live: last known state (Alerts explains why).
-                .opacity(env.notifications.isLive ? 1 : 0.55)
-                if !env.notifications.isLive {
+                .opacity(isLive ? 1 : 0.55)
+                if !isLive {
                     Text(env.notifications.statusLine)
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
@@ -556,14 +468,22 @@ struct HomeView: View {
     private func recentAlertRow(_ item: NotificationItem) -> some View {
         let copied = copiedAlertKeys.contains(item.key)
         HStack(alignment: .top, spacing: 12) {
+            // The app's icon when known, else what kind of alert it is.
             ZStack {
-                Circle()
-                    .fill(palette.surfaceContainerLow)
-                    .frame(width: 36, height: 36)
-                PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "sms" : "notifications_active"),
-                          size: 18, isFilled: true)
-                    .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
+                if !item.redacted, let icon = env.appCatalog.icons[item.package] {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    Circle().fill(palette.surfaceContainerLow)
+                    PixelIcon(item.redacted ? "lock" : (item.otp != nil ? "sms" : "notifications_active"),
+                              size: 18, isFilled: true)
+                        .foregroundStyle(item.otp != nil ? palette.accent : palette.onSurfaceVariant)
+                }
             }
+            .frame(width: 36, height: 36)
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
@@ -580,10 +500,17 @@ struct HomeView: View {
                     } label: {
                         PixelIcon("close", size: 15)
                             .foregroundStyle(palette.onSurfaceVariant)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                     .disabled(item.isOngoing)
                     .opacity(item.isOngoing ? 0.3 : 1)
+                    .help("Dismiss here and on the phone")
+                    .accessibilityLabel("Dismiss")
+                    // The row stays as tall as its words.
+                    .padding(.vertical, -6)
+                    .padding(.trailing, -6)
                 }
 
                 if item.redacted {
@@ -620,14 +547,14 @@ struct HomeView: View {
                             HStack(spacing: 6) {
                                 PixelIcon(copied ? "check" : "content_copy", size: 14, weight: .semibold)
                                     .id(copied)
-                                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+                                    .transition(PixelMotion.pop(0.5))
                                 Text(copied ? "Copied" : "Copy \(otp)")
                                     .font(PixelTypography.numeric(12, weight: .semibold))
                             }
-                            .foregroundStyle(palette.onPrimaryContainer)
+                            .foregroundStyle(palette.strong.text)
                             .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(palette.primaryContainer, in: Capsule())
+                            .frame(height: 28)
+                            .background(palette.strong.color, in: Capsule())
                         }
                         .buttonStyle(PixelTactileButtonStyle(haptic: true))
                         .padding(.top, 4)
@@ -635,6 +562,7 @@ struct HomeView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Conditional Call Card
@@ -652,10 +580,10 @@ struct HomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(call.phase == .ringing ? (call.isIncoming ? "Incoming Call" : "Outgoing Call") : "Active Call")
+                    Text(call.phase == .ringing ? (call.isIncoming ? "Incoming call" : "Outgoing call") : "Call in progress")
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text(call.canControl ? "Call controls ready on Mac" : "Read-only call awareness")
+                    Text(call.canControl ? (call.phase == .ringing && call.isIncoming ? "Answer or decline it here" : "End it here or on the phone") : "Take it on the phone")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
@@ -668,7 +596,7 @@ struct HomeView: View {
                             env.telemetry.answerCall()
                         }
                     }
-                    PixelPillButton("End", icon: "call_end", role: .destructive, height: 36) {
+                    PixelPillButton(call.phase == .ringing && call.isIncoming ? "Decline" : "End", icon: "call_end", role: .destructive, height: 36) {
                         env.telemetry.endCall()
                     }
                 }
@@ -684,20 +612,10 @@ struct HomeView: View {
             Text(message)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onErrorContainer)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if env.tunnel.connectionProblem == .localNetworkBlocked,
-               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
-                PixelPillButton("Open Settings", icon: "open_in_new", role: .surface, height: 32) {
-                    NSWorkspace.shared.open(url)
-                }
-            } else if message == env.tunnel.lastError, let title = HomeStep(env).button {
-                PixelPillButton(title, role: .surface, height: 32) {
-                    if HomeStep(env) == .pairAgain, let phone = env.pairing.pairedPeerId {
-                        env.phones.pairAgain(phone)
-                    } else {
-                        env.tunnel.probeNow()
-                    }
-                }
+            if message == env.tunnel.lastError, HomeStep.Trouble(env) == .blockedByMacos {
+                LocalNetworkButton(role: .surface)
             }
         }
         .padding(.horizontal, 16)
@@ -707,98 +625,54 @@ struct HomeView: View {
 
     // MARK: - Helpers
 
-    /// Alerts only: ongoing and silent rows are listed apart in Alerts and never shown as recent.
-    private var sortedAlerts: [NotificationItem] { env.notifications.alerting }
-
-    private var mountSubtitle: String {
-        switch env.mounts.state {
-        case .mounted(let url): return url.lastPathComponent
-        case .mounting: return "Mounting…"
-        case .unmounting: return "Ejecting…"
-        case .failed(let msg): return msg
-        case .unmounted: return env.tunnel.state == .active ? "Ready to mount" : "Connect phone"
+    /// What went wrong, unless the page says it itself.
+    private func problem(on page: HomePage) -> String? {
+        let mount: String? = if case .failed(let why) = env.mounts.state { why } else { nil }
+        let found: String? = switch page {
+        case .connected: (env.tunnel.state == .active ? env.tunnel.lastError : nil) ?? env.telemetry.lastError ?? env.phoneSound.problem ?? mount
+        case .guide, .loading: env.tunnel.lastError
+        case .away: nil
         }
+        return found?.isEmpty == false ? found : nil
+    }
+
+    private var finderLine: String {
+        switch env.mounts.state {
+        case .mounted: return "On, click to hide"
+        case .mounting: return "Opening…"
+        case .unmounting: return "Closing…"
+        case .failed: return "Click to try again"
+        case .unmounted: return "The phone as a folder"
+        }
+    }
+
+    private var pcModeLine: String {
+        switch env.pcMode.phase {
+        case .idle: return "Phone apps on a desktop"
+        case .preparing, .launching: return "Opening…"
+        case .running: return "On, click to close"
+        case .stopping: return "Closing…"
+        }
+    }
+
+    private func running(isOpening: Bool, over kind: WirelessStreamKind) -> String {
+        if env.wireless.isActive(kind), env.wireless.phase == .awaitingConsent { return "Allow it on the phone" }
+        return isOpening ? "Opening…" : "On, click to close"
     }
 
     private var noAlertsLine: String {
         let store = env.notifications
-        guard env.tunnel.state == .active else { return "Connect your phone to receive live alerts" }
+        if store.accessIsOff { return "The phone doesn't share them yet" }
         guard store.isLive, store.listenerBound == true else { return store.statusLine }
         return store.quiet.isEmpty ? "New ones show up here" : "\(store.quiet.count) ongoing or silent"
-    }
-
-    private var streamRouteUsable: Bool {
-        if case .unavailable = env.streamRoute { return false }
-        return true
-    }
-
-    /// The active route (`USB scrcpy`, `Encrypted Ethernet scrcpy`, `Encrypted Wi-Fi H.264`), or
-    /// what the live wireless stream is doing.
-    private func streamSubtitle(running: Bool, wireless: Bool) -> String {
-        if wireless {
-            switch env.wireless.phase {
-            case .awaitingConsent: return "Allow on phone…"
-            case .starting: return "Starting…"
-            case .streaming: return PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName) + " · live"
-            case .idle: break
-            }
-        }
-        let route = env.streamRoute.subtitle(over: env.tunnel.routeShortName)
-        return running ? "\(route) · live" : route
-    }
-
-    private var pcModeSubtitle: String {
-        switch env.streamRoute {
-        case .usbScrcpy: return "USB · desktop window"
-        case .bridgeScrcpy: return "Encrypted \(env.tunnel.routeShortName) · desktop window"
-        case .wirelessH264:
-            return env.wirelessScrcpy.needsRearm ? "Phone restarted · re-arm with the cable once" : "Arm Wireless scrcpy, or connect a cable"
-        case .unavailable(let why): return why
-        }
-    }
-
-    private var heroStatusLine: String {
-        if env.pairing.isPairing { return "Waiting for your phone to scan the QR code…" }
-        switch env.tunnel.state {
-        case .active:
-            return "Connected"
-        case .disconnected:
-            if env.pairing.isWaitingForKeychain {
-                return "macOS is asking for your password: choose Always Allow, so Conduit can read its pairing"
-            }
-            if !env.pairing.isMetadataLoaded { return "Reading this Mac's pairing…" }
-            if env.pairing.isPaired, let name = env.pairing.pairedDeviceName {
-                return "Paired with \(name) · Connect over encrypted Wi-Fi or USB"
-            }
-            return "Your phone and this Mac, together. No account, no server"
-        default:
-            return stateLabel(env.tunnel.state)
-        }
-    }
-
-    private var cameraSubtitle: String {
-        if !env.camera.statusLine.isEmpty { return env.camera.statusLine }
-        return env.camera.isRunning ? "Webcam active" : "Webcam mode"
     }
 
     private func mediaSourceLabel(for package: String) -> String {
         // The phone's app list arrives some seconds after the connection.
         guard let app = env.appCatalog.apps.first(where: { $0.package == package }), !app.label.isEmpty else {
-            return "Now Playing"
+            return "Now playing"
         }
         return app.label
-    }
-
-    private func stateLabel(_ s: ConnState) -> String {
-        switch s {
-        case .disconnected: return "Disconnected"
-        case .ensuringForward: return "Setting up ADB…"
-        case .startingService: return "Starting service…"
-        case .connecting: return "Connecting…"
-        case .handshaking: return "Authenticating…"
-        case .active: return "Connected"
-        case .reconnecting: return "Reconnecting…"
-        }
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -840,7 +714,8 @@ private struct HomeCard<Control: View>: View {
                     .foregroundStyle(palette.onSurface)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                // Two lines: these say what to do next ("Open Conduit on the phone, then Pull").
+                    .accessibilityAddTraits(.isHeader)
+                // Two lines: these say what to do next ("Open Conduit on the phone, then Get").
                 Text(subtitle)
                     .font(PixelTypography.labelSmall)
                     .foregroundStyle(palette.onSurfaceVariant)
@@ -861,6 +736,8 @@ private struct HomeCard<Control: View>: View {
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, minHeight: 76, maxHeight: .infinity, alignment: .leading)
         .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        // Read as one: three cards side by side were read line by line across all of them.
+        .accessibilityElement(children: .contain)
     }
 
     private func bar(_ progress: Double) -> some View {
@@ -905,25 +782,42 @@ private struct HomeIconButton: View {
     }
 }
 
-/// Opens the Settings window, for anyone who does not use ⌘,.
-private struct SettingsGearButton: View {
+/// Search and Settings at the top, for anyone who does not use their shortcuts.
+private struct HeaderButton: View {
     @Environment(\.pixelPalette) private var palette
-    /// The tooltip shows the current shortcut.
+    /// The button and its tooltip show the current shortcut.
     @ObservedObject private var shortcuts = ShortcutStore.shared
     @State private var hovering = false
+    let icon: String
+    var words: String?
+    let shortcut: ShortcutAction
     let action: () -> Void
 
     var body: some View {
+        let keys = shortcuts.combo(for: shortcut)?.displayString
+        let name = words ?? "Settings"
         Button(action: action) {
-            PixelIcon("settings", size: 19, isFilled: hovering)
-                .foregroundStyle(palette.onSurface)
-                .frame(width: 36, height: 36)
-                .pixelSurface(hovering ? palette.surfaceContainerHighest : palette.surfaceContainerHigh, in: Circle(), isControl: true)
+            HStack(spacing: 7) {
+                PixelIcon(icon, size: 19, isFilled: hovering)
+                if let words {
+                    Text(words)
+                        .font(PixelTypography.labelLarge)
+                    if let keys {
+                        Text(keys)
+                            .font(PixelTypography.labelMedium)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                    }
+                }
+            }
+            .foregroundStyle(palette.onSurface)
+            .padding(.horizontal, words == nil ? 0 : 14)
+            .frame(minWidth: 36, minHeight: 36)
+            .pixelSurface(hovering ? palette.surfaceContainerHighest : palette.surfaceContainerHigh, in: Capsule(), isControl: true)
         }
         .buttonStyle(PixelTactileButtonStyle(focusShape: .capsule))
         .onHover { hovering = $0 }
         .animation(PixelMotion.fastEffects, value: hovering)
-        .help(shortcuts.combo(for: .openSettings).map { "Settings (\($0.displayString))" } ?? "Settings")
-        .accessibilityLabel("Settings")
+        .help(keys.map { "\(name) (\($0))" } ?? name)
+        .accessibilityLabel(name)
     }
 }

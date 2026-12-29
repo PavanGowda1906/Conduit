@@ -312,6 +312,7 @@ impl Surface {
         let weak = w.downgrade();
         let place = move || weak.upgrade().map(|w| w.placement()).unwrap_or_default();
         let input = Input::attach(&w, session, options.input, place);
+        input.take_drops();
         *imp.input.borrow_mut() = Some(input);
         w.session_changed();
         w

@@ -16,6 +16,8 @@ object CompanionPrefs {
     private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
     private const val KEY_USER_DISABLED = "user_disabled"
     private const val KEY_SAVER_DONE = "makers_saver_done"
+    private const val KEY_TOUCHPAD_NATURAL = "touchpad_natural_scrolling"
+    private const val KEY_TOUCHPAD_SPEED = "touchpad_speed"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -49,6 +51,14 @@ object CompanionPrefs {
     fun setUserDisabled(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_USER_DISABLED, value).apply()
     }
+
+    /** The touchpad scrolls like this phone's own pages (true) or the other way round. */
+    fun touchpadNatural(context: Context): Boolean = prefs(context).getBoolean(KEY_TOUCHPAD_NATURAL, true)
+
+    fun touchpadSpeed(context: Context): Float = prefs(context).getFloat(KEY_TOUCHPAD_SPEED, 1f)
+
+    fun setTouchpad(context: Context, natural: Boolean, speed: Float) =
+        prefs(context).edit().putBoolean(KEY_TOUCHPAD_NATURAL, natural).putFloat(KEY_TOUCHPAD_SPEED, speed).apply()
 
     @Volatile
     private var pause: ConnectionPause? = null

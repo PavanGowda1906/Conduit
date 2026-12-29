@@ -38,6 +38,17 @@ class SameScripts(unittest.TestCase):
             self.assertGreater(len(swift), 10, name)
             self.assertEqual(swift, rust, name)
 
+    def test_the_hand_over(self):
+        swift = read("macos", "Conduit", "Helpers", "HandOver.swift")
+        rust = read("linux", "crates", "conduit-scrcpy", "src", "shell", "hand_over.rs")
+        script = literals(swift.split("static let handOverScript", 1)[1].split("\n\n", 1)[0])
+        self.assertGreater(len(script), 1500)
+        self.assertEqual(script, literals(rust.split("const SCRIPT", 1)[1].split("\n);", 1)[0]))
+        self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0)
+        words = literals(rust.split("pub fn message", 1)[1].split("\n}\n", 1)[0])
+        for said in re.findall(r"[A-Z][a-z' ]{12,}[.]", literals(swift.split("func message(", 1)[1].split("func target", 1)[0])):
+            self.assertIn(said, words)
+
     def test_no_awk_and_no_name_leaves_the_phone(self):
         script = "".join(self.pair(n, r)[0] for n, r in (("watchFront", "pub fn watch_front"), ("frontFunctions", "macro_rules! functions")))
         self.assertNotIn("awk", script)

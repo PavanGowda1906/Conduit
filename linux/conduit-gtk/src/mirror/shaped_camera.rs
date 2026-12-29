@@ -47,7 +47,7 @@ pub fn keeps_its_shape(r: &Reach) -> Option<String> {
         return Some("The camera keeps its own shape while it is your webcam from here.".into());
     }
     if !r.adb {
-        return Some("A shape needs USB or full Wi-Fi. Until then the camera keeps its own.".into());
+        return Some("A shape needs the cable or Screen over Wi-Fi. Until then the camera keeps its own.".into());
     }
     if r.sdk.is_some_and(|s| s < FIRST_SDK) {
         return Some("A shape needs Android 12 or newer on the phone. The camera keeps its own.".into());
@@ -61,7 +61,7 @@ pub fn stays_silent(r: &Reach) -> Option<String> {
         return Some("Without sound while the camera is your webcam from here.".into());
     }
     if !r.adb {
-        return Some("The microphone needs USB or full Wi-Fi. Until then recordings have no sound.".into());
+        return Some("The microphone needs the cable or Screen over Wi-Fi. Until then recordings have no sound.".into());
     }
     if r.sdk.is_some_and(|s| s < FIRST_SDK) {
         return Some("The microphone needs Android 12 or newer on the phone.".into());

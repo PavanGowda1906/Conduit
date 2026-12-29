@@ -1,6 +1,9 @@
 package com.conduit.companion.ui
 
-import com.conduit.companion.CompanionService
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
 import com.conduit.companion.MediaKind
 import com.conduit.companion.PhoneSurface
 import androidx.compose.animation.AnimatedContent
@@ -39,16 +42,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
 fun linkLine(status: CompanionStatus): String = when (status.link) {
-    LinkState.ConnectedWifi -> "Connected · Encrypted Wi-Fi"
-    LinkState.ConnectedEthernet -> "Connected · Encrypted Ethernet"
-    LinkState.ConnectedUsb -> "Connected · USB"
-    LinkState.Waiting -> if (status.lanListening) "Waiting · USB or Wi-Fi" else "Waiting · USB"
+    LinkState.ConnectedWifi -> "Connected · Wi-Fi"
+    LinkState.ConnectedEthernet -> "Connected · Ethernet"
+    LinkState.ConnectedUsb -> "Connected · Cable"
+    LinkState.Waiting -> if (status.lanListening) "Waiting · Cable or Wi-Fi" else "Waiting · Cable"
     LinkState.Paused -> if (status.pauseMinutes != null) "Paused · ${status.pauseMinutes} min left" else "Paused · computer can't connect"
     LinkState.ServiceStopped -> "Conduit is off"
 }
 
-/** `5e6f7a8b…80d15db`: enough to recognise, short enough for one line. */
-fun shortId(id: String): String = if (id.length <= 16) id else "${id.take(8)}…${id.takeLast(6)}"
 
 /** Named routes opened over the tabs as full-screen sheets (see [CompanionApp]). */
 object CompanionRoutes {
@@ -70,7 +71,7 @@ fun HomeScreen(
         feedback.ask(
             ConfirmRequest(
                 "power_settings_new", "Turn off Conduit?",
-                "Conduit stays off until you turn it back on here. Your computer can't restart it, even over USB, and won't get notifications meanwhile.",
+                "Conduit stays off until you turn it back on here. Your computer can't restart it, even with the cable, and won't get notifications meanwhile.",
                 DialogAction("Turn off", PillRole.Destructive, actions::toggleService),
             ),
         )
@@ -81,7 +82,8 @@ fun HomeScreen(
         PixelText("Your phone and computer, together", PixelType.bodySmall, p.onSurfaceVariant)
     }
 
-    HeroCard(status, actions, onOpen)
+    val first = heroStage(status) == HeroStage.Unpaired
+    if (first) PairCard(actions, onOpen) else HeroCard(status, actions, onOpen)
 
     LiveBanner(status, actions)
 
@@ -94,101 +96,82 @@ fun HomeScreen(
         SetupProgressCard(status) { onOpen(Destination.Access) }
     }
 
+    if (first) {
+        PixelText(
+            "Conduit brings this phone's alerts, files, calls and screen to your computer. They go straight from one to the other, without an account.",
+            PixelType.bodyMedium, p.onSurfaceVariant, Modifier.padding(horizontal = 4.dp),
+        )
+        // After an unpairing it still runs, and the tile that turns it off isn't here.
+        if (status.link != LinkState.ServiceStopped) {
+            PixelPillButton("Turn off Conduit", icon = "power_settings_new", role = PillRole.Surface, height = 48.dp, onClick = ::stopService)
+        }
+        return
+    }
+
     QuickActions(status, actions, onRoute)
 
     // Quick toggles: every tile is a real on/off switch and says which state it is in.
     val inputOn = status.granted(AccessId.Input)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionLabel("Quick toggles")
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        TilePair({
             val running = status.link != LinkState.ServiceStopped
             PixelQuickTile(
                 "Conduit",
                 when {
-                    !running -> "Off · stays off"
+                    !running -> "Off"
                     status.link == LinkState.Paused -> "On · paused"
-                    else -> "On · port ${CompanionService.PORT}"
+                    else -> "On"
                 },
-                "power_settings_new", running, Modifier.weight(1f),
+                "power_settings_new", running, it,
             ) { if (running) stopService() else actions.toggleService() }
+        }, {
             PixelQuickTile(
-                "Encrypted Wi-Fi",
+                Names.WIFI,
                 when {
-                    !status.wirelessEnabled -> "Off · USB only"
+                    !status.wirelessEnabled -> "Off · cable only"
                     status.link == LinkState.ServiceStopped -> "On · when Conduit is on"
                     status.link == LinkState.Paused -> "On · paused"
-                    status.lanListening -> "On · listening"
+                    status.lanListening -> "On"
                     else -> "On · waiting"
                 },
-                "wifi", status.wirelessEnabled, Modifier.weight(1f),
+                "wifi", status.wirelessEnabled, it,
                 enabled = status.paired || status.wirelessEnabled,
                 onDisabledClick = { feedback.showHint("Pair with your computer first, then Wi-Fi can be turned on.") },
             ) { actions.setWireless(!status.wirelessEnabled) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        })
+        TilePair({
             PixelQuickTile(
-                "Call awareness", if (status.callAwareness) "On" else "Off", "call", status.callAwareness, Modifier.weight(1f),
+                Names.CALLS, if (status.callAwareness) "On" else "Off", "call", status.callAwareness, it,
                 enabled = status.hasTelephony,
                 onDisabledClick = { feedback.showHint("This device has no phone calls to share.") },
             ) { actions.setCallAwareness(!status.callAwareness) }
+        }, {
             PixelQuickTile(
-                "Remote touch", if (inputOn) "On · while mirroring" else "Off · view only", "touch_app", inputOn, Modifier.weight(1f),
+                Names.CONTROL_FROM, if (inputOn) "On" else "Off · view only", "touch_app", inputOn, it,
             ) {
-                feedback.showHint(if (inputOn) "Turn off Conduit Input in Accessibility." else "Turn on Conduit Input in Accessibility.")
+                feedback.showHint("In the list, choose “Conduit Input” and switch it ${if (inputOn) "off" else "on"}.")
                 actions.openAccess(AccessId.Input)
             }
-        }
+        })
     }
 
-    // Connection details
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionLabel("Connection")
-        PixelSegmentedGroup {
-            DetailRow(
-                SegmentPosition.First, "hub", "Route",
-                when (status.link) {
-                    LinkState.ConnectedWifi -> "Encrypted Wi-Fi · Protocol v3 PFS + AEAD"
-                    LinkState.ConnectedEthernet -> "Encrypted Ethernet · Protocol v3 PFS + AEAD"
-                    LinkState.ConnectedUsb -> "USB tunnel through adb"
-                    LinkState.Waiting -> "Waiting for your computer"
-                    LinkState.Paused -> status.pauseMinutes?.let { "Paused for $it more min" } ?: "Paused: new connections are refused"
-                    LinkState.ServiceStopped -> "Conduit is off"
-                },
-            )
-            DetailRow(
-                SegmentPosition.Middle, "wifi_tethering", "Network addresses",
-                status.localIps.joinToString(", ").ifEmpty { "Not on a network" },
-            )
-            val peer = status.peerId
-            if (peer != null) {
-                PixelGroupRow(SegmentPosition.Last, onClick = {
-                    actions.copyText("Conduit pairing ID", peer, sensitive = false)
-                    feedback.showHint("Pairing ID copied")
-                }) {
-                    PixelIcon("key", tint = p.onSurfaceVariant, size = 20.dp)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        PixelText("Pairing ID", PixelType.labelLarge, p.onSurface)
-                        PixelText(shortId(peer), PixelType.numeric(12), p.onSurfaceVariant, maxLines = 1)
-                    }
-                    PixelIcon("content_copy", tint = p.onSurfaceVariant, size = 18.dp)
-                }
-            } else {
-                DetailRow(SegmentPosition.Last, "key", "Pairing", "Not paired")
-            }
-        }
-    }
 }
 
+/** Without a computer there is one thing to do. Pairing turns Conduit on by itself. */
 @Composable
-private fun DetailRow(position: SegmentPosition, icon: String, title: String, value: String) {
+private fun PairCard(actions: CompanionActions, onOpen: (Destination) -> Unit) {
     val p = LocalPixelPalette.current
-    PixelGroupRow(position) {
-        PixelIcon(icon, tint = p.onSurfaceVariant, size = 20.dp)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            PixelText(title, PixelType.labelLarge, p.onSurface)
-            PixelText(value, PixelType.bodySmall, p.onSurfaceVariant)
+    PixelCard(radius = 28.dp, padding = PaddingValues(20.dp)) {
+        PixelText("Pair with your computer", PixelType.displaySmall, p.onSurface)
+        Spacer(Modifier.height(8.dp))
+        PixelText("On the computer, open Conduit and choose Pair a phone.", PixelType.bodyMedium, p.onSurfaceVariant)
+        Spacer(Modifier.height(20.dp))
+        PixelPillButton("Scan the code", icon = "qr_code_scanner", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::scanQr)
+        Spacer(Modifier.height(8.dp))
+        PixelPillButton("Pair another way", role = PillRole.Surface, height = 48.dp, fillWidth = true) {
+            onOpen(Destination.Connect)
+            actions.startCodePairing()
         }
     }
 }
@@ -211,7 +194,7 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
             transitionSpec = { fadeIn(PixelMotion.defaultEffects()).togetherWith(fadeOut(PixelMotion.fastEffects())) },
             label = "heroTitle",
         ) { title ->
-            PixelText(title, PixelType.displaySmall, p.onSurface, maxLines = 2)
+            PixelText(title, PixelType.displaySmall.upTo(48.dp), p.onSurface, maxLines = 4)
         }
         Spacer(Modifier.height(4.dp))
         PixelText(heroLine(status), PixelType.bodyMedium, p.onSurfaceVariant)
@@ -223,12 +206,12 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
         ) { stage ->
             when (stage) {
                 HeroStage.Off -> PixelPillButton("Turn on Conduit", icon = "power_settings_new", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::toggleService)
-                HeroStage.Unpaired -> PixelPillButton("Pair with your computer", icon = "qr_code_scanner", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::scanQr)
+                HeroStage.Unpaired -> Unit
                 HeroStage.Waiting -> PixelPillButton("Connection options", icon = "link", role = PillRole.Tonal, height = 48.dp, fillWidth = true) { onOpen(Destination.Connect) }
                 HeroStage.Paused -> PixelPillButton("Reconnect", icon = "play_arrow", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::resumeMac)
                 HeroStage.PausedForAWhile -> Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     PixelPillButton("Reconnect now", icon = "play_arrow", role = PillRole.Primary, height = 52.dp, fillWidth = true, onClick = actions::resumeMac)
-                    PixelPillButton("Stay disconnected…", icon = "link_off", role = PillRole.Surface, height = 44.dp, fillWidth = true) {
+                    PixelPillButton("Stay disconnected…", icon = "link_off", role = PillRole.Surface, fillWidth = true) {
                         feedback.ask(
                             ConfirmRequest(
                                 "link_off", "Stay disconnected?",
@@ -238,7 +221,7 @@ private fun HeroCard(status: CompanionStatus, actions: CompanionActions, onOpen:
                         )
                     }
                 }
-                HeroStage.Connected -> PixelPillButton("Disconnect", icon = "link_off", role = PillRole.Surface, height = 44.dp, fillWidth = true) {
+                HeroStage.Connected -> PixelPillButton("Disconnect", icon = "link_off", role = PillRole.Surface, fillWidth = true) {
                     feedback.ask(
                         ConfirmRequest(
                             "link_off", "Disconnect ${status.computerName ?: "your computer"}?",
@@ -279,8 +262,8 @@ private fun LiveBanner(status: CompanionStatus, actions: CompanionActions) {
                 PixelText(last.detail, PixelType.bodySmall, p.onPrimaryContainer.copy(alpha = 0.8f))
             }
             when (last) {
-                LiveActivity.Ringing -> PixelPillButton("Stop", icon = "close", role = PillRole.Surface, height = 36.dp, onClick = actions::stopRinging)
-                LiveActivity.Camera -> PixelPillButton("Stop", icon = "close", role = PillRole.Surface, height = 36.dp, onClick = actions::stopCamera)
+                LiveActivity.Ringing -> PixelPillButton("Stop", icon = "close", role = PillRole.Surface, onClick = actions::stopRinging)
+                LiveActivity.Camera -> PixelPillButton("Stop", icon = "close", role = PillRole.Surface, onClick = actions::stopCamera)
                 LiveActivity.Mirror -> PixelIcon("screen_share", tint = p.onPrimaryContainer, size = 22.dp, filled = true)
             }
         }
@@ -288,9 +271,9 @@ private fun LiveBanner(status: CompanionStatus, actions: CompanionActions) {
 }
 
 internal enum class LiveActivity(val title: String, val detail: String) {
-    Ringing("Ringing this phone", "Your computer started Find My Phone"),
-    Camera("Camera in use", "Streaming to your computer, encrypted"),
-    Mirror("Screen is being shared", "Mirroring to your computer, encrypted"),
+    Ringing("Ringing this phone", "Your computer is ringing it"),
+    Camera("Camera in use", "Your computer shows its picture, encrypted"),
+    Mirror("Screen is being shared", "Your computer shows it, encrypted"),
 }
 
 internal fun liveActivity(status: CompanionStatus): LiveActivity? = when {
@@ -303,8 +286,9 @@ internal fun liveActivity(status: CompanionStatus): LiveActivity? = when {
 @Composable
 private fun SetupProgressCard(status: CompanionStatus, onClick: () -> Unit) {
     val p = LocalPixelPalette.current
-    val total = status.access.size.coerceAtLeast(1)
-    val fraction = animateFloatAsState(status.readyCount / total.toFloat(), PixelMotion.defaultSpatial(), label = "setup")
+    val total = status.required.size
+    val ready = total - status.attentionCount
+    val fraction = animateFloatAsState(ready / total.coerceAtLeast(1).toFloat(), PixelMotion.defaultSpatial(), label = "setup")
     val track = p.onSecondaryContainer.copy(alpha = 0.16f)
     val bar = p.onSecondaryContainer
     PixelGroupRow(SegmentPosition.Single, color = p.secondaryContainer, onClick = onClick) {
@@ -320,11 +304,13 @@ private fun SetupProgressCard(status: CompanionStatus, onClick: () -> Unit) {
                     .drawBehind {
                         val r = CornerRadius(size.height / 2)
                         drawRoundRect(track, cornerRadius = r)
-                        drawRoundRect(bar, size = size.copy(width = size.width * fraction.value.coerceIn(0f, 1f)), cornerRadius = r)
+                        val done = size.width * fraction.value.coerceIn(0f, 1f)
+                        val left = if (layoutDirection == LayoutDirection.Rtl) size.width - done else 0f
+                        drawRoundRect(bar, topLeft = Offset(left, 0f), size = size.copy(width = done), cornerRadius = r)
                     },
             )
             PixelText(
-                "${status.readyCount} of ${status.access.size} allowed · step-by-step help inside",
+                "$ready of $total allowed · step-by-step help inside",
                 PixelType.bodySmall, p.onSecondaryContainer.copy(alpha = 0.8f),
             )
         }
@@ -342,20 +328,34 @@ private fun QuickActions(status: CompanionStatus, actions: CompanionActions, onR
     val name = status.computerName ?: "your computer"
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionLabel("Quick actions")
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionCard("Send files", "To $name", "upload_file", Modifier.weight(1f), enabled = connected, onDisabledClick = offline, onClick = actions::sendFiles)
-            ActionCard("Send clipboard", "Copy here, paste there", "content_paste", Modifier.weight(1f), enabled = connected, onDisabledClick = offline, onClick = actions::sendClipboard)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionCard("Control PC", "Touchpad and keyboard", "devices", Modifier.weight(1f), highlight = true) {
-                onRoute(CompanionRoutes.REMOTE_PC)
-            }
-            SurfaceCard("Screen mirror", "screen_share", PhoneSurface.Mirror, status, actions, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            SurfaceCard("PC Mode", "desktop_windows", PhoneSurface.PcMode, status, actions, Modifier.weight(1f))
-            SurfaceCard("Phone camera", "photo_camera", PhoneSurface.Camera, status, actions, Modifier.weight(1f))
-        }
+        TilePair(
+            { ActionCard("Send files", "To $name", "upload_file", it, enabled = connected, onDisabledClick = offline, onClick = actions::sendFiles) },
+            { ActionCard("Send clipboard", "Copy here, paste there", "content_paste", it, enabled = connected, onDisabledClick = offline, onClick = actions::sendClipboard) },
+        )
+        TilePair(
+            {
+                ActionCard(Names.CONTROL_COMPUTER, "Touchpad and keyboard", "devices", it, enabled = connected, onDisabledClick = offline) {
+                    onRoute(CompanionRoutes.REMOTE_PC)
+                }
+            },
+            { SurfaceCard("Phone screen", "screen_share", PhoneSurface.Mirror, status, actions, it) },
+        )
+        TilePair(
+            { SurfaceCard("PC Mode", "desktop_windows", PhoneSurface.PcMode, status, actions, it) },
+            { SurfaceCard("Phone camera", "photo_camera", PhoneSurface.Camera, status, actions, it) },
+        )
+    }
+}
+
+/** Two tiles of the same height side by side, or one below the other ([oneColumn]). */
+@Composable
+private fun TilePair(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+    if (oneColumn) {
+        first(Modifier.fillMaxWidth())
+        second(Modifier.fillMaxWidth())
+    } else Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        first(Modifier.weight(1f).fillMaxHeight())
+        second(Modifier.weight(1f).fillMaxHeight())
     }
 }
 
@@ -367,44 +367,49 @@ internal fun ActionCard(
     icon: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    highlight: Boolean = false,
     live: Boolean = false,
     onDisabledClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val p = LocalPixelPalette.current
-    val active = highlight || live
     val fill = animateColorAsState(if (live) p.primaryContainer else p.surfaceContainerHigh, PixelMotion.defaultEffects(), label = "fill")
-    val badge = if (active) p.primary else p.surfaceContainerLow
-    val iconTint = if (active) p.onPrimary else p.onSurfaceVariant
+    val badge = if (live) p.primary else p.surfaceContainerLow
+    val iconTint = if (live) p.onPrimary else p.onSurfaceVariant
     val fg = if (live) p.onPrimaryContainer else p.onSurface
     val fgVariant = if (live) p.onPrimaryContainer.copy(alpha = 0.8f) else p.onSurfaceVariant
-    Column(
-        modifier
-            .heightIn(min = 112.dp)
-            .pixelClickable(pressedScale = 0.96f, haptic = enabled) { if (enabled) onClick() else onDisabledClick?.invoke() }
-            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .drawBehind { drawRoundRect(fill.value, cornerRadius = CornerRadius(24.dp.toPx())) }
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
+    val tile = modifier
+        .pixelClickable(pressedScale = 0.96f, haptic = enabled) { if (enabled) onClick() else onDisabledClick?.invoke() }
+        .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+        .drawBehind { drawRoundRect(fill.value, cornerRadius = CornerRadius(24.dp.toPx())) }
+        .padding(16.dp)
+    val sign = @Composable {
         Box(Modifier.size(40.dp).drawBehind { drawCircle(badge) }, contentAlignment = Alignment.Center) {
-            PixelIcon(icon, tint = iconTint, size = 20.dp, filled = active)
+            PixelIcon(icon, tint = iconTint, size = 20.dp, filled = live)
         }
+    }
+    val words = @Composable {
         Column {
-            PixelText(title, PixelType.labelLarge, fg, maxLines = 1)
-            PixelText(subtitle, PixelType.labelSmall, fgVariant, maxLines = 2)
+            PixelText(title, PixelType.labelLarge, fg)
+            PixelText(subtitle, PixelType.labelSmall, fgVariant)
         }
+    }
+    if (oneColumn) Row(tile, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        sign()
+        words()
+    } else Column(tile.heightIn(min = 80.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        sign()
+        words()
     }
 }
 
-private enum class HeroStage { Off, Paused, PausedForAWhile, Unpaired, Waiting, Connected }
+internal enum class HeroStage { Unpaired, Off, Paused, PausedForAWhile, Waiting, Connected }
 
-private fun heroStage(status: CompanionStatus) = when {
+/** What Home and the round button beside the tabs offer. Without a computer that is always the pairing, also while Conduit is off. */
+internal fun heroStage(status: CompanionStatus) = when {
+    !status.paired -> HeroStage.Unpaired
     status.link == LinkState.ServiceStopped -> HeroStage.Off
     status.link == LinkState.Paused -> if (status.pauseMinutes != null) HeroStage.PausedForAWhile else HeroStage.Paused
     status.connected -> HeroStage.Connected
-    !status.paired -> HeroStage.Unpaired
     else -> HeroStage.Waiting
 }
 
@@ -417,8 +422,8 @@ internal fun heroTitle(status: CompanionStatus): String = when {
 internal fun heroLine(status: CompanionStatus): String = when (status.link) {
     LinkState.ConnectedWifi -> "Linked over encrypted Wi-Fi"
     LinkState.ConnectedEthernet -> "Linked over encrypted Ethernet"
-    LinkState.ConnectedUsb -> "Linked over USB"
-    LinkState.Waiting -> if (status.paired) "Open Conduit on your computer, or plug in USB" else "Plug this phone into your computer, or scan the QR code that Conduit shows there"
+    LinkState.ConnectedUsb -> "Linked by cable"
+    LinkState.Waiting -> "Open Conduit on your computer, or plug in the cable"
     LinkState.Paused -> status.pauseMinutes?.let { "Disconnected by you. Your computer can reconnect in $it min" }
         ?: "Disconnected by you. Your computer can't reconnect until you tap Reconnect"
     LinkState.ServiceStopped -> "Turn Conduit on so your computer can connect"

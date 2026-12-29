@@ -2,30 +2,31 @@ import AppKit
 import ConduitHelpers
 
 /// The rows of the menu bar menu that are only there when there is something to do: a call, the phone
-/// controlling this Mac, and the other phones.
+/// controlling this Mac, a recording, and the other phones.
 @MainActor
 final class StatusMenuExtras: NSObject {
     private let environment: AppEnvironment
     private let controlledItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private lazy var stopControlItem = item("Stop Remote Control", #selector(stopControl))
-    private lazy var stopRecordingItem = item("● Stop Screen Recording", #selector(stopRecording))
+    private lazy var stopControlItem = item("Stop remote control", #selector(stopControl))
+    private lazy var stopRecordingItem = item("● Stop screen recording", #selector(stopRecording))
+    private lazy var stopCameraRecordingItem = item("", #selector(stopCameraRecording))
     private let callItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private lazy var answerItem = item("Answer Call", #selector(answerCall))
-    private lazy var endItem = item("End Call", #selector(endCall))
-    private let phonesItem = NSMenuItem(title: "Switch Phone", action: nil, keyEquivalent: "")
+    private lazy var answerItem = item("Answer call", #selector(answerCall))
+    private lazy var endItem = item("End call", #selector(endCall))
+    let phonesItem = NSMenuItem(title: StatusMenu.phones.title(), action: nil, keyEquivalent: "")
     /// What the submenu was built from: rebuilt only when that changes, also while it is open.
     private var shownPhones: [String] = []
 
     init(environment: AppEnvironment) {
         self.environment = environment
         super.init()
-        phonesItem.submenu = NSMenu(title: "Switch Phone")
+        phonesItem.submenu = NSMenu(title: StatusMenu.phones.title())
     }
 
     /// Under the status line.
-    var liveItems: [NSMenuItem] { [controlledItem, stopControlItem, stopRecordingItem, callItem, answerItem, endItem] }
-    /// Under Connect and Connection Mode.
-    var phoneItems: [NSMenuItem] { [phonesItem] }
+    var liveItems: [NSMenuItem] {
+        [controlledItem, stopControlItem, stopRecordingItem, stopCameraRecordingItem, callItem, answerItem, endItem]
+    }
 
     func refresh() {
         let env = environment
@@ -34,6 +35,10 @@ final class StatusMenuExtras: NSObject {
         controlledItem.isHidden = !controlled
         stopControlItem.isHidden = !controlled
         stopRecordingItem.isHidden = env.screenRecording.phase != .recording
+        let camera = env.cameraRecording
+        stopCameraRecordingItem.title = "● Stop camera recording · \(CameraRecordingPlanner.formatElapsed(camera.elapsed))"
+            + " · \(CameraRecordingPlanner.formatLiveSize(camera.liveBytes))"
+        stopCameraRecordingItem.isHidden = camera.phase != .recording
 
         let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil)
         for (item, title) in [(callItem, call.title), (answerItem, call.answer), (endItem, call.end)] {
@@ -67,6 +72,7 @@ final class StatusMenuExtras: NSObject {
 
     @objc private func stopControl() { environment.remotePc.stopHere() }
     @objc private func stopRecording() { environment.screenRecording.stop() }
+    @objc private func stopCameraRecording() { if environment.cameraRecording.phase == .recording { environment.cameraRecording.toggle() } }
     @objc private func answerCall() { environment.telemetry.answerCall() }
     @objc private func endCall() { environment.telemetry.endCall() }
     @objc private func usePhone(_ sender: NSMenuItem) {

@@ -1,0 +1,190 @@
+Conduit: report a paste of a file or picture, and dropped files, instead of sending the file's name or pushing the file
+in silence. The app hands them to the app that is open on the phone (macos/Conduit/HandOverController.swift). Only with
+CONDUIT_HAND_OVER in the environment; a paste of other text is never touched. Applies after scrcpy-home-click.patch.
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -1,9 +1,11 @@
+ #include "input_manager.h"
+ 
+ #include <assert.h>
++#include <errno.h>
+ #include <fcntl.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <SDL3/SDL.h>
+ 
+@@ -413,6 +415,121 @@ inverse_point(struct sc_point point, struct sc_size size,
+     return point;
+ }
+ 
++// Conduit: files and pictures go through the app, which knows how to get them
++// into the app on the phone (macos/Conduit/HandOverController.swift). Without
++// CONDUIT_HAND_OVER everything stays as it was.
++static bool
++sc_hand_over_wanted(void) {
++    static int wanted = -1;
++    if (wanted == -1) {
++        const char *value = getenv("CONDUIT_HAND_OVER");
++        wanted = value && *value;
++    }
++    return wanted;
++}
++
++// Conduit: true for a text that is nothing but the path of a picture on this
++// computer, as screenshot tools copy it.
++static bool
++sc_is_picture_path(const char *text) {
++    const char *ext = strrchr(text, '.');
++    if (*text != '/' || !ext || strlen(text) > 1024 || strchr(text, '\n')) {
++        return false;
++    }
++    static const char *const types[] = {".png", ".jpg", ".jpeg", ".heic",
++                                        ".webp", ".gif", ".tiff"};
++    for (size_t i = 0; i < ARRAY_LEN(types); ++i) {
++        if (!SDL_strcasecmp(ext, types[i])) {
++            struct stat info;
++            // One this program may not look at is still a path, not a text.
++            return stat(text, &info) ? errno == EACCES || errno == EPERM
++                                     : S_ISREG(info.st_mode);
++        }
++    }
++    return false;
++}
++
++// Conduit: true if a paste is not for scrcpy: the clipboard holds a file, a
++// picture without a text beside it, or the path of a picture (scrcpy would type
++// that path), or the app has something newer, which it says by a 'P' in the
++// file named by CONDUIT_HAND_OVER. The app is told instead.
++static bool
++sc_hand_over_paste(void) {
++    if (!sc_hand_over_wanted()) {
++        return false;
++    }
++    char mark = 0;
++    int fd = open(getenv("CONDUIT_HAND_OVER"), O_RDONLY | O_CLOEXEC);
++    if (fd != -1) {
++        if (read(fd, &mark, 1) != 1) {
++            mark = 0;
++        }
++        close(fd);
++    }
++    bool ours = mark == 'P';
++    if (!ours) {
++        size_t count = 0;
++        char **types = SDL_GetClipboardMimeTypes(&count);
++        bool picture = false;
++        for (size_t i = 0; types && i < count; ++i) {
++            ours |= !strcmp(types[i], "text/uri-list");
++            picture |= !strncmp(types[i], "image/", 6);
++        }
++        SDL_free(types);
++        if (!ours) {
++            char *text = SDL_GetClipboardText();
++            ours = text && *text ? sc_is_picture_path(text) : picture;
++            SDL_free(text);
++        }
++    }
++    if (ours) {
++        LOGI("Conduit: paste");
++        fflush(stdout); // a pipe is fully buffered
++    }
++    return ours;
++}
++
++// Conduit: one line per dropped file: where on the phone's picture, in
++// 1/10000 of its size, and the path, encoded so that it stays one line.
++static void
++sc_hand_over_drop(struct sc_input_manager *im, const SDL_DropEvent *event) {
++    struct sc_screen *screen = im->screen;
++    int32_t x = -1;
++    int32_t y = -1;
++    if (screen->rect.w && screen->rect.h && screen->frame_size.width
++            && screen->frame_size.height) {
++        struct sc_point point =
++            sc_screen_convert_window_to_frame_coords(screen, event->x,
++                                                     event->y);
++        x = (int64_t) point.x * 10000 / screen->frame_size.width;
++        y = (int64_t) point.y * 10000 / screen->frame_size.height;
++    }
++
++    static const char hex[] = "0123456789ABCDEF";
++    char *path = malloc(strlen(event->data) * 3 + 1);
++    if (!path) {
++        LOG_OOM();
++        return;
++    }
++    char *out = path;
++    for (const char *c = event->data; *c; ++c) {
++        unsigned char b = *c;
++        if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
++                || (b >= '0' && b <= '9') || strchr("/._-", b)) {
++            *out++ = b;
++        } else {
++            *out++ = '%';
++            *out++ = hex[b >> 4];
++            *out++ = hex[b & 15];
++        }
++    }
++    *out = '\0';
++    // No log line: it has no length limit and is not kept.
++    printf("Conduit: drop %d %d %s\n", (int) x, (int) y, path);
++    fflush(stdout);
++    free(path);
++}
++
+ // Conduit: the keys that are down on the phone. There is one window.
+ static bool sc_keys_down[SDL_SCANCODE_COUNT];
+ 
+@@ -645,6 +762,9 @@ sc_input_manager_process_key(struct sc_input_manager *im,
+                     return;
+                 case SDLK_V:
+                     if (im->kp && !repeat && down && !paused) {
++                        if (!shift && sc_hand_over_paste()) {
++                            return;
++                        }
+                         if (shift || im->legacy_paste) {
+                             // inject the text as input events
+                             clipboard_paste(im);
+@@ -714,6 +834,9 @@ sc_input_manager_process_key(struct sc_input_manager *im,
+ 
+     uint64_t ack_to_wait = SC_SEQUENCE_INVALID;
+     bool is_ctrl_v = ctrl && !shift && sdl_keycode == SDLK_V && down && !repeat;
++    if (is_ctrl_v && sc_hand_over_paste()) {
++        return;
++    }
+     if (im->clipboard_autosync && is_ctrl_v) {
+         if (im->legacy_paste) {
+             // inject the text as input events
+@@ -1306,7 +1429,20 @@ sc_input_manager_process_file(struct sc_input_manager *im,
+         return;
+     }
+ 
+-    assert(event->type == SDL_EVENT_DROP_FILE);
++    if (sc_hand_over_wanted()) {
++        if (event->type == SDL_EVENT_DROP_FILE) {
++            sc_hand_over_drop(im, event);
++        } else {
++            LOGI("Conduit: drag %s",
++                 event->type == SDL_EVENT_DROP_BEGIN ? "over" : "end");
++            fflush(stdout);
++        }
++        return;
++    }
++    if (event->type != SDL_EVENT_DROP_FILE) {
++        return;
++    }
++
+     char *file = strdup(event->data);
+     if (!file) {
+         LOG_OOM();
+@@ -1375,6 +1511,8 @@ sc_input_manager_handle_event(struct sc_input_manager *im,
+         case SDL_EVENT_GAMEPAD_BUTTON_UP:
+             sc_input_manager_process_gamepad_button(im, &event->gbutton);
+             break;
++        case SDL_EVENT_DROP_BEGIN:
++        case SDL_EVENT_DROP_COMPLETE:
+         case SDL_EVENT_DROP_FILE:
+             sc_input_manager_process_file(im, &event->drop);
+             break;

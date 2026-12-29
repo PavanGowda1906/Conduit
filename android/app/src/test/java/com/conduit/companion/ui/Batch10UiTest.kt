@@ -68,10 +68,13 @@ class Batch10UiTest {
 
     @Test
     fun restrictedSettingsHelpCoversAccessibilityToo() {
-        // R-84: notification access granted but Conduit Input missing still shows the help.
+        // R-84: notification access granted but Conduit Input missing still shows the help, once it was tried.
         val inputMissing = status(PairState.Paired, allAccess(true, except = setOf(AccessId.Input)))
-        assertTrue(inputMissing.showRestrictedHelp(33))
-        assertFalse(inputMissing.showRestrictedHelp(32))
+        assertFalse("an optional switch nobody touched is not blocked", inputMissing.showRestrictedHelp(33))
+        val tried = inputMissing.copy(inputTried = true)
+        assertTrue(tried.showRestrictedHelp(33))
+        assertFalse(tried.showRestrictedHelp(32))
+        assertFalse(status(PairState.Paired).copy(inputTried = true).showRestrictedHelp(36))
         assertTrue(status(PairState.Paired, allAccess(true, except = setOf(AccessId.Notifications))).showRestrictedHelp(36))
         assertFalse(status(PairState.Paired).showRestrictedHelp(36))
     }
@@ -92,7 +95,7 @@ class Batch10UiTest {
     @Test
     fun pairingLimitsAreStatedFromTheProtocolConstants() {
         // R-83.
-        assertEquals("Pairing closed after ${PairingProtocol.MAX_FAILED_ATTEMPTS} failed attempts.", UiText.pairingLocked())
-        assertEquals("Pairing window expired after ${PairingProtocol.TTL_MS / 1000} seconds.", UiText.pairingExpired())
+        assertEquals("Pairing stopped after ${PairingProtocol.MAX_FAILED_ATTEMPTS} wrong tries. Get a new code and try again.", UiText.pairingLocked())
+        assertEquals("This code has expired after ${PairingProtocol.TTL_MS / 1000} seconds. Get a new one and try again.", UiText.pairingExpired())
     }
 }

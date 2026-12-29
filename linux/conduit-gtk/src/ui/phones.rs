@@ -6,9 +6,10 @@
 //! [`register_commands`]). All of them end up in [`switch`], which asks first only when a file
 //! transfer would be cut off.
 //!
-//! Every line says what is known: "Connected · USB · 3 ms", "Nearby" (it advertises itself on
-//! this network right now), "On the USB cable" (a serial an authenticated session proved), else
-//! when it was last seen. A battery level that is not live is marked as such.
+//! Every line says what is known: "Connected by cable", "Nearby" (it advertises itself on
+//! this network right now), "On the cable" (a serial an authenticated session proved), else
+//! when it was last seen. A battery level that is not live is marked as such. Under the list stands
+//! what else is known of the phone in use: its Android, the delay, how warm it is.
 
 use crate::design::icon::sym;
 use crate::design::mac;
@@ -19,9 +20,10 @@ use crate::design::widgets::pixel::{PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::design::demo;
 use crate::session;
-use crate::state::{phone_line, Changes, ListenerId, PairedSummary, PairingActivity, PhoneInfo, StateData};
+use crate::state::{phone_line, Changes, ListenerId, PairingActivity, PhoneInfo, StateData};
+use crate::ui::home::{android_release, face};
 use crate::ui::mac::glyph;
-use crate::ui::settings::{self, Health, SettingRow, StatusChip};
+use crate::ui::settings::{Health, SettingRow, StatusChip};
 use crate::ui::{pairing, Ctx, SurfaceCommand};
 use conduit_scrcpy::pcmode::PcModePhase;
 use conduit_scrcpy::session::SessionKey;
@@ -57,7 +59,7 @@ fn what_ends(pc_mode: bool, recording: bool, windows: bool, transfers: bool) -> 
 }
 
 /// `a`, `a and b`, `a, b, and c`.
-fn listed(parts: &[&str]) -> String {
+pub(super) fn listed(parts: &[&str]) -> String {
     match parts {
         [] => String::new(),
         [one] => (*one).to_owned(),
@@ -143,7 +145,7 @@ pub fn tray_entries(d: &StateData) -> Vec<(String, String)> {
     d.other_phones()
         .map(|p| {
             let state = if p.on_cable {
-                " · On the USB cable"
+                " · On the cable"
             } else if p.nearby {
                 " · Nearby"
             } else {
@@ -216,7 +218,13 @@ fn row_view(d: &StateData, p: &PhoneInfo, now_ms: i64) -> RowView {
     RowView {
         peer: p.peer_id.clone(),
         name: p.name.clone(),
-        line: if rejected { "Needs pairing again".to_owned() } else { phone_line(d, p, now_ms) },
+        line: match face::word(d) {
+            _ if rejected => "Needs pairing again".to_owned(),
+            _ if !active => phone_line(d, p, now_ms),
+            _ if live => face::connected_words(d),
+            "Not connected" => face::not_connected(d, now_ms),
+            word => word.to_owned(),
+        },
         dot: if live {
             Dot::Live
         } else if p.nearby || p.on_cable {
@@ -228,6 +236,18 @@ fn row_view(d: &StateData, p: &PhoneInfo, now_ms: i64) -> RowView {
         active,
         rejected,
     }
+}
+
+/// "Android 16 · 3 ms delay · 31 °C", while the phone in use is connected.
+fn facts(d: &StateData) -> Option<String> {
+    let mut parts = Vec::new();
+    if d.is_active() {
+        parts.extend(d.session.peer.as_ref().and_then(|p| android_release(p.sdk_int)).map(|v| format!("Android {v}")));
+        parts.extend(d.latency_ms.map(|ms| format!("{ms} ms delay")));
+        let warm = d.telemetry.as_ref().filter(|t| !d.telemetry_stale && t.battery.temp_tenths_c != 0);
+        parts.extend(warm.map(|t| format!("{:.0} °C", f64::from(t.battery.temp_tenths_c) / 10.0)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn row_views(d: &StateData) -> Vec<RowView> {
@@ -250,7 +270,7 @@ fn demo_rows() -> Vec<RowView> {
         rejected: false,
     };
     vec![
-        row(demo::LENS_MODEL, &format!("Connected · USB · {} ms", demo::LENS_LATENCY_MS), Dot::Live, Some(("82%", true)), true),
+        row(demo::LENS_MODEL, "Connected by cable", Dot::Live, Some(("82%", true)), true),
         row("Work (sample)", "Nearby", Dot::Here, Some(("61%", false)), false),
         row("Old phone (sample)", "Last seen 3 days ago", Dot::Away, None, false),
     ]
@@ -453,6 +473,7 @@ struct List {
     ctx: Ctx,
     root: gtk::Box,
     rows_box: gtk::Box,
+    facts: gtk::Label,
     note: gtk::Label,
     add: gtk::Button,
     /// Connect or Disconnect, in the switcher only (Settings has the list without it).
@@ -470,28 +491,33 @@ impl List {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let rows_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
         root.append(&rows_box);
-        let note = text("", &["cg-caption", "cg-ink-muted", "cg-ph-note"]);
-        note.set_wrap(true);
-        note.set_margin_start(space::M);
-        note.set_margin_end(space::M);
-        note.set_margin_top(space::S);
-        note.set_margin_bottom(space::XS);
-        note.set_max_width_chars(40);
-        root.append(&note);
+        let line = || {
+            let l = text("", &["cg-caption", "cg-ink-muted", "cg-numeric", "cg-ph-note"]);
+            l.set_wrap(true);
+            l.set_margin_start(space::M);
+            l.set_margin_end(space::M);
+            l.set_margin_top(space::S);
+            l.set_margin_bottom(space::XS);
+            l.set_max_width_chars(40);
+            root.append(&l);
+            l
+        };
+        let (facts, note) = (line(), line());
         let rule = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         rule.add_css_class("cg-ph-rule");
         root.append(&rule);
-        let add = menu_row(sym::ADD, "Add a phone", "");
-        root.append(&add);
         let link = with_link.then(|| {
             let b = menu_row(sym::LINK_OFF, "Disconnect", "");
             root.append(&b);
             b
         });
+        let add = menu_row(sym::ADD, "Pair a phone", "");
+        root.append(&add);
         let list = Rc::new(List {
             ctx: ctx.clone(),
             root,
             rows_box,
+            facts,
             note,
             add,
             link,
@@ -580,6 +606,9 @@ impl List {
             let stopped = stopped && !demo::enabled();
             set_menu_row(b, if stopped { sym::LINK } else { sym::LINK_OFF }, if stopped { "Connect" } else { "Disconnect" });
         }
+        let facts = self.ctx.state.with(facts).filter(|_| self.link.is_some());
+        self.facts.set_visible(facts.is_some());
+        self.facts.set_text(facts.as_deref().unwrap_or_default());
         self.note.set_visible(note.is_some());
         self.note.set_text(note.as_deref().unwrap_or_default());
         self.root.set_sensitive(!busy);
@@ -629,18 +658,13 @@ fn set_menu_row(b: &gtk::Button, symbol: &str, label: &str) {
 // Settings
 // ---------------------------------------------------------------------------------------------
 
-/// How the phone in use is told from others: `Peer 01234567 · Last LAN 192.0.2.7`.
-fn peer_line(p: &PairedSummary) -> String {
-    format!("Peer {} · Last LAN {}", settings::short_id(&p.peer_id), p.last_lan_host.as_deref().unwrap_or("none yet"))
-}
-
 /// One phone in Settings' first group.
 struct Paired {
     view: RowView,
     row: SettingRow,
     chip: StatusChip,
     battery: gtk::Label,
-    /// Unpair and Use This Phone, for a phone that is not in use.
+    /// Unpair and Use this phone, for a phone that is not in use.
     others: [gtk::Button; 2],
 }
 
@@ -652,7 +676,7 @@ impl Paired {
         let battery = text("", &["cg-caption", "cg-numeric", "cg-ink-muted"]);
         let chip = StatusChip::plain();
         let unpair = PillButton::new(sym::LINK_OFF, "Unpair", Role::Surface).button;
-        let switch_to = PillButton::new("swap_vert", "Use This Phone", Role::Surface).button;
+        let switch_to = PillButton::new("swap_vert", "Use this phone", Role::Surface).button;
         for w in [chip.root.upcast_ref::<gtk::Widget>(), unpair.upcast_ref(), switch_to.upcast_ref()] {
             row.append_trailing(w);
         }
@@ -673,28 +697,19 @@ impl Paired {
         Paired { view: view.clone(), row, chip, battery, others: [unpair, switch_to] }
     }
 
-    fn set(&self, d: &StateData, busy: bool) {
+    fn set(&self, busy: bool) {
         let v = &self.view;
         self.row.set_title(&v.name);
         self.row.light(v.active);
-        self.row.set_subtitle(&match d.paired_summary().filter(|_| v.active) {
-            Some(p) => peer_line(p),
-            None => v.line.clone(),
-        });
+        self.row.set_subtitle(&v.line);
         self.battery.set_visible(v.battery.is_some());
         if let Some((pct, live)) = &v.battery {
             self.battery.set_text(pct);
             self.battery.set_tooltip_text(Some(if *live { "Battery" } else { "Battery when it was last connected" }));
         }
         self.chip.root.set_visible(v.active);
-        if v.rejected {
-            self.chip.set("Needs pairing again", Health::Attention);
-        } else if v.dot == Dot::Live {
-            let demo = demo::enabled();
-            self.chip.set(&if demo { settings::demo_hero_view() } else { settings::hero_view(d) }.route, Health::Ok);
-        } else {
-            self.chip.set("Paired", Health::Unknown);
-        }
+        // How it is connected says the line under the name.
+        self.chip.set("In use", if v.dot == Dot::Live { Health::Ok } else { Health::Unknown });
         for b in &self.others {
             b.set_visible(!v.active);
             b.set_sensitive(!busy);
@@ -727,7 +742,7 @@ pub fn setting_rows(ctx: &Ctx, list: &gtk::ListBox) {
         let busy = d.pairing != PairingActivity::Idle;
         for (r, v) in rows.iter_mut().zip(next) {
             r.view = v;
-            r.set(d, busy);
+            r.set(busy);
         }
     });
     let (c, r) = (ctx.clone(), Rc::clone(&render));
@@ -796,7 +811,7 @@ pub fn present(ctx: &Ctx) {
 /// One "Switch to …" per other phone, kept in step with the list, and the switcher itself.
 pub fn register_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     let c = ctx.clone();
-    bar.add_command(sym::DEVICES, "Phones", "Switch, rename, add or unpair", "phone switch change other device rename unpair add", move || {
+    bar.add_command(sym::DEVICES, "Phones", "Switch, rename or unpair", "phone switch change other device rename unpair add", move || {
         present(&c)
     });
     let listed: RefCell<Vec<(String, String)>> = RefCell::default();
@@ -932,11 +947,24 @@ mod tests {
     }
 
     #[test]
-    fn the_phone_in_use_is_told_from_others() {
-        let mut p = PairedSummary { peer_id: "0123456789abcdef".into(), name: "V2437".into(), last_lan_host: None };
-        assert_eq!(peer_line(&p), "Peer 01234567 · Last LAN none yet");
-        p.last_lan_host = Some("192.0.2.7".into());
-        assert_eq!(peer_line(&p), "Peer 01234567 · Last LAN 192.0.2.7");
+    fn the_phone_in_use_says_how_it_is_connected_and_its_details_stand_below() {
+        let mut d = two();
+        let line = |d: &StateData| row_view(d, &d.phones[0], 7_200_000).line;
+        d.phones[0].last_seen_ms = Some(0);
+        d.session.state = ConnState::Connecting;
+        assert_eq!(line(&d), "Looking…");
+        d.session.state = ConnState::Disconnected;
+        assert_eq!((line(&d).as_str(), facts(&d)), ("Not connected · last seen 2 h ago", None));
+        d.session.state = ConnState::Active;
+        d.session.route = conduit_ffi::ActiveRoute::Usb;
+        d.latency_ms = Some(3);
+        assert_eq!((line(&d).as_str(), facts(&d).as_deref()), ("Connected by cable", Some("3 ms delay")));
+        let mut t = crate::state::empty_telemetry();
+        t.battery.temp_tenths_c = 312;
+        d.telemetry = Some(t);
+        assert_eq!(facts(&d).as_deref(), Some("3 ms delay · 31 °C"));
+        d.telemetry_stale = true;
+        assert_eq!(facts(&d).as_deref(), Some("3 ms delay"));
     }
 
     #[test]

@@ -19,14 +19,15 @@ same pages, controls and shortcuts. Both use the same Android companion and the 
 | Connection | USB-first tunnel with Wi-Fi failover; pairing by plugging the phone in, by QR or by code (P-256 ECDH, 6-digit SAS); several phones with a switch; every frame after the handshake is ChaCha20-Poly1305 encrypted; phone-side kill switches (pause / off) |
 | Notifications | Live phone alerts with Copy code, Reply, app actions, Open on Phone and Dismiss; an Alerts list with search, muting and earlier alerts; "Hide Sensitive Apps" |
 | Clipboard | Two-way text and image sync, with echo guard; what a password manager hides is skipped; Recent Clips of the last hour, in memory only |
+| Paste and drop into the phone | Copy a file or take a screenshot on the computer, then press ⌘V (Ctrl+V) in the Mirror, PC Mode or an app window, or drop files on it: the app that is open there gets them |
 | Files | Browse, search, upload and download, several files or whole folders at once; the phone as a disk in **Finder** (loopback-only WebDAV) or in the Linux file manager (FUSE) |
-| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark; Game Mode and game controllers; Wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
+| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark; Game mode and game controllers; Screen over Wi-Fi: wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
 | PC Mode | A DeX-style desktop on a virtual display: taskbar, app drawer, tiling layouts, window controls, Quick Settings |
 | App windows | Open any phone app in its own window; app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
 | Camera | The phone camera in a window, with MP4/MKV recording; on Linux also as a webcam (v4l2loopback) |
 | Handoff | Screenshot and photo handoff, share sheet to the computer, send URLs and files to the phone |
-| Control PC | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
-| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring Phone, call awareness (opt-in), a search for everything (⌘K, Ctrl+K), configurable shortcuts |
+| Control the computer | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
+| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring phone, call awareness (opt-in), a search for everything (⌘K, Ctrl+K), configurable shortcuts |
 | Look | **Pixel** (solid, the default) or **Liquid Glass** with a slider from Clear to Tinted; Material You / Monet colours on both sides, terminal themes and your own |
 
 The full feature inventory, protocol reference and known issues are in [`docs/HANDOFF.md`](docs/HANDOFF.md).
@@ -140,7 +141,7 @@ scrcpy are in `Conduit.app/Contents/Resources/scrcpy-licenses`.
    to switch on USB debugging on the plugged-in phone's brand, installs the companion with one click
    (**Install on …**), and pairs by itself. The companion gets the permissions that adb may grant.
 2. On Linux it is the same guide (preview).
-3. Without a cable, install the companion on the phone, pair with **Pair via QR** (or the pairing code) and allow
+3. Without a cable, install the companion on the phone, choose **Pair a phone** on the computer (a QR code or a typed code) and allow
    Notification access and All Files Access on the phone (on Android 15/16, allow Restricted Settings first; the app
    shows how). Wi-Fi needs pairing plus **Wireless Mode** on the phone.
 
@@ -210,8 +211,8 @@ bash linux/scripts/probes/phone-serial.sh        # prints the one safe phone ser
   both sides and revokes the ADB bridge.
 - **Paths:** every remote path is canonicalized and jailed under `/sdcard`; deleting or renaming `/`, `/sdcard`,
   `/storage` or `/storage/emulated/0` is refused.
-- **Shizuku coexistence:** Conduit never touches TCP port 5555. Wireless scrcpy arms adbd on a random port in
-  49152-65535 instead.
+- **Shizuku coexistence:** Screen over Wi-Fi turns on adb's TCP port 5555 on the phone, the one Shizuku uses too, and never
+  another. Conduit reaches it only through its encrypted connection, and turning the feature off leaves the port open.
 
 Wire header (12 bytes, little-endian): `magic u16 | flags u8 | kind u8 | stream_id u32 | payload_len u32`.
 Handshake, RPC methods and push topics: [`docs/HANDOFF.md`](docs/HANDOFF.md) section 6.

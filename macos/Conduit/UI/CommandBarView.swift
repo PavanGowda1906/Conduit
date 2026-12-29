@@ -70,7 +70,7 @@ private struct CommandBarView: View {
                 .frame(height: 56)
                 Rectangle().fill(colors.outlineVariant.opacity(0.5)).frame(height: 1)
                 if found.isEmpty {
-                    Text("Nothing found")
+                    Text("Nothing found. Try another word")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(colors.onSurfaceVariant)
                         .frame(maxWidth: .infinity)
@@ -86,7 +86,7 @@ private struct CommandBarView: View {
             .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
             .padding(.top, 76)
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Search Everything")
+            .accessibilityLabel("Search everything")
         }
         .environment(\.pixelPalette, colors)
         .onChange(of: query) { _ in selected = 0 }
@@ -137,11 +137,13 @@ private struct CommandRow: View {
             HStack(spacing: 12) {
                 PixelIcon(command.icon, size: 19, isFilled: isSelected)
                     .foregroundStyle(isSelected ? palette.onSecondaryContainer : palette.onSurfaceVariant)
+                    .opacity(command.isEnabled ? 1 : 0.45)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(command.title)
                         .font(PixelTypography.labelLarge)
-                        .foregroundStyle(isSelected ? palette.onSecondaryContainer : palette.onSurface)
+                        .foregroundStyle(isSelected ? palette.onSecondaryContainer : command.isEnabled ? palette.onSurface : palette.onSurfaceVariant)
+                    // Why it can't be done now has to be readable.
                     Text(subtitle)
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(isSelected ? palette.onSecondaryContainer.opacity(0.8) : palette.onSurfaceVariant)
@@ -161,7 +163,6 @@ private struct CommandRow: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
-        .opacity(command.isEnabled ? 1 : 0.5)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

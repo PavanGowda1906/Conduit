@@ -16,7 +16,7 @@ class ClipboardPushActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!CompanionService.isClientConnected) {
-            finishWith(R.string.clipboard_push_not_connected)
+            finishWith(NotConnected.text(this), Toast.LENGTH_LONG)
         }
     }
 
@@ -36,7 +36,7 @@ class ClipboardPushActivity : AppCompatActivity() {
                     val sent = runCatching { CompanionService.pushShare(ShareEvent(id, ShareContent.Clipboard(text))) }
                         .getOrDefault(false)
                     runOnUiThread {
-                        finishWith(if (sent) R.string.clipboard_push_sent else R.string.clipboard_push_not_connected)
+                        finishWith(if (sent) R.string.clipboard_push_sent else R.string.share_failed)
                     }
                 }, "conduit-clip-push").apply {
                     isDaemon = true
@@ -46,8 +46,10 @@ class ClipboardPushActivity : AppCompatActivity() {
         }
     }
 
-    private fun finishWith(message: Int) {
-        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+    private fun finishWith(message: Int) = finishWith(getString(message), Toast.LENGTH_SHORT)
+
+    private fun finishWith(message: String, length: Int) {
+        Toast.makeText(applicationContext, message, length).show()
         finish()
     }
 }

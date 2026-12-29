@@ -16,7 +16,12 @@ public struct PixelIcon: View {
         self.weight = weight
     }
 
+    /// Decoration: whatever an icon stands for is said by the name of its button or the text beside it.
     public var body: some View {
+        glyph.accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var glyph: some View {
         if let scalar = Self.codepoints[name],
            let font = PixelFonts.symbolFont(size: size, filled: isFilled, weight: weight) {
             Text(String(scalar))

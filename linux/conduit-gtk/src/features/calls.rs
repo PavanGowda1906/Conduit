@@ -100,11 +100,11 @@ pub fn call_started_ms(phone_since_ms: i64, first_seen_ms: i64, now_ms: i64) -> 
 pub fn phone_call_status(call: Option<&CallInfo>) -> Option<&'static str> {
     let c = call?;
     if !c.supported {
-        Some("This phone reports no telephony, so there are no calls to show.")
+        Some("This phone makes no calls, so there are none to show.")
     } else if !c.enabled {
-        Some("Call awareness is off in the Conduit phone app. Turn it on there too.")
+        Some("Needs a yes on the phone: open Conduit › Settings there and switch on Calls.")
     } else if !c.permission_granted {
-        Some("The phone app lacks the Phone permission. Grant it in the Conduit phone app.")
+        Some("Needs a yes on the phone: allow Conduit to see phone calls.")
     } else {
         None
     }
@@ -320,9 +320,9 @@ impl CallAwareness {
 
 fn home_title(kind: CallKind) -> &'static str {
     match kind {
-        CallKind::Incoming => "Incoming Call",
-        CallKind::Outgoing => "Outgoing Call",
-        CallKind::Ongoing => "Active Call",
+        CallKind::Incoming => "Incoming call",
+        CallKind::Outgoing => "Outgoing call",
+        CallKind::Ongoing => "Active call",
     }
 }
 
@@ -341,15 +341,20 @@ fn home_detail(c: &CallCard, now: i64) -> String {
 }
 
 /// The Settings switch for call alerts, styled like the other Settings rows (place it in the
-/// "Alerts and clipboard" list; that list's row activation toggles the switch). The subtitle
+/// alerts' list; that list's row activation toggles the switch). The subtitle
 /// turns into honest guidance when the phone side is off.
 pub fn call_alerts_row(ctx: &Ctx) -> gtk::ListBoxRow {
-    const TITLE: &str = "Call Alerts";
+    const TITLE: &str = "Call alerts";
     const SUBTITLE: &str =
-        "Incoming calls with Answer and Decline, and the call in progress. The phone never shares who is calling.";
+        "Answer or decline a call here. The phone never says who is calling.";
     let r = crate::ui::settings::SettingRow::new(Some(call_symbol(None)), TITLE, SUBTITLE);
     let sw = crate::ui::settings::row_switch(call_alerts_on(&ctx.settings.borrow().extra), TITLE);
-    r.set_trailing(&sw);
+    let phone = PillButton::new("", "Open on the phone", Role::Surface).button;
+    set_accessible_label(&phone, "Open Conduit on the phone", false);
+    let c = ctx.clone();
+    phone.connect_clicked(move |_| super::start(&c).app_windows.open_on_phone(crate::ui::settings::COMPANION));
+    r.set_trailing(&phone);
+    r.append_trailing(&sw);
     r.row.set_activatable(true);
     set_accessible_label(&r.row, TITLE, false);
     {
@@ -366,7 +371,9 @@ pub fn call_alerts_row(ctx: &Ctx) -> gtk::ListBoxRow {
             return;
         }
         let (Some(l), Some(sw)) = (subtitle.upgrade(), switch.upgrade()) else { return };
-        let note = sw.is_active().then(|| phone_call_status(d.telemetry.as_ref().map(|t| &t.call))).flatten();
+        let call = d.telemetry.as_ref().map(|t| &t.call);
+        let note = sw.is_active().then(|| phone_call_status(call)).flatten();
+        phone.set_visible(note.is_some() && call.is_some_and(|c| c.supported));
         l.set_text(note.unwrap_or(SUBTITLE));
         l.set_visible(true);
     });
@@ -383,7 +390,7 @@ mod tests {
     #[test]
     fn home_says_what_the_mac_says_and_how_long() {
         let card = |kind, can_control| CallCard { kind, can_control, phone: "Phone".into(), started_ms: 1_000 };
-        assert_eq!(home_title(CallKind::Outgoing), "Outgoing Call");
+        assert_eq!(home_title(CallKind::Outgoing), "Outgoing call");
         assert_eq!(home_detail(&card(CallKind::Incoming, true), 90_000), "Call controls ready on this computer");
         assert_eq!(home_detail(&card(CallKind::Ongoing, false), 84_000), format!("Read-only call awareness · {}", call_elapsed(1_000, 84_000)));
     }
@@ -462,10 +469,10 @@ mod tests {
         assert_eq!(phone_call_status(None), None);
         assert_eq!(phone_call_status(Some(&c)), None);
         c.permission_granted = false;
-        assert!(phone_call_status(Some(&c)).is_some_and(|s| s.contains("Phone permission")));
+        assert!(phone_call_status(Some(&c)).is_some_and(|s| s.starts_with("Needs a yes on the phone") && s.contains("allow")));
         c.enabled = false;
-        assert!(phone_call_status(Some(&c)).is_some_and(|s| s.contains("off in the Conduit phone app")));
+        assert!(phone_call_status(Some(&c)).is_some_and(|s| s.starts_with("Needs a yes on the phone") && s.contains("switch on Calls")));
         c.supported = false;
-        assert!(phone_call_status(Some(&c)).is_some_and(|s| s.contains("no telephony")));
+        assert!(phone_call_status(Some(&c)).is_some_and(|s| s.contains("no calls")));
     }
 }

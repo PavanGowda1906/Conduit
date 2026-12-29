@@ -2,7 +2,7 @@ import AppKit
 import ConduitHelpers
 import SwiftUI
 
-/// Settings → Wallpaper & Style: dynamic color source (Off / Wallpaper / Phone / Now Playing),
+/// Settings › Look: dynamic color source (Off / Wallpaper / Phone / Now Playing),
 /// the static or fallback theme (Material You seeds, ~800 bundled terminal themes, user theme
 /// files), the accent hue for terminal themes, Light / Dark / System appearance, and the look
 /// (Pixel, or Liquid Glass with its tint).
@@ -57,17 +57,17 @@ struct ThemeStudioCard: View {
                     .foregroundStyle(palette.accent)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Wallpaper & Style")
+                Text("Wallpaper and style")
                     .font(PixelTypography.titleLarge)
                     .foregroundStyle(palette.onSurface)
-                Text("Dynamic color, terminal themes and your own rice")
+                Text("Colors from your wallpaper, your phone or a theme")
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
             Spacer()
             HStack(spacing: 6) {
                 Circle()
-                    .fill(palette.primaryContainer)
+                    .fill(palette.accent)
                     .frame(width: 8, height: 8)
                 Text("Accent \(palette.seedHex)")
                     .font(PixelTypography.numeric(11, weight: .semibold))
@@ -84,7 +84,7 @@ struct ThemeStudioCard: View {
 
     private var dynamicSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("DYNAMIC COLOR")
+            sectionLabel("Colors from")
             PixelSegmentedButtons(
                 DynamicThemeSource.allCases.map { PixelSegment($0, $0.displayName) },
                 selection: Binding(
@@ -121,7 +121,7 @@ struct ThemeStudioCard: View {
     private var themeSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                sectionLabel(theme.dynamicSource == .off ? "THEME" : "FALLBACK THEME")
+                sectionLabel(theme.dynamicSource == .off ? "Theme" : "Theme while there are none")
                 Spacer()
                 Text(theme.staticThemeDisplayName)
                     .font(PixelTypography.labelMedium)
@@ -137,8 +137,8 @@ struct ThemeStudioCard: View {
             PixelSegmentedButtons(
                 [
                     PixelSegment(ThemeTab.material, "Material You"),
-                    PixelSegment(ThemeTab.terminal, "Terminal Themes"),
-                    PixelSegment(ThemeTab.mine, "My Themes"),
+                    PixelSegment(ThemeTab.terminal, "Terminal themes"),
+                    PixelSegment(ThemeTab.mine, "My themes"),
                 ],
                 selection: $tab,
                 trackColor: palette.surfaceContainerLow
@@ -211,7 +211,7 @@ struct ThemeStudioCard: View {
 
     private func accentSection(_ terminal: TerminalTheme) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("ACCENT")
+            sectionLabel("Accent")
             PixelGlideScope("theme.accent") {
                 HStack(spacing: 8) {
                     ForEach(ThemeAccent.allCases, id: \.self) { choice in
@@ -225,7 +225,7 @@ struct ThemeStudioCard: View {
                     }
                 }
             }
-            Text("Which of the theme's ANSI colors becomes the app accent. Auto prefers blue.")
+            Text("The color of buttons and switches, out of the theme's own. Auto prefers blue.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
         }
@@ -236,7 +236,7 @@ struct ThemeStudioCard: View {
     private var appearanceSection: some View {
         let forced = theme.forcedIsDark
         return VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("APPEARANCE")
+            sectionLabel("Light or dark")
             PixelSegmentedButtons(
                 AppearancePreference.allCases.map { PixelSegment($0, $0.displayName) },
                 selection: Binding(
@@ -253,7 +253,7 @@ struct ThemeStudioCard: View {
 
             // Always one line: the page must not move when the colours change with the music.
             Text(forced.map { "\(theme.staticThemeDisplayName) has a \($0 ? "dark" : "light") background, so it sets the appearance." }
-                 ?? "Auto goes with this Mac's appearance.")
+                 ?? "System goes with this Mac's appearance.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
         }
@@ -263,7 +263,7 @@ struct ThemeStudioCard: View {
 
     private var lookSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionLabel("LOOK")
+            sectionLabel("Surfaces")
             PixelSegmentedButtons(
                 AppLook.allCases.map { PixelSegment($0, $0.title) },
                 selection: $look.look,
@@ -288,7 +288,7 @@ struct ThemeStudioCard: View {
             Text("Glass")
                 .font(PixelTypography.labelMedium)
                 .foregroundStyle(palette.onSurface)
-            PixelSlider(value: $look.glassTint, in: 0...1)
+            PixelSlider("Glass", value: $look.glassTint, in: 0...1)
                 .accessibilityElement()
                 .accessibilityLabel("Glass")
                 .accessibilityValue("\(Int((look.glassTint * 100).rounded())) percent tinted")
@@ -309,7 +309,7 @@ struct ThemeStudioCard: View {
 
     private func sectionLabel(_ text: String) -> some View {
         Text(text)
-            .font(PixelTypography.labelSmall)
+            .font(PixelTypography.labelMedium)
             .foregroundStyle(palette.onSurfaceVariant)
     }
 }
@@ -400,8 +400,11 @@ private struct TerminalThemeBrowser: View {
                     if !search.isEmpty {
                         Button { search = "" } label: {
                             PixelIcon("close", size: 15).foregroundStyle(palette.onSurfaceVariant)
+                                .frame(width: 28, height: 28)
+                                .contentShape(Circle())
                         }
                         .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
+                        .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -451,9 +454,9 @@ private struct TerminalThemeBrowser: View {
                 .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
 
-            Text("Themes bundled from Ghostty (iTerm2-Color-Schemes, MIT). Each theme sets its own light or dark background.")
+            Text("Themes from Ghostty (iTerm2-Color-Schemes, MIT). Each one sets light or dark itself.")
                 .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.outline)
+                .foregroundStyle(palette.onSurfaceVariant)
         }
         .onAppear {
             pinnedName = selectedName
@@ -479,10 +482,10 @@ private struct UserThemesPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                PixelPillButton("Import Theme…", icon: "upload_file", role: .primary, height: 36) {
+                PixelPillButton("Import a theme…", icon: "upload_file", role: .primary, height: 36) {
                     importTheme()
                 }
-                PixelPillButton("Open Themes Folder", icon: "folder_open", role: .tonal, height: 36) {
+                PixelPillButton("Open themes folder", icon: "folder_open", role: .tonal, height: 36) {
                     library.revealThemesFolder()
                 }
                 PixelPillButton("Reload", icon: "refresh", role: .surface, height: 36) {
@@ -497,8 +500,9 @@ private struct UserThemesPanel: View {
                     Text(importError)
                         .font(PixelTypography.bodyMedium)
                     Spacer()
-                    Button { self.importError = nil } label: { PixelIcon("close", size: 15) }
+                    Button { self.importError = nil } label: { PixelIcon("close", size: 15).frame(width: 28, height: 28).contentShape(Circle()) }
                         .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
+                        .accessibilityLabel("Dismiss")
                 }
                 .foregroundStyle(palette.onErrorContainer)
                 .padding(12)
@@ -547,7 +551,7 @@ private struct UserThemesPanel: View {
 
             Text("Reads Ghostty, kitty, Alacritty (TOML/YAML), pywal colors.json, base16/base24 YAML, Xresources, iTerm2 .itermcolors and Windows Terminal JSON. Files in \(Self.tildePath(UserThemeLibrary.themesFolder)), \(Self.tildePath(UserThemeLibrary.ghosttyThemesFolder)) and the pywal cache re-apply live when they change.")
                 .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.outline)
+                .foregroundStyle(palette.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -644,10 +648,10 @@ private struct ThemeListRow: View {
                         if isLive {
                             Text("LIVE")
                                 .font(PixelTypography.numeric(9, weight: .bold))
-                                .foregroundStyle(palette.onPrimaryContainer)
+                                .foregroundStyle(palette.strong.text)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(palette.primaryContainer, in: Capsule())
+                                .background(palette.strong.color, in: Capsule())
                         }
                     }
                     if let caption {
@@ -708,7 +712,7 @@ private struct AccentChip: View {
                     .overlay(Circle().strokeBorder(palette.outlineVariant, lineWidth: 1))
                 Text(title)
                     .font(PixelTypography.labelMedium)
-                    .foregroundStyle(isSelected ? palette.onPrimaryContainer : palette.onSurface)
+                    .foregroundStyle(isSelected ? palette.strong.text : palette.onSurface)
             }
             .padding(.horizontal, 12)
             .frame(height: 34)
@@ -717,10 +721,10 @@ private struct AccentChip: View {
                     Capsule().fill(hovering ? palette.surfaceContainerHighest : palette.surfaceContainer)
                     if isSelected {
                         if let glide {
-                            Capsule().fill(palette.primaryContainer)
+                            Capsule().fill(palette.strong.color)
                                 .matchedGeometryEffect(id: glide.id, in: glide.namespace)
                         } else {
-                            Capsule().fill(palette.primaryContainer)
+                            Capsule().fill(palette.strong.color)
                         }
                     }
                 }

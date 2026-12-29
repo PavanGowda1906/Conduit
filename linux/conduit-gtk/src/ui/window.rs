@@ -4,11 +4,11 @@
 //!
 //! The header holds search and the window controls (and, while the phone controls this computer,
 //! the Remote PC indicator). The floating dock at the bottom holds the nav pill and the connection
-//! pill ([`PhonePill`]: route and state; a click connects or disconnects, a right-click opens the
-//! phone switcher). It floats over the end of the page, which leaves it room. A page with video can
-//! take the whole window (`Ctx::set_immersion`).
+//! pill ([`PhonePill`]: route and state; a click opens the phone's panel). It floats over the end of the
+//! page, which leaves it room, and comes once a phone is paired. A page with video can take the whole
+//! window (`Ctx::set_immersion`).
 //!
-//! Sections (Home, Files, Apps, Alerts, Mirror & Camera, Activity; Ctrl+1..6) are built on first
+//! Sections (Home, Files, Apps, Alerts, Mirror, Activity; Ctrl+1..6) are built on first
 //! visit (Settings is a window of its own, Ctrl+comma) so a feature's setup work only runs when the
 //! user opens it. Closing the window hides it when a tray icon exists, else quits.
 
@@ -17,19 +17,20 @@ use crate::design::widgets::command::CommandBar;
 use crate::design::widgets::header::{PhonePill, PillState, PillTone};
 use crate::design::widgets::nav::NavPill;
 use crate::design::widgets::set_accessible_label;
-use crate::design::widgets::shell::{AppFrame, FrameLayout, COMPACT_MAX_SP, HEADER_H, NARROW_MAX_SP};
+use crate::design::widgets::shell::{AppFrame, FrameLayout, COMPACT_MAX_SP, HEADER_H, NARROW_MAX_SP, TINY_MAX_SP};
 use crate::design::{self, demo, AmbientLayer};
 use crate::session;
 use crate::shortcuts::ShortcutAction;
-use crate::state::{battery_line, state_label, Changes, StateData};
+use crate::state::{battery_line, Changes, StateData};
+use crate::ui::home::face;
 use crate::ui::{activity, alerts, apps, files, home, mirror, pairing, settings, Ctx, Immersion, Section};
 use adw::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-/// Opens the Mirror & Camera section at `sub`: `"mirror"`, `"pcmode"`, `"camera"` or `"wifi"`.
+/// Opens the Mirror section at `sub`: `"mirror"`, `"pcmode"`, `"camera"` or `"wifi"`.
 pub fn show_mirror_page(ctx: &Ctx, sub: &str) {
     if design::mac::enabled() {
         return ctx.navigate(if sub == "pcmode" { Section::PcMode } else { Section::Mirror });
@@ -41,38 +42,24 @@ pub fn show_mirror_page(ctx: &Ctx, sub: &str) {
 /// What the dock's connection pill says about `d`.
 pub(crate) fn pill_state(d: &StateData) -> PillState {
     let live = d.is_active();
-    let (name, detail) = match &d.paired {
-        None => ("Conduit".to_owned(), "Starting…".to_owned()),
-        Some(None) => ("No phone".to_owned(), "Not paired".to_owned()),
-        Some(Some(_)) => {
-            let detail = match d.route_badge() {
-                Some(badge) => badge,
-                None if !d.client_alive => "Not connected".to_owned(),
-                None => d.problem_label().unwrap_or_else(|| state_label(d.session.state)).to_owned(),
-            };
-            (d.phone_name(), detail)
-        }
+    let label = face::word(d);
+    let name = match &d.paired {
+        None => "Conduit".to_owned(),
+        Some(None) => "No phone".to_owned(),
+        Some(Some(_)) => d.phone_name(),
     };
-    let tone = if live {
-        PillTone::Live
-    } else if d.is_paired() && d.client_alive && d.session.state != conduit_ffi::ConnState::Disconnected {
-        PillTone::Busy
-    } else {
-        PillTone::Idle
+    let detail = match d.latency_ms.filter(|_| live) {
+        Some(ms) => format!("{label} · {ms} ms"),
+        None => label.to_owned(),
     };
-    let label = match tone {
-        PillTone::Live => d.route_label(),
-        PillTone::Busy => "Connecting",
-        PillTone::Idle => "Offline",
+    let tone = match home::phase(d) {
+        home::Phase::Live => PillTone::Live,
+        home::Phase::Connecting => PillTone::Busy,
+        _ => PillTone::Idle,
     };
-    let symbol = if tone == PillTone::Live { d.route_symbol() } else { sym::LINK_OFF };
+    let symbol = if live { d.route_symbol() } else { sym::LINK_OFF };
     let battery = d.telemetry.as_ref().filter(|_| live).map(|t| (t.battery.level_pct.min(100), battery_line(&t.battery)));
-    let click = match (d.is_paired(), tone) {
-        (false, _) => "Pair a phone",
-        (true, PillTone::Idle) => "Connect",
-        _ => "Disconnect",
-    };
-    PillState { name, detail, label, symbol, tone, several: d.phones.len() > 1, battery, click }
+    PillState { name, detail, label, symbol, tone, battery }
 }
 
 pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
@@ -168,7 +155,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
             let (nav, pill) = (Rc::downgrade(&nav), Rc::downgrade(&pill));
             let (slabel, skeys) = (slabel.upcast::<gtk::Widget>().downgrade(), skeys.upcast::<gtk::Widget>().downgrade());
             Rc::new(move |layout| {
-                let compact = layout == FrameLayout::Compact;
+                let compact = matches!(layout, FrameLayout::Compact | FrameLayout::Tiny);
                 if let Some(n) = nav.upgrade() {
                     n.set_icons_only(compact);
                 }
@@ -180,7 +167,9 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
                 }
             })
         };
-        for (max, layout) in [(NARROW_MAX_SP, FrameLayout::Narrow), (COMPACT_MAX_SP, FrameLayout::Compact)] {
+        for (max, layout) in
+            [(NARROW_MAX_SP, FrameLayout::Narrow), (COMPACT_MAX_SP, FrameLayout::Compact), (TINY_MAX_SP, FrameLayout::Tiny)]
+        {
             let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
                 adw::BreakpointConditionLengthType::MaxWidth,
                 max,
@@ -204,6 +193,19 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         ctx.toasts.info("HOME is not set: settings, shortcuts and pairing can't be saved");
     }
 
+    // Places and connection come once a phone is paired; until then the guide leads. On another page the way back stays.
+    let place_bar: Rc<dyn Fn() -> bool> = {
+        let (ctx, nav, pill) = (ctx.clone(), Rc::downgrade(&nav), Rc::downgrade(&pill));
+        Rc::new(move || {
+            let new = !demo::enabled() && ctx.state.with(|d| face::is_new(d, !ctx.settings.borrow().phones.is_empty()));
+            if let (Some(n), Some(p)) = (nav.upgrade(), pill.upgrade()) {
+                n.root.set_visible(!new || ctx.section() != Section::Home);
+                p.root.set_visible(!new);
+            }
+            new
+        })
+    };
+
     // ---- Navigation (lazy pages) ----
     let built: Rc<RefCell<HashSet<&'static str>>> = Rc::default();
     let show = {
@@ -211,6 +213,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         let stack = stack.clone();
         let nav = Rc::downgrade(&nav);
         let win = win.downgrade();
+        let place_bar = Rc::clone(&place_bar);
         move |s: Section| {
             let sub = s;
             let s = s.in_old_look();
@@ -234,6 +237,7 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
                 n.set_active(s);
             }
             ctx.section_shown(s);
+            place_bar();
             // PC Mode and Camera are cards of this look's Mirror page.
             if s == Section::Mirror && sub != s {
                 crate::mirror::show_part(sub.id());
@@ -249,17 +253,6 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         let show = show.clone();
         ctx.set_navigator(move |s| show(s));
     }
-    {
-        let ctx = ctx.clone();
-        pill.connect_clicked(move || {
-            if ctx.state.with(StateData::is_paired) {
-                session::toggle_connection(&ctx);
-            } else {
-                pairing::present_qr(&ctx);
-            }
-        });
-    }
-
     let section_action = gio::ActionEntry::builder("section")
         .parameter_type(Some(glib::VariantTy::INT32))
         .activate({
@@ -293,21 +286,28 @@ pub fn build(ctx: &Ctx) -> adw::ApplicationWindow {
         // Design runs: match Home's labelled sample (never the app state).
         pill.set(&PillState {
             name: demo::DEVICE_NAME.to_owned(),
-            detail: format!("USB · {} ms", demo::LENS_LATENCY_MS),
-            label: "USB",
+            detail: format!("Cable · {} ms", demo::LENS_LATENCY_MS),
+            label: "Cable",
             symbol: sym::USB,
             tone: PillTone::Live,
-            several: false,
-            battery: Some((82, "82% · Charging (USB)".to_owned())),
-            click: "Disconnect",
+            battery: Some((82, "82%, charging".to_owned())),
         });
         nav.set_unread(home::demo_unread());
     } else {
         {
             let pill = Rc::clone(&pill);
+            let new = Cell::new(place_bar());
             ctx.state.listen(move |d: &StateData, ch: Changes| {
                 if ch.contains(Changes::SESSION | Changes::LATENCY | Changes::PAIRING | Changes::PHONES | Changes::TELEMETRY) {
                     pill.set(&pill_state(d));
+                }
+                if ch.contains(Changes::PAIRING | Changes::PHONES) {
+                    let now = place_bar();
+                    if !new.replace(now) && now {
+                        // The last phone was unpaired: the guide is on Home.
+                        let show = Rc::clone(&show);
+                        glib::idle_add_local_once(move || show(Section::Home));
+                    }
                 }
             });
         }
@@ -404,7 +404,7 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     crate::ui::phones::register_commands(ctx, bar);
     settings::register_commands(ctx, bar);
     let c = ctx.clone();
-    bar.add_command(sym::ADD, "Add a phone", "Show a QR code for the phone to scan", "add pair qr wifi phone new another", move || {
+    bar.add_command(sym::ADD, "Pair a phone", "Show a QR code for the phone to scan", "add pair qr wifi phone new another", move || {
         pairing::present_qr(&c)
     });
     let c = ctx.clone();
@@ -412,7 +412,7 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
         pairing::present_code(&c)
     });
     let c = ctx.clone();
-    bar.add_command(sym::SCREEN, "Mirror screen", "Start or stop the phone's screen in a window", "mirror scrcpy screen cast", move || {
+    bar.add_command(sym::PHONE, "Phone screen", "Start or stop the phone's screen in a window", "mirror scrcpy screen cast", move || {
         crate::scrcpy_ui::toggle_mirror(&c)
     });
     let c = ctx.clone();
@@ -440,7 +440,7 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
         }
     });
     let c = ctx.clone();
-    bar.add_command(sym::CLIPBOARD, "Clipboard sync on or off", "Send copies between this computer and the phone", "clipboard autosync copy paste", move || {
+    bar.add_command(sym::CLIPBOARD, "Shared clipboard on or off", "Send copies between this computer and the phone", "clipboard sync autosync copy paste", move || {
         let on = !c.settings.borrow().clipboard_autosync;
         session::set_clipboard_autosync(&c, on);
     });
@@ -449,7 +449,7 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
         crate::ui::recent_clips::present(&c, &crate::features::start(&c).clipboard)
     });
     let c = ctx.clone();
-    bar.add_command(sym::SETTINGS, "Connection settings", "Mode, Wireless scrcpy and the firewall for QR pairing", "connection firewall wireless scrcpy settings port", move || {
+    bar.add_command(sym::SETTINGS, "Connection settings", "Cable or Wi-Fi, and the firewall", "connection firewall wireless scrcpy settings port mode qr pairing", move || {
         settings::show_category(&c, "connection")
     });
     let c = ctx.clone();
@@ -504,43 +504,28 @@ mod tests {
     use conduit_ffi::ConnState;
 
     #[test]
-    fn pill_names_the_phone_and_tracks_the_session() {
+    fn the_pill_names_the_phone_and_says_how_it_is_connected() {
         let line = |d: &StateData| {
             let p = pill_state(d);
             (p.name, p.detail, p.tone)
         };
         let mut d = StateData::default();
         assert_eq!(line(&d), ("Conduit".into(), "Starting…".into(), PillTone::Idle));
-        d.paired = Some(None);
-        assert_eq!(line(&d), ("No phone".into(), "Not paired".into(), PillTone::Idle));
         d.paired = Some(Some(PairedSummary { peer_id: "p".into(), name: "Phone".into(), last_lan_host: None }));
         assert_eq!(line(&d), ("Phone".into(), "Not connected".into(), PillTone::Idle));
         d.client_alive = true;
-        d.session.state = ConnState::Connecting;
-        assert_eq!(line(&d), ("Phone".into(), "Connecting…".into(), PillTone::Busy));
+        for step in [ConnState::EnsuringForward, ConnState::Connecting, ConnState::Handshaking] {
+            d.session.state = step;
+            assert_eq!(line(&d), ("Phone".into(), "Looking…".into(), PillTone::Busy));
+        }
         d.session.state = ConnState::Active;
         d.session.route = conduit_ffi::ActiveRoute::Usb;
         d.latency_ms = Some(3);
-        assert_eq!(line(&d), ("Phone".into(), "USB · 3 ms".into(), PillTone::Live));
+        assert_eq!(line(&d), ("Phone".into(), "Cable · 3 ms".into(), PillTone::Live));
+        // The number is for whoever looks closer.
         let p = pill_state(&d);
-        assert_eq!((p.label, p.symbol, p.click), ("USB", sym::USB, "Disconnect"));
-    }
-
-    #[test]
-    fn the_pill_says_what_the_macs_says_and_what_a_click_does() {
-        let look = |d: &StateData| {
-            let p = pill_state(d);
-            (p.label, p.click)
-        };
-        let mut d = StateData { paired: Some(None), ..Default::default() };
-        assert_eq!(look(&d), ("Offline", "Pair a phone"));
-        d.paired = Some(Some(PairedSummary { peer_id: "p".into(), name: "Phone".into(), last_lan_host: None }));
-        assert_eq!(look(&d), ("Offline", "Connect"));
-        d.client_alive = true;
-        d.session.state = ConnState::Handshaking;
-        assert_eq!(look(&d), ("Connecting", "Disconnect"));
-        d.session.state = ConnState::Active;
+        assert_eq!((p.label, p.symbol), ("Cable", sym::USB));
         d.session.route = conduit_ffi::ActiveRoute::Wifi { host: "h".into(), port: 1 };
-        assert_eq!(look(&d), ("Wi-Fi", "Disconnect"));
+        assert_eq!(pill_state(&d).label, "Wi-Fi");
     }
 }

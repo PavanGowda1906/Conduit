@@ -1,10 +1,7 @@
-//! Files, laid out as in the Mac app (`FilesView.swift`): the head with the free space, Transfer
-//! History and the mount; chips for Browse and seven kinds of media; the path with search and sort;
-//! then the list, or tiles for pictures. New Folder and Upload float at the lower end.
-//!
-//! What this app has on top stands beside those: the free space opens the numbers behind it, the line
-//! above the list holds the usual folders and what can be done with a selection, a right-click has the
-//! rest.
+//! Files: the head with the free space, New folder, Upload and a menu for the rest; one row of chips
+//! for the folders and the kinds of media; the path with search and sort; then the list, or tiles
+//! for pictures. The free space opens the numbers behind it, the line above the list holds what can
+//! be done with a selection, a right-click has the rest.
 //!
 //! * Listings stay on screen until newer ones arrive; a folder seen before opens at once and is
 //!   refreshed behind it. Only the newest load may land (`gen`).
@@ -16,32 +13,30 @@
 //! `CONDUIT_DEMO=1` (the screenshot harness) shows labelled sample content and never calls the
 //! phone.
 
-use crate::design::widgets::controls::fab;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::design::{self, icon::sym, tokens::PAGE_BOTTOM};
 use crate::features::mount::MountStatus;
 use crate::features::policy;
 use crate::state::Changes;
-use crate::ui::alerts::{sync_children, Link, OfflineView};
+use crate::ui::alerts::{Link, OfflineView};
 use crate::ui::phonefs::{
     ops::{popup, Hint, Transfer},
     overview::Overview,
     thumbs::*,
     *,
 };
-use crate::ui::Ctx;
+use crate::ui::{Ctx, Section};
 use adw::prelude::*;
 use conduit_ffi::{FileItem, StorageInfo, TransferState};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 #[cfg(test)]
 mod click_tests;
-mod history;
 mod look;
 
 /// Page widths (px) below which the search takes its own row, and below which rows lose their button
@@ -52,8 +47,6 @@ const MARGIN: i32 = 28;
 const NARROW_MARGIN: i32 = 16;
 /// Typing pause before the phone is asked (as on the Mac).
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);
-/// The floating buttons' distance from the lower edge: clear of the navigation pill.
-const FLOAT_BOTTOM: i32 = PAGE_BOTTOM + 4;
 
 fn hbox(gap: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, gap)
@@ -139,24 +132,12 @@ fn search_line(a: &Asked) -> Option<String> {
         Some((n, false)) => format!("{} {}", matches_text(n), if a.everywhere { "on the phone" } else { "here and below" }),
         None if a.waiting => if a.everywhere { "Searching the phone…" } else { "Searching inside folders…" }.to_owned(),
         None if !a.everywhere => format!("{here} in this folder. Press Enter to look inside folders too."),
-        None if a.missing => "Whole-phone search needs the updated Conduit phone app. Showing matches in this folder.".to_owned(),
+        None if a.missing => "Update Conduit on the phone to search all of it. Showing matches in this folder.".to_owned(),
         None if q.chars().count() < MIN_QUERY => {
             format!("Type at least {MIN_QUERY} characters to search the whole phone. Showing matches in this folder.")
         }
         None => format!("{here} in this folder"),
     })
-}
-
-/// "To this computer · 60 MB of 96 MB · 37 MB/s".
-fn transfer_line(t: &Transfer) -> String {
-    let mut s = if t.up { "To phone" } else { "To this computer" }.to_owned();
-    for part in [&t.detail, &t.rate] {
-        // "Done" is said by the mark at the end.
-        if !part.is_empty() && !(t.state == TransferState::Done && part == &t.rate) {
-            s.push_str(&format!(" · {part}"));
-        }
-    }
-    s
 }
 
 // MARK: Cells
@@ -298,6 +279,56 @@ impl FileCell {
 
 // MARK: Page
 
+/// Most copies that are listed one by one.
+const MOST_COPIES: usize = 6;
+
+/// One copy in the list under "Transferring…".
+struct CopyLine {
+    root: gtk::Box,
+    bar: gtk::ProgressBar,
+    detail: gtk::Label,
+}
+
+impl CopyLine {
+    fn new(t: &Transfer) -> CopyLine {
+        let root = hbox(12);
+        root.append(&design::icon(if t.up { "arrow_upward" } else { "arrow_downward" }, 18, false));
+        let col = vbox(5);
+        col.set_hexpand(true);
+        let title = text(&t.title, &["cg-label", "cg-ink"]);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        title.set_max_width_chars(28);
+        pixel::toggle_class(&title, crate::ui::transfers::parts::SECRET, crate::features::transfers::is_private());
+        let bar = gtk::ProgressBar::new();
+        let detail = text("", &["cg-caption", "cg-numeric", "cg-ink-muted"]);
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        for l in [title.upcast_ref::<gtk::Widget>(), bar.upcast_ref(), detail.upcast_ref()] {
+            col.append(l);
+        }
+        root.append(&col);
+        if let Some(abort) = t.abort.clone() {
+            // Not `with_label`: screen readers would then only hear that text, not whose copy it is.
+            let b = gtk::Button::new();
+            b.set_child(Some(&gtk::Label::new(Some("Cancel"))));
+            b.add_css_class("px-chip");
+            b.set_valign(gtk::Align::Center);
+            set_accessible_label(&b, &format!("Cancel {}", t.title), false);
+            b.connect_clicked(move |b| {
+                abort.abort();
+                b.set_sensitive(false);
+            });
+            root.append(&b);
+        }
+        CopyLine { root, bar, detail }
+    }
+
+    fn set(&self, t: &Transfer) {
+        self.bar.set_fraction(t.part);
+        let way = if t.up { "To phone" } else { "To this computer" };
+        self.detail.set_text(&[way, &t.detail].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · "));
+    }
+}
+
 /// The free space under the title, and the numbers it opens.
 struct StorageView {
     button: gtk::MenuButton,
@@ -308,25 +339,6 @@ struct StorageView {
     mount: gtk::Label,
     /// A kind of media and how many files the phone has of it.
     counts: Vec<(usize, gtk::Button, gtk::Label)>,
-}
-
-/// The open Transfer History.
-struct History {
-    group: gtk::Box,
-    empty: gtk::Box,
-    scroll: gtk::ScrolledWindow,
-    rows: HashMap<String, TransferRow>,
-    ended: HashMap<String, gtk::Box>,
-}
-
-struct TransferRow {
-    root: gtk::Box,
-    name: gtk::Label,
-    detail: gtk::Label,
-    bar: gtk::ProgressBar,
-    done: gtk::Widget,
-    failed: gtk::Widget,
-    cancel: Option<gtk::Button>,
 }
 
 struct Page {
@@ -341,7 +353,6 @@ struct Page {
     cells: RefCell<HashMap<gtk::ListItem, Rc<FileCell>>>,
     /// The pause before the phone is asked.
     asking: RefCell<Option<glib::SourceId>>,
-    history: RefCell<Option<History>>,
 
     // Widgets.
     actions: gio::SimpleActionGroup,
@@ -349,12 +360,12 @@ struct Page {
     head: PageHead,
     storage: StorageView,
     moving: gtk::Button,
-    mount_btn: PillButton,
-    open_btn: gtk::Button,
+    moving_says: gtk::Label,
     access: gtk::Box,
     mount_error: (gtk::Box, gtk::Label),
     stale: (gtk::Box, gtk::Label),
     chips: Vec<gtk::ToggleButton>,
+    more_btn: gtk::Button,
     /// Everything under the chips.
     browse: gtk::Box,
     /// The way up and the trail; for a kind of media the line below them instead.
@@ -373,8 +384,6 @@ struct Page {
     line_row: gtk::Box,
     line: gtk::Label,
     busy: gtk::Spinner,
-    places: gtk::Box,
-    place_chips: Vec<(gtk::Button, gtk::Label)>,
     picked_actions: gtk::Box,
     rename_btn: gtk::Button,
     body: gtk::Stack,
@@ -383,7 +392,8 @@ struct Page {
     status_box: gtk::Box,
     loading_text: gtk::Label,
     offline: OfflineView,
-    fabs: gtk::Box,
+    /// New folder and Upload: for a folder.
+    into: [gtk::Button; 2],
     drop_hint: gtk::Label,
 }
 
@@ -508,33 +518,31 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     moving.add_css_class("px-chip");
     moving.add_css_class("fl-moving");
     moving.set_valign(gtk::Align::Center);
-    moving.set_tooltip_text(Some("Show what is being copied"));
+    moving.set_tooltip_text(Some("Show or cancel"));
     moving.set_visible(false);
     let spin = gtk::Spinner::new();
     moving.bind_property("visible", &spin, "spinning").sync_create().build();
     let row = hbox(6);
     row.append(&spin);
-    row.append(&gtk::Label::new(Some("Transferring…")));
+    let moving_says = gtk::Label::new(None);
+    row.append(&moving_says);
     moving.set_child(Some(&row));
-    let blur = gtk::ToggleButton::new();
-    blur.add_css_class("cg-chip");
-    blur.set_valign(gtk::Align::Center);
-    let (row, blur_icon, _) = chip_content("visibility", "Privacy Blur");
-    blur.set_child(Some(&row));
-    blur.set_tooltip_text(Some("Blur thumbnails, filenames, and paths"));
-    let history_btn = PillButton::new("history", "Transfer History", Role::Tonal).button;
-    let mount_btn = PillButton::new("folder_shared", "Mount", Role::Tonal);
-    let open_btn = PillButton::new("folder_open", "Open", Role::Tonal).button;
-    let row = hbox(8);
-    for w in [moving.upcast_ref::<gtk::Widget>(), blur.upcast_ref(), history_btn.upcast_ref(), mount_btn.button.upcast_ref(), open_btn.upcast_ref()] {
-        row.append(w);
+    let mkdir_btn = pixel::round_button("create_new_folder", 19, "New folder");
+    mkdir_btn.add_css_class("px-head");
+    mkdir_btn.set_tooltip_text(Some("New folder here (Ctrl+Shift+N)"));
+    let upload_btn = PillButton::new("upload_file", "Upload", Role::Tonal).button;
+    set_accessible_label(&upload_btn, "Upload files", false);
+    upload_btn.set_tooltip_text(Some("Upload files into this folder, or drop them on the page"));
+    let more_btn = pixel::round_button(sym::MORE, 19, "More");
+    more_btn.add_css_class("px-head");
+    for w in [&moving, &mkdir_btn, &upload_btn, &more_btn] {
+        head.actions.append(w);
     }
-    head.actions.append(&sideways(&row));
 
-    // ---- Chips: Browse and the kinds of media ----
+    // ---- Chips: the folders and the kinds of media ----
     let cats = hbox(8);
     let mut chips: Vec<gtk::ToggleButton> = Vec::new();
-    for (symbol, label) in std::iter::once(("folder_open", "Browse")).chain(KINDS.iter().map(|k| (k.symbol, k.label))) {
+    for (symbol, label) in std::iter::once((sym::PHONE, "Storage")).chain(CHIPS.iter().map(|k| (KINDS[*k].symbol, KINDS[*k].label))) {
         let b = gtk::ToggleButton::new();
         b.add_css_class("cg-chip");
         let (row, ic, _) = chip_content(symbol, label);
@@ -599,6 +607,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     search.add_css_class("fl-search");
     search.set_width_chars(6);
     search.set_valign(gtk::Align::Center);
+    set_accessible_label(&search, "Search files", false);
     let view_btn = pixel::round_button("grid_view", 18, "Show as tiles");
     let refresh_btn = pixel::round_button("refresh", 18, "Refresh (F5)");
     for b in [&view_btn, &refresh_btn] {
@@ -624,21 +633,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     line.set_width_chars(9);
     let busy = gtk::Spinner::new();
     busy.set_visible(false);
-    let places = hbox(6);
-    let mut place_chips = Vec::new();
-    for (symbol, label, _) in PLACES {
-        let b = gtk::Button::new();
-        b.add_css_class("px-chip");
-        b.add_css_class("fl-place");
-        let row = hbox(5);
-        row.append(&design::icon(symbol, 14, false));
-        row.append(&gtk::Label::new(Some(label)));
-        let n = text("", &["cg-numeric", "cg-ink-muted"]);
-        row.append(&n);
-        b.set_child(Some(&row));
-        places.append(&b);
-        place_chips.push((b, n));
-    }
     let picked_actions = hbox(6);
     let act = |symbol: &str, label: &str, tip: &str, action: &str| {
         let b = gtk::Button::new();
@@ -657,10 +651,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     act(sym::DOWNLOAD, "Download", "One file goes where you say, more to Downloads/Conduit", "files.save");
     let rename_btn = act("edit", "Rename", "Rename (F2)", "files.rename");
     act(sym::DELETE, "Delete", "Delete from the phone (Delete)", "files.delete").add_css_class("px-warn");
-    let ends = hbox(0);
-    ends.append(&places);
-    ends.append(&picked_actions);
-    let ends = sideways(&ends);
+    let ends = sideways(&picked_actions);
     let gap = hbox(0);
     gap.set_hexpand(true);
     let line_row = hbox(8);
@@ -721,18 +712,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     ] {
         column.append(w);
     }
-    let fabs = hbox(12);
-    fabs.set_halign(gtk::Align::End);
-    fabs.set_valign(gtk::Align::End);
-    fabs.set_margin_bottom(FLOAT_BOTTOM);
-    let mkdir_fab = fab("create_new_folder", Some("New Folder"), "New folder", true);
-    mkdir_fab.add_css_class("fl-solid");
-    mkdir_fab.set_tooltip_text(Some("New folder here (Ctrl+Shift+N)"));
-    let upload_fab = fab("upload_file", Some("Upload"), "Upload files", false);
-    upload_fab.set_tooltip_text(Some("Upload files into this folder, or drop them on the page. Right-click for a whole folder"));
-    fabs.append(&mkdir_fab);
-    fabs.append(&upload_fab);
-    crate::ui::transfers::keep_clear_of(&fabs);
     let drop_hint = gtk::Label::new(None);
     drop_hint.add_css_class("px-drop");
     drop_hint.set_can_target(false);
@@ -742,7 +721,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     }
     let root = gtk::Overlay::new();
     root.set_child(Some(&column));
-    root.add_overlay(&fabs);
     root.add_overlay(&drop_hint);
 
     let page = Rc::new(Page {
@@ -753,18 +731,17 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         narrow: Cell::new(0),
         cells: RefCell::default(),
         asking: RefCell::new(None),
-        history: RefCell::new(None),
         actions: gio::SimpleActionGroup::new(),
         root: root.clone(),
         head,
         storage,
         moving: moving.clone(),
-        mount_btn,
-        open_btn,
+        moving_says,
         access,
         mount_error: (mount_error, mount_error_line),
         stale: (stale, stale_line),
         chips,
+        more_btn: more_btn.clone(),
         browse,
         path,
         up_btn: up_btn.clone(),
@@ -781,8 +758,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         line_row,
         line,
         busy,
-        places,
-        place_chips,
         picked_actions,
         rename_btn,
         body: body.clone(),
@@ -791,7 +766,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         status_box,
         loading_text,
         offline,
-        fabs: fabs.clone(),
+        into: [mkdir_btn.clone(), upload_btn.clone()],
         drop_hint,
     });
     let weak = Rc::downgrade(&page);
@@ -807,16 +782,34 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             }
         });
     };
-    go(&history_btn, Page::show_history);
-    go(&moving, Page::show_history);
-    go(&page.mount_btn.button, Page::toggle_mount);
+    go(&moving, Page::show_moving);
+    go(&more_btn, |p| {
+        let part = |items: &[(&str, &str)]| {
+            let m = gio::Menu::new();
+            for (label, action) in items {
+                m.append(Some(label), Some(&format!("files.{action}")));
+            }
+            m
+        };
+        let menu = gio::Menu::new();
+        menu.append_section(None, &p.mount_menu());
+        let mut kinds = vec![("Recent files", "recent")];
+        // Only some phones have it.
+        if p.ov.counts.get()[WHATSAPP] != Some(0) {
+            kinds.push(("WhatsApp media", "whatsapp"));
+        }
+        menu.append_section(None, &part(&kinds));
+        let up = if p.place.borrow().folder().is_some() { &[("New folder…", "new-folder"), ("Upload a folder…", "upload-folder")][..] } else { &[] };
+        menu.append_section(None, &part(up));
+        menu.append_section(None, &part(&[("Transfer history", "history"), ("Privacy blur", "private")]));
+        drop_menu(&menu, &p.more_btn);
+    });
     go(&mount_again, Page::toggle_mount);
-    go(&page.open_btn, |p| p.open_mount());
     go(&page.view_btn, |p| p.set_view(if p.view() == View::Grid { View::List } else { View::Grid }));
     go(&page.scope, |p| {
         let menu = gio::Menu::new();
-        menu.append(Some("Whole Phone"), Some("files.scope::phone"));
-        menu.append(Some("This Folder"), Some("files.scope::folder"));
+        menu.append(Some("Whole phone"), Some("files.scope::phone"));
+        menu.append(Some("This folder"), Some("files.scope::folder"));
         drop_menu(&menu, &p.scope);
     });
     go(&page.sort_btn, |p| {
@@ -828,24 +821,14 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         }
         drop_menu(&menu, &p.sort_btn);
     });
-    {
-        let weak = Rc::downgrade(&page);
-        blur.connect_toggled(move |b| {
-            design::icon::set_symbol(&blur_icon, if b.is_active() { "visibility_off" } else { "visibility" });
-            if let Some(p) = weak.upgrade() {
-                pixel::toggle_class(&p.root, "fl-private", b.is_active());
-                crate::features::transfers::set_private(b.is_active());
-            }
-        });
-    }
     for (i, b) in page.chips.iter().enumerate() {
         let weak = Rc::downgrade(&page);
         b.connect_toggled(move |b| {
             let Some(p) = weak.upgrade().filter(|_| b.is_active()) else { return };
             let here = p.place.borrow().clone();
             match i.checked_sub(1) {
-                Some(k) if here != Place::Kind(k) => p.go(Place::Kind(k)),
-                // Browse goes back to the folder last looked at.
+                Some(i) if here != Place::Kind(CHIPS[i]) => p.go(Place::Kind(CHIPS[i])),
+                // Storage goes back to the folder last looked at.
                 None if here.folder().is_none() => {
                     let last = p.back.borrow().iter().rev().find(|l| l.folder().is_some()).cloned();
                     p.go(last.unwrap_or_else(Place::root));
@@ -853,16 +836,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
                 _ => {}
             }
         });
-    }
-    for ((b, _), (_, label, path)) in page.place_chips.iter().zip(PLACES) {
-        b.update_property(&[gtk::accessible::Property::Label(&format!("Open {label}"))]);
-        let weak = Rc::downgrade(&page);
-        b.connect_clicked(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.go(Place::Folder(path.to_owned()));
-            }
-        });
-        page.add_folder_drop(b, move || Some(path.to_owned()));
     }
     for (k, b, _) in &page.storage.counts {
         let (weak, k) = (Rc::downgrade(&page), *k);
@@ -876,17 +849,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     for (b, name) in [
         (&up_btn, "files.up"),
         (&refresh_btn, "files.refresh"),
-        (&mkdir_fab, "files.new-folder"),
-        (&upload_fab, "files.upload"),
+        (&mkdir_btn, "files.new-folder"),
+        (&upload_btn, "files.upload"),
     ] {
         b.set_action_name(Some(name));
     }
-    page.on_secondary(&upload_fab, |_, w, x, y| {
-        let menu = gio::Menu::new();
-        menu.append(Some("Upload files…"), Some("files.upload"));
-        menu.append(Some("Upload a folder…"), Some("files.upload-folder"));
-        popup(&menu, w, x, y);
-    });
     // Beside the rows: what can be done with the folder itself.
     page.on_secondary(&body, |p, w, x, y| {
         p.selection.unselect_all();
@@ -994,9 +961,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             let side = if level == 2 { NARROW_MARGIN } else { MARGIN };
             column.set_margin_start(side);
             column.set_margin_end(side);
-            fabs.set_margin_end(side);
             let stacked = if level > 0 { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal };
-            p.head.root.set_orientation(stacked);
             bar.set_orientation(stacked);
             bar.set_spacing(if level > 0 { 8 } else { 12 });
             tools.set_spacing(if level == 2 { 6 } else { 10 });
@@ -1005,6 +970,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             for l in [&scope_label, &sort_label] {
                 l.set_visible(level < 2);
             }
+            p.show_into();
             for c in p.cells.borrow().values() {
                 p.dress(c);
             }
@@ -1081,23 +1047,9 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     page.render_mount();
     page.render_transfers();
     {
-        // For the design pictures: Transfer History over the page, and gone again.
-        let weak = Rc::downgrade(&page);
-        design::snapshot::scene(crate::ui::Section::Files, "history", move || {
-            design::snapshot::freeze_motion();
-            if let Some(p) = weak.upgrade() {
-                p.show_history();
-            }
-        });
-        let c = ctx.clone();
-        design::snapshot::scene(crate::ui::Section::Files, "after-history", move || {
-            if let Some(d) = c.window().and_then(|w| w.visible_dialog()) {
-                d.close();
-            }
-        });
         for (name, file) in [("look", "photo"), ("look-text", "notes.txt"), ("look-facts", "archive")] {
             let (weak, c) = (Rc::downgrade(&page), ctx.clone());
-            design::snapshot::scene(crate::ui::Section::Files, name, move || {
+            design::snapshot::scene(Section::Files, name, move || {
                 if let Some(d) = c.window().and_then(|w| w.visible_dialog()) {
                     d.force_close();
                 }
@@ -1108,7 +1060,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
             });
         }
         let c = ctx.clone();
-        design::snapshot::scene(crate::ui::Section::Files, "after-look", move || {
+        design::snapshot::scene(Section::Files, "after-look", move || {
             if let Some(d) = c.window().and_then(|w| w.visible_dialog()) {
                 d.close();
             }
@@ -1221,21 +1173,37 @@ impl Page {
         }
     }
 
+    /// There is something to show: the phone is there, or was a moment ago.
+    fn has_page(&self) -> bool {
+        let link = self.link.get();
+        link == Link::Live || (link == Link::Waiting && self.loaded.borrow().is_some())
+    }
+
+    /// What puts something into the folder on screen. A narrow page has "New folder" in the menu only.
+    fn show_into(&self) {
+        let [mkdir, upload] = &self.into;
+        let on = self.has_page() && self.place.borrow().folder().is_some();
+        mkdir.set_visible(on && self.narrow.get() < 2);
+        upload.set_visible(on);
+    }
+
     fn render(self: &Rc<Self>) {
         let link = self.link.get();
-        let known = self.loaded.borrow().is_some();
-        let page = link == Link::Live || (link == Link::Waiting && known);
+        let page = self.has_page();
         self.browse.set_visible(page);
         self.offline.root.set_visible(!page);
         self.render_head(page);
         let place = self.place.borrow().clone();
-        self.fabs.set_visible(page && place.folder().is_some());
+        self.show_into();
+        self.more_btn.set_visible(page);
         let chip = match &place {
-            Place::Folder(_) => 0,
-            Place::Kind(k) => k + 1,
+            Place::Folder(_) => Some(0),
+            Place::Kind(k) => CHIPS.iter().position(|c| c == k).map(|i| i + 1),
         };
-        if let Some(b) = self.chips.get(chip).filter(|b| !b.is_active()) {
-            b.set_active(true);
+        for (i, b) in self.chips.iter().enumerate() {
+            if b.is_active() != (chip == Some(i)) {
+                b.set_active(chip == Some(i));
+            }
         }
         let current = self.is_current();
         let failed = self.error.borrow().clone().filter(|_| page && self.live() && current);
@@ -1292,6 +1260,11 @@ impl Page {
         } else if empty {
             self.show_empty(&place, results);
         } else {
+            let name = match &place {
+                Place::Folder(p) => format!("Files in {}", p.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("the phone's storage")),
+                Place::Kind(k) => KINDS[*k].label.to_owned(),
+            };
+            set_accessible_label(if view == View::List { self.list.upcast_ref::<gtk::Widget>() } else { self.grid.upcast_ref() }, &name, false);
             self.body.set_visible_child_name(if view == View::List { "list" } else { "grid" });
             self.settle_focus();
         }
@@ -1318,7 +1291,7 @@ impl Page {
         }
         self.scope.set_visible(in_folder);
         design::icon::set_symbol(&self.scope_icon, if everywhere { sym::PHONE } else { sym::FILES });
-        self.scope_label.set_text(if everywhere { "Whole Phone" } else { "This Folder" });
+        self.scope_label.set_text(if everywhere { "Whole phone" } else { "This folder" });
         self.search.set_placeholder_text(Some(match place {
             Place::Folder(_) if everywhere => "Search phone…",
             Place::Folder(_) => "Search files…",
@@ -1352,10 +1325,11 @@ impl Page {
     }
 
     fn show_empty(&self, place: &Place, results: bool) {
+        const CLEAR: Option<(&str, &str)> = Some(("Clear the search", "files.clear-search"));
         let searching = !self.query.borrow().trim().is_empty();
         match place {
             Place::Folder(_) if results => {
-                self.show_status("search_off", "No Matching Files", "Nothing on the phone matches. Try a different search.", None);
+                self.show_status("search_off", "Nothing found", "No name on the phone has these words in it.", CLEAR);
             }
             Place::Folder(_) if searching => self.show_status(
                 "search_off",
@@ -1364,12 +1338,12 @@ impl Page {
                 Some(("Search inside folders", "files.search")),
             ),
             Place::Folder(_) => {
-                self.show_status("folder", "Empty Folder", "Drop files anywhere here or tap Upload to send files to your phone.", None);
+                self.show_status("folder", "This folder is empty", "Drop files here to send them to it.", Some(("Upload", "files.upload")));
             }
             Place::Kind(_) if searching => {
-                self.show_status("search_off", "No Matching Files", "Try a different search query.", None);
+                self.show_status("search_off", "Nothing found", "No name here has these words in it.", CLEAR);
             }
-            Place::Kind(k) => self.show_status(KINDS[*k].symbol, "No Media Found", "No items in this category.", None),
+            Place::Kind(k) => self.show_status(KINDS[*k].symbol, "Nothing here", "The phone has no files of this kind.", Some(("Show all folders", "files.root"))),
         }
     }
 
@@ -1497,7 +1471,6 @@ impl Page {
         pixel::toggle_class(&self.line, "fl-secret", picked.len() == 1);
         self.picked_actions.set_visible(!picked.is_empty());
         self.rename_btn.set_visible(picked.len() == 1);
-        self.places.set_visible(picked.is_empty() && query.trim().is_empty() && folder.as_deref() == Some("/"));
         let busy = (self.loading.get() && self.slow.get() && n > 0) || self.more.get();
         self.busy.set_visible(busy);
         self.busy.set_spinning(busy);
@@ -1510,23 +1483,8 @@ impl Page {
         for (k, _, l) in &self.storage.counts {
             l.set_text(&counts[*k].map(|n| group_digits(n as usize)).unwrap_or_default());
         }
-        for (k, n) in counts.into_iter().enumerate() {
-            let Some(b) = self.chips.get(k + 1) else { continue };
-            b.set_tooltip_text(n.map(|n| items_text(n as usize)).as_deref());
-            // WhatsApp media only exists on some phones.
-            if k == WHATSAPP {
-                b.set_visible(n != Some(0) || b.is_active());
-            }
-        }
-        for (((b, l), n), (_, _, path)) in self.place_chips.iter().zip(self.ov.places.borrow().iter()).zip(PLACES) {
-            // Not every phone has them all.
-            b.set_visible(*n != Some(None));
-            let count = n.map(|n| format!(" · {}", place_count_text(n))).unwrap_or_default();
-            b.set_tooltip_text(Some(&format!("Open {}{count}", place_trail(path))));
-            l.set_text(&match n {
-                Some(Some((n, more))) => format!("{}{}", group_digits(*n), if *more { "+" } else { "" }),
-                _ => String::new(),
-            });
+        for (k, b) in CHIPS.into_iter().zip(&self.chips[1..]) {
+            b.set_tooltip_text(counts[k].map(|n| items_text(n as usize)).as_deref());
         }
         self.render_head(self.browse.is_visible());
     }
@@ -1537,13 +1495,12 @@ impl Page {
         let storage = (*self.ov.storage.borrow()).filter(|_| page);
         self.access.set_visible(storage.as_ref().is_some_and(|s| !s.all_files_access));
         s.button.set_visible(storage.is_some());
-        self.head.subtitle.set_visible(storage.is_none());
+        self.head.subtitle.set_visible(page && storage.is_none());
         let Some(i) = storage else {
-            self.head.subtitle.set_text(match (page, self.ov.storage_failed.get(), self.link.get()) {
-                (true, true, _) => "The phone didn't report its storage size. Refresh to try again.",
-                (true, false, _) => "Loading storage…",
-                (false, _, Link::Starting) => "",
-                _ => "Connect your phone to browse storage",
+            self.head.subtitle.set_text(if self.ov.storage_failed.get() {
+                "The phone didn't report its storage size. Refresh to try again."
+            } else {
+                "Loading storage…"
             });
             return;
         };
@@ -1554,36 +1511,36 @@ impl Page {
         pixel::toggle_class(&s.bar, "px-full", part > 0.9);
     }
 
+    /// Where the phone's files are in the file manager, and what went wrong there.
     fn render_mount(&self) {
-        let live = self.live();
-        let fuse_missing = self.ctx.state.with(|d| d.caps.as_ref().is_some_and(|c| !c.fuse));
-        let (status, at, error) = if self.demo {
-            (MountStatus::Mounted("~/Phone".into()), Some("~/Phone".to_owned()), None)
+        let (at, error) = if self.demo {
+            (Some("~/Phone".to_owned()), None)
         } else {
             let m = &self.f.mount;
             let home = std::env::var("HOME").ok();
-            (m.status(), m.mountpoint().map(|p| tilde(&p.to_string_lossy(), home.as_deref())), m.error())
+            (m.mountpoint().map(|p| tilde(&p.to_string_lossy(), home.as_deref())), m.error())
         };
-        let (symbol, label, role, on) = match status {
-            MountStatus::Unmounted => ("folder_shared", "Mount", Role::Tonal, live && !fuse_missing),
-            MountStatus::Mounting => ("folder_shared", "Mounting…", Role::Tonal, false),
-            MountStatus::Mounted(_) => ("eject", "Eject", Role::Primary, true),
-            MountStatus::Unmounting => ("eject", "Ejecting…", Role::Primary, false),
-        };
-        self.mount_btn.set(symbol, label, role);
-        self.mount_btn.button.set_sensitive(on);
-        let state = match (&at, fuse_missing, live) {
-            (Some(at), _, _) => format!("Mounted at {at}"),
-            (None, true, _) => "FUSE isn't available: install the fuse3 package to mount the phone.".to_owned(),
-            (None, false, true) => "Mount the phone to open, edit and save its files from any app on this computer.".to_owned(),
-            (None, false, false) => "Mounting needs a connected phone.".to_owned(),
-        };
-        self.mount_btn.button.set_tooltip_text(Some(&state));
-        self.storage.mount.set_text(if at.is_some() { &state } else { "Not mounted in the file manager" });
-        self.open_btn.set_visible(at.is_some());
-        self.open_btn.set_tooltip_text(at.map(|at| format!("Open {at} in the file manager")).as_deref());
+        self.storage.mount.set_visible(at.is_some());
+        self.storage.mount.set_text(&at.map(|at| format!("In your file manager at {at}")).unwrap_or_default());
         self.mount_error.0.set_visible(error.is_some());
         self.mount_error.1.set_text(&error.unwrap_or_default());
+    }
+
+    /// What can be done about the phone in the file manager.
+    fn mount_menu(&self) -> gio::Menu {
+        let menu = gio::Menu::new();
+        let status = if self.demo { MountStatus::Mounted("~/Phone".into()) } else { self.f.mount.status() };
+        match status {
+            MountStatus::Unmounted => menu.append(Some("Show in Files"), Some("files.mount")),
+            MountStatus::Mounted(_) => {
+                menu.append(Some("Open in Files"), Some("files.open-mount"));
+                menu.append(Some("Hide from Files"), Some("files.mount"));
+            }
+            // Without an action it is grey.
+            MountStatus::Mounting => menu.append(Some("Opening…"), None),
+            MountStatus::Unmounting => menu.append(Some("Hiding…"), None),
+        }
+        menu
     }
 
     fn toggle_mount(self: &Rc<Self>) {
@@ -1591,6 +1548,9 @@ impl Page {
             return self.sample_toast();
         }
         match self.f.mount.status() {
+            MountStatus::Unmounted if self.ctx.state.with(|d| d.caps.as_ref().is_some_and(|c| !c.fuse)) => {
+                self.ctx.toast("Install the package fuse3 to see the phone in your file manager");
+            }
             MountStatus::Unmounted => self.f.mount.mount(),
             MountStatus::Mounted(_) => self.f.mount.unmount_by_user(),
             _ => {}
@@ -1601,111 +1561,54 @@ impl Page {
     // Transfers
     // -----------------------------------------------------------------------------------------
 
-    fn show_history(self: &Rc<Self>) {
-        if self.history.borrow().is_some() {
-            return;
-        }
-        let head = hbox(8);
-        let title = text("Transfer History", &["cg-title", "cg-ink"]);
-        title.set_accessible_role(gtk::AccessibleRole::Heading);
-        title.set_hexpand(true);
-        head.append(&title);
-        let again = PillButton::new("refresh", "Refresh", Role::Tonal).button;
-        let weak = Rc::downgrade(self);
-        again.connect_clicked(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.render_transfers();
-            }
-        });
-        head.append(&again);
-        let done = PillButton::new("", "Done", Role::Primary).button;
-        head.append(&done);
-        let group = pixel::group();
-        let scroll = scrolled(&group);
-        let empty = pixel::empty("sync_alt", "No Transfers Yet", "Uploads and downloads during this session appear here.");
-        let col = vbox(16);
-        col.add_css_class("fl-history");
-        pixel::toggle_class(&col, "fl-private", self.root.has_css_class("fl-private"));
-        for w in [head.upcast_ref::<gtk::Widget>(), scroll.upcast_ref(), empty.upcast_ref()] {
-            col.append(w);
-        }
-        let dialog = adw::Dialog::new();
-        dialog.set_title("Transfer History");
-        dialog.set_content_width(540);
-        dialog.set_content_height(420);
-        dialog.set_child(Some(&col));
-        dialog.set_default_widget(Some(&done));
-        let d = dialog.downgrade();
-        done.connect_clicked(move |_| {
-            if let Some(d) = d.upgrade() {
-                d.close();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        dialog.connect_closed(move |_| {
-            if let Some(p) = weak.upgrade() {
-                p.history.take();
-            }
-        });
-        self.history.replace(Some(History { group, empty, scroll, rows: HashMap::new(), ended: HashMap::new() }));
-        self.render_transfers();
-        dialog.present(Some(&self.root));
-    }
-
-    fn render_transfers(self: &Rc<Self>) {
-        let list = self.transfer_list();
-        self.moving.set_visible(list.iter().any(|t| t.state == TransferState::Running));
-        let mut history = self.history.borrow_mut();
-        let Some(h) = history.as_mut() else { return };
-        let mut want: Vec<gtk::Widget> = Vec::new();
-        let mut used: HashSet<String> = HashSet::new();
-        let ended = self.transfer_history();
-        for t in history::still_moving(list, &ended) {
-            let r = h.rows.entry(t.key.clone()).or_insert_with(|| TransferRow::new(&t));
-            r.show(&t);
-            want.push(r.root.clone().upcast());
-            used.insert(t.key);
-        }
-        h.rows.retain(|k, _| used.contains(k));
-        used.clear();
-        for i in &ended {
-            let key = history::key(i);
-            if !used.insert(key.clone()) {
-                continue;
-            }
-            let row = h.ended.entry(key).or_insert_with(|| {
-                let weak = Rc::downgrade(self);
-                history::row(i, move |path| {
-                    if let Some(p) = weak.upgrade() {
-                        p.reveal_local(path);
-                    }
-                })
-            });
-            want.push(row.clone().upcast());
-        }
-        h.ended.retain(|k, _| used.contains(k));
-        sync_children(&h.group, &want);
-        pixel::mark_ends(&h.group);
-        h.scroll.set_visible(!want.is_empty());
-        h.empty.set_visible(want.is_empty());
-    }
-
-    /// Shows a downloaded file in the file manager, or says that it is not there any more.
-    fn reveal_local(&self, path: std::path::PathBuf) {
-        if self.demo {
-            return self.sample_toast();
-        }
-        let (at, f, ctx) = (path.clone(), Rc::clone(&self.f), self.ctx.clone());
-        self.ctx.hub.spawn_blocking(
-            move || at.exists(),
-            move |there| {
-                if there {
-                    f.handoff.open_local(&path, true);
-                } else {
-                    ctx.toast("This file was moved or deleted");
+    /// Each copy with Cancel, as on the Mac. It follows them for as long as it is open.
+    fn show_moving(self: &Rc<Self>) {
+        let col = vbox(12);
+        col.add_css_class("fl-copies");
+        col.set_size_request(320, -1);
+        let pop = gtk::Popover::new();
+        pop.set_child(Some(&col));
+        let lines: RefCell<Vec<(String, CopyLine)>> = RefCell::default();
+        let more = text("", &["cg-caption", "cg-ink-muted"]);
+        more.set_xalign(0.0);
+        let page = Rc::downgrade(self);
+        let fill = move || {
+            let Some(p) = page.upgrade() else { return false };
+            let all: Vec<Transfer> = p.transfer_list().into_iter().filter(|t| t.state == TransferState::Running).collect();
+            let shown = &all[..all.len().min(MOST_COPIES)];
+            let mut lines = lines.borrow_mut();
+            // A button that is being clicked must not be built anew.
+            if !lines.iter().map(|(key, _)| key).eq(shown.iter().map(|t| &t.key)) {
+                while let Some(c) = col.first_child() {
+                    col.remove(&c);
                 }
-            },
-        );
+                *lines = shown.iter().map(|t| (t.key.clone(), CopyLine::new(t))).collect();
+                lines.iter().for_each(|(_, l)| col.append(&l.root));
+                col.append(&more);
+            }
+            for ((_, l), t) in lines.iter().zip(shown) {
+                l.set(t);
+            }
+            more.set_visible(all.len() > shown.len());
+            more.set_text(&format!("+{} more", all.len() - shown.len()));
+            !all.is_empty()
+        };
+        fill();
+        open_on(&pop, self.moving.upcast_ref(), None);
+        let pop = pop.downgrade();
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            let Some(pop) = pop.upgrade().filter(|p| p.is_visible()) else { return glib::ControlFlow::Break };
+            if fill() {
+                return glib::ControlFlow::Continue;
+            }
+            pop.popdown();
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn render_transfers(&self) {
+        self.moving.set_visible(self.transfer_list().iter().any(|t| t.state == TransferState::Running));
+        self.moving_says.set_label(if self.waits_for_phone() { "Waiting for the phone" } else { "Transferring…" });
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1722,7 +1625,7 @@ impl Page {
 
     fn add_actions(self: &Rc<Self>, body: &gtk::Stack) {
         type Act = fn(&Rc<Page>);
-        let all: [(&str, Act); 16] = [
+        let all: [(&str, Act); 23] = [
             ("open", |p| {
                 let picked = p.selected();
                 match picked.as_slice() {
@@ -1752,7 +1655,14 @@ impl Page {
             ("new-folder", Page::new_folder),
             ("upload", |p| p.pick_upload(false)),
             ("upload-folder", |p| p.pick_upload(true)),
+            ("mount", Page::toggle_mount),
+            ("open-mount", |p| p.open_mount()),
+            ("recent", |p| p.go(Place::Kind(RECENT))),
+            ("whatsapp", |p| p.go(Place::Kind(WHATSAPP))),
+            ("history", |p| p.ctx.navigate(Section::Activity)),
+            ("root", |p| p.go(Place::root())),
             ("search", |p| p.search_phone()),
+            ("clear-search", |p| p.search.set_text("")),
             ("refresh", |p| p.refresh()),
             ("back", |p| p.travel(true)),
             ("forward", |p| p.travel(false)),
@@ -1790,11 +1700,22 @@ impl Page {
             });
             self.actions.add_action(&a);
         }
+        let blur = gio::SimpleAction::new_stateful("private", None, &crate::features::transfers::is_private().to_variant());
+        let weak = Rc::downgrade(self);
+        blur.connect_activate(move |a, _| {
+            let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(false);
+            a.set_state(&on.to_variant());
+            crate::features::transfers::set_private(on);
+            if let Some(p) = weak.upgrade() {
+                pixel::toggle_class(&p.root, "fl-private", on);
+            }
+        });
+        self.actions.add_action(&blur);
         self.root.insert_action_group("files", Some(&self.actions));
         let find = self.actions.clone();
-        crate::ui::page_keys::on_search(crate::ui::Section::Files, move || find.activate_action("find", None));
+        crate::ui::page_keys::on_search(Section::Files, move || find.activate_action("find", None));
         let again = self.actions.clone();
-        crate::ui::page_keys::on_refresh(crate::ui::Section::Files, move || again.activate_action("refresh", None));
+        crate::ui::page_keys::on_refresh(Section::Files, move || again.activate_action("refresh", None));
 
         let keys = |w: &gtk::Widget, scope: gtk::ShortcutScope, map: &[(&str, &'static str)]| {
             let c = gtk::ShortcutController::new();
@@ -1902,7 +1823,7 @@ impl Page {
         if !picked.is_empty() {
             let mut s = vec![("Open", "open"), ("Download", "save")];
             if matches!(picked.as_slice(), [i] if !i.is_dir) {
-                s.insert(1, ("Quick Look", "look"));
+                s.insert(1, ("Quick look", "look"));
                 s.push(("Download to Downloads/Conduit", "download"));
             }
             if self.mixed() {
@@ -2030,55 +1951,6 @@ impl Page {
     }
 }
 
-impl TransferRow {
-    fn new(t: &Transfer) -> TransferRow {
-        let root = hbox(12);
-        root.add_css_class("px-row");
-        let glyph = design::icon(if t.up { "arrow_upward" } else { "arrow_downward" }, 18, false);
-        glyph.add_css_class("px-ink-accent");
-        root.append(&glyph);
-        let col = vbox(3);
-        col.set_valign(gtk::Align::Center);
-        col.set_hexpand(true);
-        let name = text("", &["cg-row-title", "cg-ink", "fl-secret"]);
-        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let detail = text("", &["cg-caption", "cg-numeric", "cg-ink-muted"]);
-        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let bar = gtk::ProgressBar::new();
-        bar.add_css_class("px-bar");
-        for w in [name.upcast_ref::<gtk::Widget>(), detail.upcast_ref(), bar.upcast_ref()] {
-            col.append(w);
-        }
-        root.append(&col);
-        let done = design::icon("check_circle", 18, true);
-        done.add_css_class("px-ink-accent");
-        root.append(&done);
-        let failed = design::icon("error", 18, true);
-        failed.add_css_class("px-warn");
-        root.append(&failed);
-        let cancel = t.abort.clone().map(|abort| {
-            let b = pixel::round_button(sym::CLOSE, 16, "Cancel");
-            b.connect_clicked(move |_| abort.abort());
-            root.append(&b);
-            b
-        });
-        TransferRow { root, name, detail, bar, done, failed, cancel }
-    }
-
-    fn show(&self, t: &Transfer) {
-        self.name.set_text(&t.title);
-        self.detail.set_text(&transfer_line(t));
-        self.bar.set_fraction(t.part);
-        let running = t.state == TransferState::Running;
-        self.bar.set_visible(running);
-        self.done.set_visible(t.state == TransferState::Done);
-        self.failed.set_visible(t.state == TransferState::Failed);
-        if let Some(b) = &self.cancel {
-            b.set_visible(running);
-        }
-    }
-}
-
 // MARK: Page styles
 
 /// Page-local styles on top of the shared sheet (colours come from its `@cg_*` names).
@@ -2096,15 +1968,14 @@ entry.fl-search {
   min-height: 36px; border-radius: 999px; padding: 0 12px; border: none; box-shadow: none;
   background-color: @cg_tile; color: @cg_ink; font-size: 14px;
 }
+entry.fl-search > text > placeholder { color: @cg_ink_muted; opacity: 1; }
 entry.fl-search:focus-within { box-shadow: inset 0 0 0 2px @cg_lens_accent; }
 button.px-icon.fl-up { min-width: 32px; min-height: 32px; background-color: @cg_card; }
 button.px-icon.fl-up:hover { background-color: @cg_raised; }
 button.cg-chip.fl-crumb { min-height: 30px; padding: 0 12px; }
-button.px-chip.fl-place { background-color: @cg_quiet; }
-button.px-chip.fl-place:hover { background-color: @cg_card; }
 
-/* Rows as one block, clear of the pills and the floating buttons at its end. */
-listview.fl-list { padding: 0 0 160px 0; border-spacing: 0 2px; background: none; }
+/* Rows as one block, clear of the dock at its end. */
+listview.fl-list { padding: 0 0 88px 0; border-spacing: 0 2px; background: none; }
 listview.fl-list > row {
   margin: 0; padding: 12px 14px 12px 16px; border-radius: 6px; background-color: @cg_card;
   box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink;
@@ -2134,15 +2005,6 @@ listview.fl-list > row:focus-visible, gridview.fl-grid > child:focus-visible {
 .fl-tile .fl-frame { border-radius: 20px; }
 .fl-folder .fl-frame { background-color: alpha(@cg_lens_accent, 0.2); color: @cg_accent_ink; }
 .fl-target { background-color: alpha(@cg_lens_accent, 0.28); border-radius: 12px; }
-
-/* Over the list: never see-through. */
-button.cg-fab.cg-tonal.fl-solid {
-  background-color: @cg_solid_high;
-  box-shadow: inset 0 0 0 1px alpha(@cg_outline_variant, 0.28), 0 6px 16px @cg_lift, 0 1px 2px @cg_lift_edge;
-}
-button.cg-fab.cg-tonal.fl-solid:hover { background-color: mix(@cg_solid_high, @cg_ink, 0.08); }
-.fl-history { padding: 20px; }
-.fl-history .px-row button.px-btn { min-height: 30px; padding: 0 12px; font-size: 13px; }
 
 /* Privacy Blur. */
 .fl-private .fl-secret { filter: blur(6px); }
@@ -2180,7 +2042,7 @@ mod tests {
         assert_eq!(line(Asked { found: Some((1, false)), ..asked("re", true) }), "1 match on the phone");
         assert_eq!(line(Asked { found: Some((1204, false)), ..asked("re", false) }), "1,204 matches here and below");
         assert!(line(Asked { found: Some((300, true)), ..asked("re", true) }).starts_with("Showing the first 300 matches."));
-        assert!(line(Asked { missing: true, ..asked("re", true) }).contains("updated Conduit phone app"));
+        assert!(line(Asked { missing: true, ..asked("re", true) }).starts_with("Update Conduit on the phone"));
         // The phone could not be asked: what is on screen is this folder's.
         assert_eq!(line(asked("re", true)), "3 matches in this folder");
         assert!(line(asked("re", false)).contains("Press Enter"));
@@ -2200,27 +2062,5 @@ mod tests {
     #[test]
     fn the_head_names_the_free_space_first() {
         assert_eq!(free_text(&demo::demo_storage()), "88 GB free of 256 GB");
-    }
-
-    #[test]
-    fn a_transfer_says_where_it_goes() {
-        let mut t = Transfer {
-            key: "t1".into(),
-            title: "a".into(),
-            up: true,
-            part: 0.5,
-            rate: "37 MB/s".into(),
-            detail: "60 MB of 96 MB".into(),
-            state: TransferState::Running,
-            abort: None,
-        };
-        assert_eq!(transfer_line(&t), "To phone · 60 MB of 96 MB · 37 MB/s");
-        t.up = false;
-        t.state = TransferState::Done;
-        t.rate = "Done".into();
-        assert_eq!(transfer_line(&t), "To this computer · 60 MB of 96 MB");
-        t.state = TransferState::Failed;
-        t.rate = "Failed".into();
-        assert_eq!(transfer_line(&t), "To this computer · 60 MB of 96 MB · Failed");
     }
 }

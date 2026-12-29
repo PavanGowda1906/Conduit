@@ -1,10 +1,8 @@
 package com.conduit.companion.ui
 
-import android.graphics.Color as AndroidColor
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import com.conduit.companion.MacTheme
 import com.conduit.companion.PhoneTheme
 import kotlin.math.pow
@@ -37,6 +35,10 @@ data class PixelPalette(
     val onErrorContainer: Color,
     val seed: Color,
 ) {
+    /** The main button: [primaryContainer] hardly stands out from a light card, so light themes use [primary], as the Mac does. */
+    val strong = if (isDark) primaryContainer else ensureContrast(primary, onPrimary, 4.5)
+    val onStrong = if (isDark) ensureContrast(onPrimaryContainer, primaryContainer, 4.5) else onPrimary
+
     /** Roles in `MacTheme.ROLES` order. */
     fun roles(): List<Color> = listOf(
         surface, surfaceContainerLowest, surfaceContainerLow, surfaceContainer, surfaceContainerHigh,
@@ -175,10 +177,8 @@ data class PixelPalette(
             }
         }
 
-        private fun hsb(h: Double, s: Double, b: Double): Color {
-            val argb = AndroidColor.HSVToColor(floatArrayOf((h * 360.0).toFloat(), s.toFloat().coerceIn(0f, 1f), b.toFloat().coerceIn(0f, 1f)))
-            return Color(argb)
-        }
+        private fun hsb(h: Double, s: Double, b: Double): Color =
+            Color.hsv((h * 360.0).toFloat(), s.toFloat().coerceIn(0f, 1f), b.toFloat().coerceIn(0f, 1f))
 
         fun mix(a: Color, b: Color, t: Float): Color = Color(
             red = a.red + (b.red - a.red) * t,
@@ -210,8 +210,6 @@ data class PixelPalette(
             }
             return mix(fg, target, hi)
         }
-
-        fun hex(c: Color): String = String.format("#%06X", c.toArgb() and 0xFFFFFF)
     }
 }
 

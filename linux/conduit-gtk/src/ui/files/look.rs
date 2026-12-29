@@ -20,9 +20,9 @@ fn why_not(i: &FileItem) -> &'static str {
     if i.size == 0 {
         "This file is empty."
     } else if i.mime.starts_with("image/") && i.mime != "image/svg+xml" && i.size > MAX_PICTURE {
-        "Too large for Quick Look. Open it to see it in full."
+        "Too large for the quick look. Open it to see it in full."
     } else if i.mime.starts_with("text/") && i.size > MAX_TEXT {
-        "Too large for Quick Look. Open it to read it."
+        "Too large for the quick look. Open it to read it."
     } else {
         "Can't be previewed here. Open it in its app."
     }

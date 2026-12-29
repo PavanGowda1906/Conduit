@@ -152,7 +152,7 @@ struct AppDrawerView: View {
     private func header(firstMatch: AppDrawerEntry?) -> some View {
         HStack(spacing: PcModeStyle.spaceLG) {
             HStack(alignment: .firstTextBaseline, spacing: PcModeStyle.spaceSM) {
-                Text("All Apps")
+                Text("All apps")
                     .font(PcModeStyle.titleMd)
                     .foregroundColor(PcModeStyle.onSurface)
                 Text("·")
@@ -245,7 +245,7 @@ struct AppDrawerView: View {
                     .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
                     .opacity(model.shortcutNote == nil ? 1 : 0.45)
                     .fixedSize()
-                    .help(model.shortcutNote ?? "Open or close the App Drawer")
+                    .help(model.shortcutNote ?? "Opens or closes this list")
             }
         }
         .padding(.horizontal, PcModeStyle.spaceMD)
@@ -273,10 +273,10 @@ struct AppDrawerView: View {
                                     showsProgress: false)
             } else if model.filter == .pinned && noQuery {
                 AppDrawerEmptyState(title: "No pinned apps yet",
-                                    detail: "Right-click an app and choose Pin to Taskbar.", showsProgress: false)
+                                    detail: "Right-click an app and choose Pin to taskbar.", showsProgress: false)
             } else if model.filter == .system && noQuery {
                 AppDrawerEmptyState(title: "No system apps listed",
-                                    detail: "Refresh the app list from the Apps tab.", showsProgress: false)
+                                    detail: "Press Refresh on Conduit's Apps page.", showsProgress: false)
             } else {
                 AppDrawerEmptyState(title: "No apps match “\(model.query.trimmingCharacters(in: .whitespaces))”",
                                     detail: model.category.map { "Only \($0.title) is shown." }
@@ -399,15 +399,15 @@ private struct AppDrawerTile: View {
 
     @ViewBuilder private var menu: some View {
         if isPinned {
-            Button("Unpin from Taskbar") { actions?.togglePinFromDrawer(entry.package) }
+            Button("Unpin from taskbar") { actions?.togglePinFromDrawer(entry.package) }
         } else if pinnedFull {
             Button("Pinned apps full") {}
                 .disabled(true)
         } else {
-            Button("Pin to Taskbar") { actions?.togglePinFromDrawer(entry.package) }
+            Button("Pin to taskbar") { actions?.togglePinFromDrawer(entry.package) }
         }
         if let isOnDesktop {
-            Button(isOnDesktop ? "Remove from Desktop" : "Add to Desktop") { actions?.toggleDesktopIcon(entry.package) }
+            Button(isOnDesktop ? "Remove from desktop" : "Add to desktop") { actions?.toggleDesktopIcon(entry.package) }
         }
     }
 }

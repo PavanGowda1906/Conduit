@@ -83,6 +83,29 @@ pub struct HistoryEntry {
 
 /// How a sentence about several alerts starts.
 const NOT_CLEARED: &str = "Some alerts weren't cleared";
+/// For what the phone is told when the app ends.
+const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long "Clear all" can be undone.
+const UNDO_S: u32 = 5;
+
+/// A "Clear all" the phone has not heard of yet.
+struct Held {
+    keys: Vec<String>,
+    /// `None` once it has gone off.
+    timer: Option<glib::SourceId>,
+    toast: Option<adw::Toast>,
+}
+
+impl Held {
+    fn end(&mut self) {
+        if let Some(t) = self.timer.take() {
+            t.remove();
+        }
+        if let Some(t) = self.toast.take() {
+            t.dismiss();
+        }
+    }
+}
 
 /// What the answer to a dismissal comes to: an alert that is no longer on the phone is what was
 /// wanted (pure, for tests).
@@ -162,18 +185,15 @@ pub fn status_line(
     count: (usize, usize),
     access_granted: Option<bool>,
 ) -> String {
-    let words = match (stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS), listener_bound) {
-        (Some((Staleness::Disconnected, _)), _) => "not live (phone disconnected)".to_owned(),
-        (Some((Staleness::ListenerOff, _)), _) if access_granted != Some(false) => {
-            "not live (listener not connected on phone)".to_owned()
-        }
-        (Some((Staleness::SyncFailed, _)), _) => "not live (retrying)".to_owned(),
-        (_, None) => "waiting for phone".to_owned(),
-        (_, Some(true)) => return count_text(count.0, count.1),
-        (_, Some(false)) if access_granted == Some(false) => "access not granted on phone".to_owned(),
-        (_, Some(false)) => "listener not connected on phone".to_owned(),
-    };
-    format!("Phone notifications: {words}")
+    match (stale.filter(|(_, since)| now_ms - since >= STALE_GRACE_MS), listener_bound) {
+        (Some((Staleness::Disconnected, _)), _) => "The phone is not connected.",
+        (Some((Staleness::SyncFailed, _)), _) => "The phone's alerts couldn't be read. Trying again.",
+        (None, None) => "Waiting for the phone's alerts.",
+        (None, Some(true)) => return count_text(count.0, count.1),
+        _ if access_granted == Some(false) => "Notification access is off on the phone.",
+        _ => "The alerts service on the phone is not running.",
+    }
+    .to_owned()
 }
 
 /// The one-time code to offer for `item`: the core's, else a fresh extraction (never for
@@ -383,6 +403,7 @@ pub struct NotificationStore {
     clipboard: Rc<ClipboardSync>,
     /// What is on the phone now, and what left it during this session (memory only).
     shelf: RefCell<AlertShelf>,
+    held: RefCell<Option<Held>>,
     /// "Hide Sensitive Apps" as it was last seen.
     hiding: Cell<bool>,
     /// The newest reading of the list after that switch; older ones may not land.
@@ -406,6 +427,7 @@ impl NotificationStore {
             ctx: ctx.clone(),
             clipboard,
             shelf: RefCell::default(),
+            held: RefCell::default(),
             hiding: Cell::new(ctx.settings.borrow().hide_sensitive_apps),
             reading: Cell::new(0),
             listener_bound: Cell::new(None),
@@ -481,6 +503,9 @@ impl NotificationStore {
     /// Another phone is the active one: this phone's alerts are not that phone's.
     fn forget_phone(&self) {
         self.ctx.toasts.retract_all();
+        if let Some(mut held) = self.held.take() {
+            held.end();
+        }
         self.shelf.take();
         self.reading.set(self.reading.get() + 1);
         self.stale.set(None);
@@ -832,6 +857,72 @@ impl NotificationStore {
         self.dismiss_all(self.keys(|i| !i.is_ongoing), NOT_CLEARED, done);
     }
 
+    /// The same with a way back: they leave the list now, and the phone hears of it after [`UNDO_S`]
+    /// seconds, unless "Undo" is clicked.
+    pub fn clear_all_undoable(self: &Rc<Self>) {
+        // One at a time: the phone hears of the one before now.
+        self.tell_cleared();
+        let keys = self.shelf.borrow_mut().hold();
+        if keys.is_empty() {
+            return;
+        }
+        let words = match keys.len() {
+            1 => "1 alert cleared".to_owned(),
+            n => format!("{n} alerts cleared"),
+        };
+        let weak = Rc::downgrade(self);
+        let toast = self.ctx.toasts.action(&words, "Undo", UNDO_S, move || {
+            if let Some((this, mut held)) = weak.upgrade().and_then(|t| t.held.take().map(|h| (Rc::clone(&t), h))) {
+                held.end();
+                this.shelf.borrow_mut().give_back(&held.keys);
+                this.changed.notify();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_seconds_local_once(UNDO_S, move || {
+            if let Some(this) = weak.upgrade() {
+                if let Some(h) = &mut *this.held.borrow_mut() {
+                    h.timer = None;
+                }
+                this.tell_cleared();
+            }
+        });
+        self.held.replace(Some(Held { keys, timer: Some(timer), toast }));
+        self.changed.notify();
+    }
+
+    /// Tells the phone what was cleared. What it does not take is on the list again.
+    fn tell_cleared(self: &Rc<Self>) {
+        let Some(mut held) = self.held.take() else { return };
+        held.end();
+        let (tests, keys): (Vec<_>, Vec<_>) =
+            self.shelf.borrow().still_held(&held.keys).into_iter().partition(|k| is_local_key(k));
+        for key in &tests {
+            self.retire(key);
+        }
+        let weak = Rc::downgrade(self);
+        self.dismiss_all(keys.clone(), NOT_CLEARED, move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.shelf.borrow_mut().give_back(&keys);
+                this.changed.notify();
+            }
+        });
+    }
+
+    /// The app ends: the phone still hears what was cleared, "Undo" is gone with the window. Waits a moment for it.
+    pub fn tell_cleared_now(&self) {
+        let Some(mut held) = self.held.take() else { return };
+        held.end();
+        let mut keys = self.shelf.borrow().still_held(&held.keys);
+        keys.retain(|k| !is_local_key(k));
+        let Some(client) = self.ctx.hub.client().filter(|_| !keys.is_empty()) else { return };
+        let all = futures_util::future::join_all(keys.into_iter().map(|k| {
+            let c = std::sync::Arc::clone(&client);
+            async move { c.dismiss_notification(k).await }
+        }));
+        let _ = self.ctx.hub.runtime().block_on(async { tokio::time::timeout(LAST_WORD, all).await });
+    }
+
     /// Dismisses every clearable alert of one app on the phone.
     pub fn dismiss_app(self: &Rc<Self>, package: &str) {
         self.dismiss_all(self.keys(|i| i.package == package && !i.is_ongoing && !is_local_key(&i.key)), NOT_CLEARED, |_| {});
@@ -958,17 +1049,17 @@ mod tests {
     #[test]
     fn status_lines() {
         let live = |bound, count, granted| status_line(None, 0, bound, count, granted);
-        assert_eq!(live(None, (0, 0), None), "Phone notifications: waiting for phone");
+        assert_eq!(live(None, (0, 0), None), "Waiting for the phone's alerts.");
         assert_eq!(live(Some(true), (0, 0), None), "No alerts");
         assert_eq!(live(Some(true), (1, 0), None), "1 alert");
         assert_eq!(live(Some(true), (3, 1), None), "3 alerts · 1 ongoing or silent");
-        assert_eq!(live(Some(false), (0, 0), Some(false)), "Phone notifications: access not granted on phone");
-        assert_eq!(live(Some(false), (0, 0), Some(true)), "Phone notifications: listener not connected on phone");
+        assert_eq!(live(Some(false), (0, 0), Some(false)), "Notification access is off on the phone.");
+        assert_eq!(live(Some(false), (0, 0), Some(true)), "The alerts service on the phone is not running.");
         let stale = |why, now| status_line(Some((why, 0)), now, Some(true), (2, 0), Some(true));
         assert_eq!(stale(Staleness::Disconnected, 4_900), "2 alerts", "a quick failover is never shown");
-        assert_eq!(stale(Staleness::Disconnected, 30_000), "Phone notifications: not live (phone disconnected)");
-        assert_eq!(stale(Staleness::SyncFailed, 21_000), "Phone notifications: not live (retrying)");
-        assert_eq!(stale(Staleness::ListenerOff, 21_000), "Phone notifications: not live (listener not connected on phone)");
+        assert_eq!(stale(Staleness::Disconnected, 30_000), "The phone is not connected.");
+        assert_eq!(stale(Staleness::SyncFailed, 21_000), "The phone's alerts couldn't be read. Trying again.");
+        assert_eq!(stale(Staleness::ListenerOff, 21_000), "The alerts service on the phone is not running.");
     }
 
     #[test]

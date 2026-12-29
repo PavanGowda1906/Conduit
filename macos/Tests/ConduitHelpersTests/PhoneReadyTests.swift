@@ -20,7 +20,7 @@ import Testing
 
     @Test func aPhoneWithEverythingIsReady() {
         let card = PhoneReady(phone: "V2437", granted: all(sdk: 36))
-        #expect(card.title == "V2437 is ready" && card.button == nil && card.isDone && card.toDo.isEmpty)
+        #expect(card.title == "Everything is set up" && card.button == nil && card.isDone && card.toDo.isEmpty)
         #expect(card.lines.count == 7 && card.lines.allSatisfy { $0.mark == .ready })
     }
 
@@ -36,6 +36,23 @@ import Testing
         // Said yes, and the phone refused all the same: the same question again would lead nowhere.
         let refused = PhoneReady(phone: "", granted: granted, asked: true)
         #expect(mark(refused, "Screen and control") == .onPhone && refused.button == "Try again")
+    }
+
+    /// The card was taller than the window: it lists only what needs an answer, and the rest in one line.
+    @Test func onlyWhatNeedsAnAnswerIsListed() {
+        let camera = PhoneReady(phone: "X", granted: all(sdk: 36, except: [.camera]), calls: true, staysAllowed: false)
+        #expect(camera.open.map(\.title) == ["Phone camera", StaysAllowed.title] && camera.lines.count == 9)
+        #expect(camera.works == "Works already: alerts, files, reconnecting, screen, Wi-Fi, Bluetooth, calls")
+        let refused = PhoneReady(phone: "X", granted: all(sdk: 29, except: [.notificationAccess]), calls: false)
+        #expect(refused.open.map(\.title) == ["Phone alerts"], "calls that are off are no homework")
+        let done = PhoneReady(phone: "X", granted: all(sdk: 36), kind: PhoneKind("vivo\n\n\n\n\n"), calls: true, staysAllowed: false)
+        #expect(done.isDone && done.open.map(\.title) == [StaysAllowed.title] && done.lines.count == 10, "an offer nobody sees is none")
+        let taken = PhoneReady(phone: "X", granted: all(sdk: 36), kind: PhoneKind("vivo\n\n\n\n\n"), calls: true, staysAllowed: true)
+        #expect(taken.isDone && taken.open.isEmpty && taken.lines.count == 10, "one row, and all of it a click away")
+        // What came of a click is never hidden.
+        #expect(PhoneReady(phone: "X", granted: all(sdk: 36), staysAllowed: false, staysTrouble: .refused).open.count == 1)
+        let unknown = PhoneReady(phone: "X", granted: [:])
+        #expect(unknown.open == unknown.lines && unknown.works == nil)
     }
 
     /// The Mac's old card said "You can unplug it" here.
@@ -57,7 +74,7 @@ import Testing
     /// Told once, with nothing refused too, and it is no homework.
     @Test func aBatterySaverIsMentionedAndNothingIsLeftToDo() {
         let card = PhoneReady(phone: "X", granted: all(sdk: 36), kind: PhoneKind("vivo\n\n\n\n\n"))
-        #expect(card.title == "X is ready" && card.isDone && card.lines.last?.mark == .optional)
+        #expect(card.title == "Everything is set up" && card.isDone && card.lines.last?.mark == .optional)
         #expect(card.lines.last?.detail.contains("Background power consumption management") == true)
         #expect(PhoneReady(phone: "X", granted: all(sdk: 36), kind: PhoneKind("Google\n\n\n\n\n")).lines.count == 7)
     }
@@ -83,7 +100,7 @@ import Testing
         #expect(mark(card(nil), StaysAllowed.title) == nil)
         let off = card(false), line = try #require(off.lines.first)
         #expect(line.title == StaysAllowed.title && line.mark == .optional && line.button == "Keep allowed")
-        #expect(line.detail.contains("every computer this phone has allowed") && off.isDone && off.button == nil && off.title == "X is ready")
+        #expect(line.detail.contains("every computer this phone has allowed") && off.isDone && off.button == nil && off.title == "Everything is set up")
         let camera = card(false, except: [.camera])
         #expect(camera.button == "Allow" && camera.lines[1].title == StaysAllowed.title, "the yes to the camera is about the camera only")
         #expect(card(false, away: true).lines[0].button == nil)

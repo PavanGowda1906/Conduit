@@ -107,6 +107,15 @@ pub enum TransferDirection {
     ToPhone,
 }
 
+impl From<TransferDirection> for VfsDirection {
+    fn from(d: TransferDirection) -> Self {
+        match d {
+            TransferDirection::ToMac => VfsDirection::ToMac,
+            TransferDirection::ToPhone => VfsDirection::ToPhone,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TransferItem {
     pub direction: TransferDirection,
@@ -136,6 +145,8 @@ pub struct ActiveTransferItem {
     pub total_bytes: u64,
     pub done_bytes: u64,
     pub started_ms: i64,
+    /// The link broke it, and it goes on once the phone is back (`vfs_transfer_waits`). Its state is `Running`.
+    pub waiting: bool,
 }
 
 impl From<conduit_vfs::ActiveTransfer> for ActiveTransferItem {
@@ -155,6 +166,7 @@ impl From<conduit_vfs::ActiveTransfer> for ActiveTransferItem {
             total_bytes: t.total_bytes,
             done_bytes: t.done_bytes,
             started_ms: t.started_ms,
+            waiting: t.waiting,
         }
     }
 }
@@ -370,6 +382,17 @@ impl ConduitClient {
     /// Recent transfers, newest first (memory only).
     pub fn vfs_transfer_history(&self) -> Vec<TransferItem> {
         self.transfers.snapshot().into_iter().map(TransferItem::from).collect()
+    }
+
+    /// The app tries the copy of the file `name` again, which the link broke: its row waits instead of having failed,
+    /// and the next try goes on in it. `vfs_transfer_settled` ends that.
+    pub fn vfs_transfer_waits(&self, direction: TransferDirection, name: String) {
+        self.transfers.wait(direction.into(), &name);
+    }
+
+    /// The copy that waited is over. Nothing happens if a later try has a row of its own.
+    pub fn vfs_transfer_settled(&self, direction: TransferDirection, name: String, arrived: bool) {
+        self.transfers.settle(direction.into(), &name, arrived);
     }
 
     /// Transfers in flight right now (file uploads, downloads and phone share pulls), oldest

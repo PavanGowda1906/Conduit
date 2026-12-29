@@ -4,7 +4,7 @@
 
 use super::double_click::DoubleClick;
 use super::game::{self, Game};
-use super::host::ClipboardRules;
+use super::host::{ClipboardRules, Handed};
 use super::locks::Locks;
 use super::session::Session;
 use super::surface::Placement;
@@ -15,11 +15,13 @@ use conduit_mirror::{ControlMessage, KeyAction, MirrorControl, PointerId, TouchA
 use conduit_platform::clipboard::CONCEALED_TYPE;
 use conduit_scrcpy::front::PhoneFront;
 use conduit_scrcpy::pcmode::PcModeRightClick;
+use conduit_scrcpy::shell::hand_over;
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
-use gtk::{gdk, glib, graphene};
+use gtk::{gdk, gio, glib, graphene};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -576,18 +578,68 @@ enum PasteChoice {
     PhoneOwn,
     /// A password manager marked it: neither read nor replaced by something else.
     Refuse,
+    /// Files, or a picture without a text beside it: for the app that is open on the phone.
+    HandOver,
 }
 
-fn paste_choice(rules: ClipboardRules, asked: bool, concealed: bool, has_text: bool) -> PasteChoice {
+fn paste_choice(rules: ClipboardRules, asked: bool, concealed: bool, has_text: bool, files: bool, picture: bool) -> PasteChoice {
     if !rules.autosync && !asked {
         PasteChoice::PhoneOwn
     } else if concealed {
         PasteChoice::Refuse
+    } else if files || (picture && !has_text) {
+        PasteChoice::HandOver
     } else if has_text {
         PasteChoice::Send
     } else {
         PasteChoice::PhoneOwn
     }
+}
+
+/// A text that is nothing but the path of a picture on this computer, as screenshot tools copy it.
+async fn picture_path(t: &str) -> Option<PathBuf> {
+    let path = Path::new(t);
+    if t.len() > 1024 || !path.is_absolute() || !hand_over::is_picture(path) {
+        return None;
+    }
+    let path = path.to_owned();
+    // A folder of another computer may take long to answer.
+    gio::spawn_blocking(move || path.is_file().then_some(path)).await.ok()?
+}
+
+enum Copied {
+    HandOver(Handed),
+    Text(Zeroizing<String>),
+}
+
+async fn copied(clipboard: &gdk::Clipboard, choice: PasteChoice) -> Option<Copied> {
+    if choice == PasteChoice::HandOver {
+        if let Ok(v) = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await {
+            let files: Vec<PathBuf> = v.get::<gdk::FileList>().ok()?.files().iter().filter_map(|f| f.path()).collect();
+            if !files.is_empty() {
+                return Some(Copied::HandOver(Handed::Files(files)));
+            }
+        }
+        if let Some(bytes) = copied_picture(clipboard).await {
+            return Some(Copied::HandOver(Handed::Picture(bytes)));
+        }
+    }
+    // Some programs offer a copied link the way files are offered: then its text is meant.
+    let t = Zeroizing::new(clipboard.read_text_future().await.ok()??.to_string());
+    Some(match picture_path(&t).await {
+        Some(path) => Copied::HandOver(Handed::Files(vec![path])),
+        None => Copied::Text(t),
+    })
+}
+
+/// The picture as the other program wrote it, so nothing is converted here on the main thread.
+async fn copied_picture(clipboard: &gdk::Clipboard) -> Option<Vec<u8>> {
+    let kinds = ["image/png", "image/jpeg", "image/webp", "image/tiff", "image/bmp"];
+    let (from, _) = clipboard.read_future(&kinds, glib::Priority::DEFAULT).await.ok()?;
+    let to = gio::MemoryOutputStream::new_resizable();
+    let end = gio::OutputStreamSpliceFlags::CLOSE_SOURCE | gio::OutputStreamSpliceFlags::CLOSE_TARGET;
+    to.splice_future(&from, end, glib::Priority::DEFAULT).await.ok()?;
+    Some(to.steal_as_bytes().to_vec()).filter(|b| !b.is_empty())
 }
 
 /// An app reads the clipboard only when it handles Paste: the next text must not replace it earlier.
@@ -598,6 +650,8 @@ const LOCKS_SETTLE: Duration = Duration::from_millis(250);
 const LONG_PRESS: Duration = Duration::from_millis(650);
 /// Another program may be slow to hand its clipboard over.
 const CLIPBOARD_WAIT: Duration = Duration::from_millis(1500);
+/// A whole picture, which that program may have to write first.
+const PICTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// The input side of a [`Surface`](super::Surface), or of any other widget that shows a session's
 /// picture. Lifts everything and lets go of the widget's events when dropped.
@@ -1546,6 +1600,24 @@ impl Input {
         }
     }
 
+    /// Files dropped on the widget go to the app under the pointer. The Mirror page takes its drops itself.
+    pub fn take_drops(&self) {
+        let Some(widget) = self.widget.upgrade() else { return };
+        let target = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        let me = self.me.clone();
+        target.connect_accept(move |t, drop| {
+            drop.formats().contain_mime_type("text/uri-list") || t.formats().is_some_and(|f| f.match_(&drop.formats()))
+        });
+        target.connect_drop(move |_, value, x, y| {
+            let Some((i, list)) = me.upgrade().zip(value.get::<gdk::FileList>().ok()) else { return false };
+            let Some(session) = i.session.upgrade().filter(|s| s.control().is_some()) else { return false };
+            let files = list.files().iter().filter_map(|f| f.path()).collect();
+            session.host().hand_over(Handed::Files(files), &session, (i.place)().fraction(x, y));
+            true
+        });
+        widget.add_controller(target);
+    }
+
     /// Types `text` on the phone, by way of its clipboard when a keyboard couldn't.
     pub fn insert_text(&self, t: &str) {
         let out = text(Zeroizing::new(t.to_owned()));
@@ -1562,6 +1634,8 @@ impl Input {
             asked,
             formats.contain_mime_type(CONCEALED_TYPE),
             formats.contains_type(glib::Type::STRING) || formats.mime_types().iter().any(|m| m.starts_with("text/plain")),
+            formats.contains_type(gdk::FileList::static_type()) || formats.contain_mime_type("text/uri-list"),
+            formats.contains_type(gdk::Texture::static_type()) || formats.mime_types().iter().any(|m| m.starts_with("image/")),
         );
         match choice {
             PasteChoice::PhoneOwn => self.finish_paste(None, then),
@@ -1569,26 +1643,30 @@ impl Input {
                 session.host().notice("Not pasted: the clipboard holds a password. Type it on the phone.");
                 self.finish_quietly(then);
             }
-            PasteChoice::Send => {
+            PasteChoice::HandOver | PasteChoice::Send => {
                 self.busy.set(true);
                 let (weak, round) = (self.me.clone(), self.round.get());
                 glib::spawn_future_local(async move {
-                    let read = std::pin::pin!(clipboard.read_text_future());
-                    let limit = std::pin::pin!(glib::timeout_future(CLIPBOARD_WAIT));
+                    let read = std::pin::pin!(copied(&clipboard, choice));
+                    let limit = std::pin::pin!(glib::timeout_future(if choice == PasteChoice::HandOver { PICTURE_WAIT } else { CLIPBOARD_WAIT }));
                     let got = match futures_util::future::select(read, limit).await {
-                        futures_util::future::Either::Left((Ok(Some(t)), _)) => Some(Zeroizing::new(t.to_string())),
+                        futures_util::future::Either::Left((c, _)) => c,
                         _ => None,
                     };
                     // Focus went elsewhere meanwhile: this paste is off.
                     let Some(i) = weak.upgrade().filter(|i| i.round.get() == round) else { return };
                     i.busy.set(false);
-                    match got.filter(|t| !t.is_empty()) {
-                        Some(t) if t.len() <= CLIPBOARD_MAX_BYTES => i.finish_paste(Some(t), then),
-                        Some(_) => {
+                    match got {
+                        Some(Copied::HandOver(what)) => {
+                            session.host().hand_over(what, &session, None);
+                            i.finish_quietly(then);
+                        }
+                        Some(Copied::Text(t)) if (1..=CLIPBOARD_MAX_BYTES).contains(&t.len()) => i.finish_paste(Some(t), then),
+                        Some(Copied::Text(t)) if !t.is_empty() => {
                             session.host().notice("Not pasted: the text is too long for the phone's clipboard.");
                             i.finish_quietly(then);
                         }
-                        None => {
+                        _ => {
                             session.host().notice("The clipboard could not be read.");
                             i.finish_quietly(then);
                         }
@@ -1908,13 +1986,18 @@ mod tests {
     fn the_clipboard_is_sent_only_when_allowed() {
         let on = ClipboardRules { autosync: true, linked: true };
         let off = ClipboardRules { autosync: false, linked: true };
-        assert_eq!(paste_choice(on, false, false, true), PasteChoice::Send);
-        assert_eq!(paste_choice(on, false, true, true), PasteChoice::Refuse);
-        assert_eq!(paste_choice(on, false, false, false), PasteChoice::PhoneOwn);
-        assert_eq!(paste_choice(off, false, false, true), PasteChoice::PhoneOwn);
+        assert_eq!(paste_choice(on, false, false, true, false, false), PasteChoice::Send);
+        assert_eq!(paste_choice(on, false, true, true, true, true), PasteChoice::Refuse);
+        assert_eq!(paste_choice(on, false, false, false, false, false), PasteChoice::PhoneOwn);
+        assert_eq!(paste_choice(off, false, false, true, false, true), PasteChoice::PhoneOwn);
         // Paste chosen from a menu says so explicitly, but a password stays here.
-        assert_eq!(paste_choice(off, true, false, true), PasteChoice::Send);
-        assert_eq!(paste_choice(off, true, true, true), PasteChoice::Refuse);
+        assert_eq!(paste_choice(off, true, false, true, false, true), PasteChoice::Send);
+        assert_eq!(paste_choice(off, true, true, true, false, false), PasteChoice::Refuse);
+        // A file manager copies the names beside the files; a program's text may come with a picture of itself.
+        assert_eq!(paste_choice(on, false, false, true, true, true), PasteChoice::HandOver);
+        assert_eq!(paste_choice(on, false, false, false, false, true), PasteChoice::HandOver);
+        assert_eq!(paste_choice(on, false, false, true, false, true), PasteChoice::Send);
+        assert_eq!(paste_choice(off, false, false, false, true, true), PasteChoice::PhoneOwn);
         // The engine reports the phone's clipboard only while Conduit's own link can't.
         assert!(!on.engine_sync() && !off.engine_sync());
         assert!(ClipboardRules { autosync: true, linked: false }.engine_sync());

@@ -10,15 +10,15 @@ public enum MountFailure {
     /// mount, Finder's included, failed in `webdavfs_agent` with EINVAL (22) before any request.
     public static func message(netfsStatus: Int32, webdavRegistered: Bool) -> String {
         if !webdavRegistered {
-            return "macOS WebDAV not loaded: restart the Mac"
+            return "macOS can't show the phone in Finder right now. Restart the Mac"
         }
         switch netfsStatus {
         case 13, 80: // EACCES, EAUTH
-            return "Mount refused: authentication failed"
+            return "Finder couldn't open the phone: macOS refused it. Try again"
         case 60: // ETIMEDOUT
-            return "Mount timed out: try again"
+            return "Finder couldn't open the phone in time. Try again"
         default:
-            return "Mount failed (NetFS error \(netfsStatus))"
+            return "Finder couldn't open the phone (NetFS error \(netfsStatus))"
         }
     }
 }

@@ -1,5 +1,7 @@
 package com.conduit.companion.ui
 
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.conduit.companion.MediaKind
 import com.conduit.companion.PhoneSetup
 import com.conduit.companion.PhoneSurface
@@ -32,7 +34,6 @@ class CompanionRedesignTest {
         assertEquals("Connected to your computer", heroTitle(status(LinkState.ConnectedWifi)))
         assertEquals("cachyos-desk", heroTitle(status(name = "cachyos-desk")))
         assertEquals("Your computer", heroTitle(status()))
-        assertEquals("No computer yet", heroTitle(status(pair = PairState.Unpaired)))
         LinkState.entries.forEach { link ->
             assertFalse(linkLine(status(link)).contains("Mac"))
         }
@@ -48,12 +49,34 @@ class CompanionRedesignTest {
 
     @Test
     fun restrictedSummaryReportsWhatAndroidSaid() {
-        val side = status().copy(installSource = PhoneSetup.InstallSource.Sideloaded, installer = "com.android.chrome",
-            restricted = PhoneSetup.RestrictedState.Blocked)
-        assertTrue(restrictedSummary(side).contains("com.android.chrome"))
-        assertTrue(restrictedSummary(side).contains("blocked"))
-        val unknown = status()
-        assertTrue(restrictedSummary(unknown).contains("doesn't report"))
+        assertTrue(restrictedSummary(status().copy(restricted = PhoneSetup.RestrictedState.Blocked)).contains("Android says it blocks"))
+        val unknown = restrictedSummary(status())
+        assertTrue("claims no block that Android doesn't report: $unknown", unknown.startsWith("If "))
+    }
+
+    @Test
+    fun setupDescribesPermissionsNotWhatRunsNow() {
+        for (id in AccessId.entries) {
+            val on = CompanionStatus.accessLine(id, granted = true)
+            val off = CompanionStatus.accessLine(id, granted = false)
+            assertTrue(on, on.startsWith("Allowed. "))
+            assertFalse(off, off.contains("Allowed") || off.startsWith("Optional"))
+        }
+        for (id in listOf(AccessId.Notifications, AccessId.Files)) {
+            assertTrue("needs the computer too", CompanionStatus.accessLine(id, granted = true).contains("while it is connected"))
+        }
+    }
+
+    @Test
+    fun onlyRequiredPermissionsAreCounted() {
+        fun item(id: AccessId, required: Boolean, granted: Boolean) = AccessItem(id, id.name, "", "info", granted, required, null)
+        val s = status(access = listOf(
+            item(AccessId.Notifications, required = true, granted = true), item(AccessId.Files, required = true, granted = false),
+            item(AccessId.Camera, required = false, granted = true), item(AccessId.Input, required = false, granted = false),
+        ))
+        assertEquals(2, s.required.size)
+        assertEquals("the steps left and the count next to them agree", 1, s.required.size - s.attentionCount)
+        assertEquals(1, s.attentionCount)
     }
 
     @Test
@@ -61,7 +84,7 @@ class CompanionRedesignTest {
         AccessId.entries.forEach { assertTrue(it.name, accessSteps(it).isNotEmpty()) }
         assertTrue(adbScript().contains(PhoneSetup.NOTIFICATION_LISTENER))
         assertEquals("remote_pc", CompanionRoutes.REMOTE_PC)
-        assertEquals("Control PC", routeTitle(CompanionRoutes.REMOTE_PC))
+        assertEquals("Control the computer", routeTitle(CompanionRoutes.REMOTE_PC))
     }
 
     @Test
@@ -130,6 +153,65 @@ class CompanionRedesignTest {
         assertEquals(SurfaceTap.StopCameraHere, surfaceTile(old, PhoneSurface.Camera, null).tap)
         val mirror = surfaceTile(old.copy(media = MediaKind.Mirror), PhoneSurface.Mirror, null)
         assertTrue(mirror.live && mirror.enabled && mirror.tap is SurfaceTap.Explain)
+    }
+
+    @Test
+    fun withoutAComputerPairingComesFirst() {
+        for (link in LinkState.entries) assertEquals(link.name, HeroStage.Unpaired, heroStage(status(link, pair = PairState.Unpaired)))
+        assertEquals(HeroStage.Off, heroStage(status(LinkState.ServiceStopped)))
+        assertEquals(HeroStage.Paused, heroStage(status(LinkState.Paused)))
+        assertEquals(HeroStage.Waiting, heroStage(status()))
+        for (paired in listOf(false, true)) {
+            val steps = cablePairingSteps(paired).joinToString()
+            assertTrue("without the scanner it needs the cable", "USB debugging" in steps && "Plug this phone into the computer" in steps)
+        }
+    }
+
+    @Test
+    fun theMainButtonStandsOutInEveryLightTheme() {
+        for (hue in 0..350 step 10) for (saturation in listOf(0.0, 0.1, 0.33, 0.55)) {
+            val light = PixelPalette.derive(hue / 360.0, saturation, isDark = false)
+            assertTrue("$hue $saturation", PixelPalette.contrast(light.strong, light.onStrong) >= 4.5)
+            assertTrue("$hue $saturation", PixelPalette.contrast(light.strong, light.surfaceContainerHigh) >= 3)
+            val dark = PixelPalette.derive(hue / 360.0, saturation, isDark = true)
+            assertTrue("$hue $saturation", PixelPalette.contrast(dark.strong, dark.onStrong) >= 4.5)
+        }
+    }
+
+    @Test
+    fun tilesGoBelowEachOtherWhereTheirWordsWouldBeCut() {
+        for ((width, text) in listOf(360 to 1f, 411 to 1f, 411 to 1.15f, 800 to 1.3f)) assertFalse("$width $text", oneColumn(width, text))
+        for ((width, text) in listOf(320 to 1f, 360 to 1.3f, 411 to 1.3f, 411 to 2f, 800 to 2f)) assertTrue("$width $text", oneColumn(width, text))
+        assertFalse("four words side by side at text size 1.3", veryTight(360, 1.3f))
+        assertTrue(veryTight(360, 2f) && veryTight(320, 1.3f))
+    }
+
+    @Test
+    fun theRoundButtonSaysWhatItDoes() {
+        assertEquals("Connected · Cable. Opens Connect", statusPillLabel(status(LinkState.ConnectedUsb)))
+        assertEquals("Conduit is off. Turns it on", statusPillLabel(status(LinkState.ServiceStopped)))
+        assertEquals("No computer paired. Opens the scanner", statusPillLabel(status(LinkState.ServiceStopped, pair = PairState.Unpaired)))
+        assertEquals("Paused. Reconnects", statusPillLabel(status(LinkState.Paused)))
+    }
+
+    @Test
+    fun theHighlightFollowsTheChosenSegmentInBothDirections() {
+        // Four segments of 90 with gaps of 4 in 372: the first one is on the right in Arabic.
+        assertEquals(0f, segmentLeft(0f, 90f, 4f, 372f, LayoutDirection.Ltr), 0f)
+        assertEquals(282f, segmentLeft(0f, 90f, 4f, 372f, LayoutDirection.Rtl), 0f)
+        assertEquals(0f, segmentLeft(3f, 90f, 4f, 372f, LayoutDirection.Rtl), 0f)
+    }
+
+    @Test
+    fun aSecurityCodeFitsAnyPhoneAndHasAWayOut() {
+        // 320 dp less the edges of page, card and box, and the gaps, for six digits.
+        val box = (320.dp - 40.dp - 40.dp - 32.dp - 44.dp) / 6
+        assertTrue("$box", SasDigit * 0.68f < box)
+        assertTrue("normal text is not made smaller", SasDigit >= 26.dp)
+        val ask = unpairRequest("Studio-Laptop") {}
+        assertEquals("Unpair Studio-Laptop?", ask.title)
+        assertEquals("Unpair", ask.action.label)
+        assertEquals("Unpair this computer?", unpairRequest(null) {}.title)
     }
 
     @Test

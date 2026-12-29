@@ -17,10 +17,10 @@ import Testing
         // The "no" can be another phone's.
         #expect(step(.keyRefused, phones: 2) == .tryNow)
         #expect(step(.other, stopped: true) == .connect)
-        #expect(step(.none) == .wait && step(.endsOnThePhone) == .wait && step(.blockedByMacos) == .wait)
-        #expect(step(.other) == .tryNow)
+        #expect(step(.endsOnThePhone) == .wait && step(.blockedByMacos) == .wait)
+        #expect(step(.other) == .tryNow && step(.none) == .tryNow && step(.notThere) == .tryNow)
         #expect(HomeStep.pairAgain.button == "Pair again" && HomeStep.tryNow.button == "Try now")
-        #expect(HomeStep.wait.button == nil && HomeStep.pair.button == nil && HomeStep.connect.button == nil)
+        #expect(HomeStep.wait.button == nil && HomeStep.pair.button == nil && HomeStep.connect.button == "Connect")
     }
 
     @Test func whatThePhoneDoesNotAllow() {
@@ -35,7 +35,8 @@ import Testing
         #expect(notices(false, true, false, .several) == [.severalPhones])
         #expect(notices(true, true, nil, .several) == [.severalPhones, .alertsOff])
         #expect(notices(true, false, nil, .other("X")) == [])
-        #expect(!HomeNotice.severalPhones.isPermission && HomeNotice.alertsOff.isPermission && HomeNotice.filesOff.isPermission)
+        #expect(HomeNotice.severalPhones.explained == nil && HomeNotice.alertsOff.explained == .permissions
+            && HomeNotice.filesOff.explained == .permissions)
         #expect(HomeNotice.severalPhones.text.contains("unplug the others or use Wi-Fi"))
     }
 }

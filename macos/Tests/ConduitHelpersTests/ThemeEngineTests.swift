@@ -283,6 +283,8 @@ final class ThemeEngineTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(roles.onSurface.contrast(with: roles.surface), 4.5, name)
             XCTAssertGreaterThanOrEqual(roles.onPrimaryContainer.contrast(with: roles.primaryContainer), 4.4, name)
             XCTAssertGreaterThanOrEqual(roles.onErrorContainer.contrast(with: roles.errorContainer), 4.4, name)
+            // What is on or chosen in a light theme.
+            if !roles.isDark { XCTAssertGreaterThanOrEqual(roles.onPrimary.contrast(with: roles.primary), 4.4, name) }
         }
     }
 

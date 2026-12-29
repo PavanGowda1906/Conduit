@@ -13,11 +13,11 @@ use std::rc::Rc;
 pub fn title(l: Option<TileLayout>) -> &'static str {
     match l {
         None => "Floating",
-        Some(TileLayout::Split50) => "50/50 Split",
-        Some(TileLayout::Split60) => "60/40 Split",
-        Some(TileLayout::MasterStack) => "Master + Stack",
-        Some(TileLayout::Grid2x2) => "2 × 2 Grid",
-        Some(TileLayout::Monocle) => "Monocle",
+        Some(TileLayout::Split50) => "Two, half and half",
+        Some(TileLayout::Split60) => "Two, the left one larger",
+        Some(TileLayout::MasterStack) => "One large, the rest beside it",
+        Some(TileLayout::Grid2x2) => "Four in a square",
+        Some(TileLayout::Monocle) => "One window",
     }
 }
 
@@ -31,10 +31,10 @@ fn picked(now: Option<TileLayout>, l: TileLayout) -> Option<TileLayout> {
     (now != Some(l)).then_some(l)
 }
 
-/// `USB · 4 ms`, or the name alone. Nothing while there is no link.
+/// `Cable · 4 ms`, or the name alone. Nothing while there is no link.
 pub fn route_text(l: &Link) -> Option<String> {
     let name = match l.kind {
-        LinkKind::Usb => "USB",
+        LinkKind::Usb => "Cable",
         LinkKind::Wifi => "Wi-Fi",
         LinkKind::Lost => return None,
     };
@@ -95,14 +95,14 @@ mod tests {
         assert_eq!(picked(None, TileLayout::Grid2x2), Some(TileLayout::Grid2x2));
         assert_eq!(picked(Some(TileLayout::Split50), TileLayout::Grid2x2), Some(TileLayout::Grid2x2));
         assert_eq!(picked(Some(TileLayout::Grid2x2), TileLayout::Grid2x2), None);
-        assert_eq!(tip(TileLayout::Split50, false), "50/50 Split");
-        assert_eq!(tip(TileLayout::Split50, true), "50/50 Split (click again for Floating)");
+        assert_eq!(tip(TileLayout::Split50, false), "Two, half and half");
+        assert_eq!(tip(TileLayout::Split50, true), "Two, half and half (click again for Floating)");
     }
 
     #[test]
     fn the_route_is_named_with_its_latency() {
         let link = |kind, latency_ms| Link { kind, latency_ms, ..Link::default() };
-        assert_eq!(route_text(&link(LinkKind::Usb, Some(2))).as_deref(), Some("USB · 2 ms"));
+        assert_eq!(route_text(&link(LinkKind::Usb, Some(2))).as_deref(), Some("Cable · 2 ms"));
         assert_eq!(route_text(&link(LinkKind::Wifi, Some(4))).as_deref(), Some("Wi-Fi · 4 ms"));
         assert_eq!(route_text(&link(LinkKind::Wifi, None)).as_deref(), Some("Wi-Fi"));
         assert_eq!(route_text(&link(LinkKind::Lost, Some(4))), None);

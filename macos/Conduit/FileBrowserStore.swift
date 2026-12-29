@@ -30,7 +30,11 @@ final class FileBrowserStore: ObservableObject {
 
     // MARK: - Whole-phone search
 
-    enum SearchScope: String, CaseIterable { case folder = "This Folder", phone = "Whole Phone" }
+    enum SearchScope: CaseIterable {
+        case folder, phone
+
+        var title: String { self == .folder ? "This folder" : "Whole phone" }
+    }
 
     enum SearchState: Equatable {
         case idle
@@ -172,6 +176,7 @@ final class FileBrowserStore: ObservableObject {
         let started = connectionEdge.update(active: active) == .started
         if started { sessionGeneration &+= 1 }
         connected = active
+        jobs.isConnected = active
         if active {
             // A newer phone app may have been installed meanwhile.
             if phoneSearchUnsupported {
@@ -273,7 +278,7 @@ final class FileBrowserStore: ObservableObject {
     // MARK: - Search
 
     /// The search pill changed. Media reloads after a short pause; Browse filters the open
-    /// folder at once and, in Whole Phone scope, asks the phone after `FileSearch.debounce`.
+    /// folder at once and, with the whole phone chosen, asks the phone after `FileSearch.debounce`.
     func searchQueryChanged(inMedia: Bool) {
         if inMedia {
             scheduleMediaReload()

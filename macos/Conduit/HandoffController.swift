@@ -131,36 +131,21 @@ final class HandoffController: ObservableObject {
         // Progress shows in the transfer pill (it polls the same downloads); no toast meanwhile.
         let names = p.safeNames
         let sizes = infos.map(\.sizeBytes)
+        let link = ShareLink(client: client, isConnected: { [weak self] in self?.connected ?? false })
         Task { [weak self] in
-            var saved: [URL] = []
-            var failure: String?
-            for index in names.indices {
-                guard let dest = HandoffDestination.unique(in: root, name: names[index], exists: {
-                    FileManager.default.fileExists(atPath: $0.path)
-                }) else {
-                    failure = "No free file name in Downloads/Conduit"
-                    break
-                }
-                do {
-                    _ = try await Task.detached(priority: .userInitiated) {
-                        try await client.handoffDownloadShared(
-                            shareId: shareId, index: UInt16(index), localPath: dest.path, expectedSize: sizes[index]
-                        )
-                    }.value
-                    Self.markDownloaded(dest)
-                    saved.append(dest)
-                } catch {
-                    failure = Self.message(for: error)
-                    break
-                }
+            let outcome = await PhoneFileCopier.receive(names, into: root, over: link, destinations: Self.destinations) { index, dest in
+                _ = try await client.handoffDownloadShared(
+                    shareId: shareId, index: UInt16(index), localPath: dest.path, expectedSize: sizes[index]
+                )
+                Self.markDownloaded(dest)
             }
-            // Always let the phone drop its staged copy.
+            // Always let the phone drop its staged copy, and only now: a file may be asked for twice.
             Task.detached(priority: .utility) { try? await client.handoffReleaseShared(shareId: shareId) }
             guard let self else { return }
             self.onFilesReceived?(TransferReceipt(
-                files: saved,
+                files: outcome.saved,
                 total: names.count,
-                failure: failure,
+                failure: outcome.error,
                 canOpen: p.actions.contains(.open)
             ))
         }
@@ -198,6 +183,32 @@ final class HandoffController: ObservableObject {
         }
     }
 
+    /// Copies a file into the phone's `Download/Conduit` folder and returns where it is there. Never replaces one.
+    nonisolated static func upload(_ fileURL: URL, with client: ConduitClient) async throws -> String {
+        let baseName = HandoffFileNames.sanitize(fileURL.lastPathComponent)
+        let localPath = fileURL.path
+        return try await Task.detached(priority: .userInitiated) { () -> String in
+            // Both calls fail harmlessly when the folders already exist.
+            try? await client.vfsMkdir(path: "/Download")
+            try? await client.vfsMkdir(path: "/Download/Conduit")
+            var candidate = baseName
+            for attempt in 0..<4 {
+                let path = "/Download/Conduit/\(candidate)"
+                do {
+                    _ = try await client.vfsUploadFile(localPath: localPath, remotePath: path, overwrite: false)
+                    return path
+                } catch ConduitError.Conflict where attempt < 3 {
+                    // Never replace a file already on the phone: add a short random suffix.
+                    let ns = baseName as NSString
+                    let tag = String(UInt32.random(in: 0..<0xFFFF), radix: 16)
+                    let ext = ns.pathExtension
+                    candidate = ext.isEmpty ? "\(ns.deletingPathExtension)-\(tag)" : "\(ns.deletingPathExtension)-\(tag).\(ext)"
+                }
+            }
+            throw ConduitError.Conflict
+        }.value
+    }
+
     /// Uploads a local file to the phone's `Download/Conduit` folder and asks the phone to open it.
     @discardableResult
     func sendFile(_ fileURL: URL) async -> Bool {
@@ -218,31 +229,10 @@ final class HandoffController: ObservableObject {
             setStatus("Connect your phone first")
             return false
         }
-        let baseName = HandoffFileNames.sanitize(fileURL.lastPathComponent)
-        let localPath = fileURL.path
         beginSending("Sending file…")
         defer { endSending() }
         do {
-            let remote = try await Task.detached(priority: .userInitiated) { () -> String in
-                // Both calls fail harmlessly when the folders already exist.
-                try? await client.vfsMkdir(path: "/Download")
-                try? await client.vfsMkdir(path: "/Download/Conduit")
-                var candidate = baseName
-                for attempt in 0..<4 {
-                    let path = "/Download/Conduit/\(candidate)"
-                    do {
-                        _ = try await client.vfsUploadFile(localPath: localPath, remotePath: path, overwrite: false)
-                        return path
-                    } catch ConduitError.Conflict where attempt < 3 {
-                        // Never replace a file already on the phone: add a short random suffix.
-                        let ns = baseName as NSString
-                        let tag = String(UInt32.random(in: 0..<0xFFFF), radix: 16)
-                        let ext = ns.pathExtension
-                        candidate = ext.isEmpty ? "\(ns.deletingPathExtension)-\(tag)" : "\(ns.deletingPathExtension)-\(tag).\(ext)"
-                    }
-                }
-                throw ConduitError.Conflict
-            }.value
+            let remote = try await Self.upload(fileURL, with: client)
             do {
                 try await Task.detached(priority: .userInitiated) {
                     try await client.handoffOpenFile(vfsPath: remote)
@@ -325,6 +315,9 @@ final class HandoffController: ObservableObject {
         panel.take()?.hidePanel()
     }
 
+    /// Names in Downloads/Conduit that a copy or a share is about to take.
+    nonisolated static let destinations = Destinations()
+
     /// `~/Downloads/Conduit`, created on demand.
     nonisolated static func downloadsRoot() -> URL? {
         guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
@@ -350,7 +343,20 @@ final class HandoffController: ObservableObject {
         try? target.setResourceValues(values)
     }
 
-    private static func message(for error: Error) -> String {
+    /// The phone a share comes from.
+    private struct ShareLink: CopyLink {
+        let client: ConduitClient
+        let isConnected: @MainActor @Sendable () -> Bool
+
+        func linkState() async -> LinkState { await client.linkState(isConnected: isConnected()) }
+        func fault(_ error: Error) -> CopyFault { CopyFault(error) }
+        func explain(_ error: Error) -> String { HandoffController.message(for: error) }
+        func waits(_ file: CopiedFile) { client.waits(file) }
+        func settled(_ file: CopiedFile, arrived: Bool) { client.settled(file, arrived: arrived) }
+    }
+
+    nonisolated private static func message(for error: Error) -> String {
+        if error is PhoneFileCopier.NoFreeName { return "No free file name in Downloads/Conduit" }
         guard let e = error as? ConduitError else { return "Could not complete the handoff" }
         switch e {
         case .NotConnected: return "Phone not connected"

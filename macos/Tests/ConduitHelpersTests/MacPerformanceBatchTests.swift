@@ -238,11 +238,25 @@ import Testing
 
     @Test func aChangedPasteboardOrADuplicateIsNotSent() {
         let digest = SHA256.hash(data: Data("a".utf8))
-        #expect(ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: true, digest: digest, lastSent: nil))
+        #expect(ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: true, digest: digest, last: nil))
         // The user copied again while the encode ran.
-        #expect(!ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 6, connected: true, digest: digest, lastSent: nil))
-        #expect(!ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: false, digest: digest, lastSent: nil))
-        #expect(!ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: true, digest: digest, lastSent: digest))
+        #expect(!ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 6, connected: true, digest: digest, last: nil))
+        #expect(!ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: false, digest: digest, last: nil))
+        let again = ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: true, digest: digest, last: .init(digest: digest))
+        #expect(!again)
+    }
+
+    /// The phone's clipboard may have changed since without a word: the same text copied again must go over again.
+    @Test func theSameTextGoesOverAgainLater() {
+        let digest = SHA256.hash(data: Data("a".utf8)), other = SHA256.hash(data: Data("b".utf8))
+        let sent = ContinuousClock.now
+        func sends(_ digest: SHA256.Digest, after seconds: Double) -> Bool {
+            ClipboardSync.shouldSend(readAtChangeCount: 5, changeCountNow: 5, connected: true, digest: digest,
+                                     last: .init(digest: SHA256.hash(data: Data("a".utf8)), at: sent), now: sent + .seconds(seconds))
+        }
+        #expect(!sends(digest, after: 0.5) && !sends(digest, after: 4.9), "a clipboard manager writes a copy again")
+        #expect(sends(digest, after: 5) && sends(digest, after: 600))
+        #expect(sends(other, after: 0.5))
     }
 }
 

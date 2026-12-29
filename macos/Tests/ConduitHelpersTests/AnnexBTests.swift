@@ -79,17 +79,17 @@ struct AnnexBTests {
         #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: true,
                                         bridgeHint: "restarted") == .unavailable("restarted"))
         #expect(PhoneStreamRoute.choose(tunnelActive: true, wifiRoute: true, usbAdbAttached: false, scrcpyAvailable: false)
-            == .unavailable("scrcpy missing"))
-        #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: true, scrcpyAvailable: false) == .unavailable("scrcpy missing"))
+            == .unavailable("scrcpy is missing on the Mac"))
+        #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: true, scrcpyAvailable: false) == .unavailable("scrcpy is missing on the Mac"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: false, scrcpyAvailable: true) == .unavailable("Connect your phone"))
-        #expect(PhoneStreamRoute.usbScrcpy.subtitle(over: "USB") == "USB scrcpy")
+        #expect(PhoneStreamRoute.usbScrcpy.subtitle(over: "USB") == "By cable")
     }
 
     /// The phone may be on a network cable: then "Wi-Fi" is wrong.
     @Test func theRouteIsNamedAfterWhatCarriesIt() {
-        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle(over: "Wi-Fi") == "Encrypted Wi-Fi scrcpy")
-        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle(over: "Ethernet") == "Encrypted Ethernet scrcpy")
-        #expect(PhoneStreamRoute.wirelessH264.subtitle(over: "Ethernet") == "Encrypted Ethernet H.264")
+        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle(over: "Wi-Fi") == "Over Wi-Fi")
+        #expect(PhoneStreamRoute.bridgeScrcpy.subtitle(over: "Ethernet") == "Over Ethernet")
+        #expect(PhoneStreamRoute.wirelessH264.subtitle(over: "Ethernet") == "Over Ethernet, through the phone's app")
         #expect(PhoneStreamRoute.unavailable("Connect your phone").subtitle(over: "Wi-Fi") == "Connect your phone")
     }
 }

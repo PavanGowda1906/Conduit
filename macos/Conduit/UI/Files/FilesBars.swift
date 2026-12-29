@@ -121,7 +121,7 @@ struct FileJobsPill: View {
             Button { isOpen.toggle() } label: {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Transferring…")
+                    Text(jobs.jobs.contains(where: \.isWaiting) ? "Waiting for the phone" : "Transferring…")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.primary)
                 }

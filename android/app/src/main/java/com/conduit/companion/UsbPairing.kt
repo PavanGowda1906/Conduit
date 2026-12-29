@@ -91,7 +91,7 @@ object UsbPairing {
             macName.ifBlank { "Mac" },
         )
         val n = NotificationCompat.Builder(context, CompanionService.CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_conduit)
             .setContentTitle(context.getString(R.string.usb_pair_notice_title))
             .setContentText(text)
             .setContentIntent(open)

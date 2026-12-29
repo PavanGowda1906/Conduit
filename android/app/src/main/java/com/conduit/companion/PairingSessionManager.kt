@@ -99,9 +99,9 @@ object PairingSessionManager {
                     return@execute
                 }
                 server.start()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 synchronized(lock) { activeServer = null }
-                publish { it.copy(serverState = null, lastError = e.message ?: "Unable to start pairing listener") }
+                publish { it.copy(serverState = null, lastError = "Couldn't make a code. Try again.") }
             }
         }
     }

@@ -2,7 +2,7 @@ import ConduitHelpers
 import ServiceManagement
 import SwiftUI
 
-/// Settings › This Mac and Local Tools: what is missing on this Mac and what to do, and where adb and scrcpy are.
+/// Settings › This Mac: what is missing on this Mac and what to do, and where adb and scrcpy are.
 struct ThisMacSection: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -11,13 +11,12 @@ struct ThisMacSection: View {
     var body: some View {
         let health = MacHealth(facts)
         VStack(alignment: .leading, spacing: 10) {
-            header("THIS MAC")
             PixelSegmentedGroup {
                 PixelGroupRow(position: .first) {
                     HStack(spacing: 14) {
                         badge("laptop_mac", on: health.missing.isEmpty)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("This Mac")
+                            Text("What this Mac needs")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
                             Text(health.summary)
@@ -28,19 +27,21 @@ struct ThisMacSection: View {
                         PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 34, action: check)
                     }
                 }
-                .settingsRow("This Mac")
-                ForEach(health.items) { item in
-                    PixelGroupRow(position: item.id == health.items.last?.id ? .last : .middle) { row(item) }
+                .settingsRow("What this Mac needs")
+                // "Open at login" has its switch above: here only while macOS waits for a yes.
+                let items = health.items.filter { $0.kind != .openAtLogin || $0.state == .missing }
+                ForEach(items) { item in
+                    PixelGroupRow(position: item.id == items.last?.id ? .last : .middle) { row(item) }
                 }
             }
-            header("LOCAL TOOLS")
+            header("Programs Conduit uses")
                 .padding(.top, 8)
             PixelSegmentedGroup {
                 ToolPathRow(tool: .scrcpy, inUse: env.scrcpy.scrcpyPath, icon: "screen_share", position: .first,
-                            note: "Conduit brings its own, which can also turn the picture and switch the phone's screen off")
+                            note: "Shows the phone's screen, PC Mode and the camera. Conduit brings its own, which can do more")
                     .settingsRow("scrcpy")
                 ToolPathRow(tool: .adb, inUse: env.scrcpy.adbPath, icon: "usb", position: .last,
-                            note: "Leave it empty to find it in the usual places")
+                            note: "Talks to the phone over the cable. Leave this empty to find it in the usual places")
                     .settingsRow("adb")
             }
         }
@@ -113,8 +114,9 @@ struct ThisMacSection: View {
 
     private func header(_ text: String) -> some View {
         Text(text)
-            .font(PixelTypography.labelSmall)
+            .font(PixelTypography.labelLarge)
             .foregroundStyle(palette.onSurfaceVariant)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func badge(_ icon: String, on: Bool) -> some View {
@@ -210,10 +212,10 @@ struct InterfaceFontRow: View {
                     .frame(width: 40, height: 40)
                     .background(palette.surfaceContainerLow, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Interface Font")
+                    Text("Interface font")
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text("For labels and headings. Numbers keep their own. Pop-up panels follow after a restart")
+                    Text("For labels and headings. Pop-up panels follow after a restart")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
@@ -223,7 +225,7 @@ struct InterfaceFontRow: View {
                                       fillWidth: false, height: 34, trackColor: palette.surfaceContainerLow)
             }
         }
-        .settingsRow("Interface Font")
+        .settingsRow("Interface font")
     }
 }
 

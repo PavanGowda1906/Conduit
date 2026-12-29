@@ -99,6 +99,9 @@ public struct PixelPalette: Equatable, Sendable {
     /// The accent for icons, dots and lines on a plain surface: the light theme's `primaryContainer`
     /// is a pale fill and can hardly be seen there.
     public var accent: Color { isDark ? primaryContainer : primary }
+    /// The main button, and whatever is on or chosen. Glass keeps the theme's own: it moves `primary` for text.
+    public var strong: PixelStrongFill { ownStrong ?? PixelStrongFill(self) }
+    var ownStrong: PixelStrongFill?
 
     // Text & outlines
     public let onSurface: Color
@@ -192,7 +195,8 @@ public struct PixelPalette: Equatable, Sendable {
             let lightSat = min(s * 0.85, 0.48)
             let primaryContainer = Color(hsbHue: normH, saturation: max(lightSat * 0.52, 0.02), brightness: 0.96)
             let onPrimaryContainer = Color(hsbHue: normH, saturation: min(lightSat * 1.85, 0.90), brightness: 0.24)
-            let primary = Color(hsbHue: normH, saturation: min(lightSat * 1.65, 0.78), brightness: 0.58)
+            // The same brightness is lighter in green and grey than in blue.
+            let primary = Color(ThemeRGB(hue: normH, saturation: min(lightSat * 1.65, 0.78), brightness: 0.58).underWhite)
             let onPrimary = Color.white
             let hex = seedHex ?? primaryContainer.hexString
             return PixelPalette(
@@ -304,4 +308,20 @@ extension Color {
         let b = Int(round(ns.blueComponent * 255.0))
         return String(format: "#%02X%02X%02X", r, g, b)
     }
+}
+
+/// A fill that stands out from any surface in both themes, and what is written on it.
+public struct PixelStrongFill: Equatable, Sendable {
+    public let color: Color
+    public let text: Color
+    private let darkHover: Color?
+
+    init(_ p: PixelPalette) {
+        color = p.accent
+        text = p.isDark ? p.onPrimaryContainer : p.onPrimary
+        darkHover = p.isDark ? p.primary : nil
+    }
+
+    /// Under the pointer: away from the text, so that it gets easier to read rather than harder.
+    public var hover: Color { darkHover ?? Color(ThemeRGB(color).mixed(with: ThemeRGB(text).isDark ? .white : .black, 0.14)) }
 }

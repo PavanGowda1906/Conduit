@@ -1766,9 +1766,72 @@ packages bring scrcpy's own unpatched client for App Windows and recordings, so 
 Known gaps: SD cards are not shown (`/sdcard` only, rule 8). Photos in HEIC are not handed over. Apps are removed for the phone's
 main user only. The firewall hint on Linux knows ufw and firewalld, and there are no ARM downloads for it. After a new pairing
 only the Mac arms Wireless scrcpy without the cable (`away_from_the_cable`, `wireless/auto.rs`). A double-tap on the glass still
-locks other brands' phones for a moment, or for good if they ask for a PIN (10.7k). The tiles on the Mac's Home have no names for VoiceOver. HarmonyOS 5 and later runs no Android apps, so Conduit
+locks other brands' phones for a moment, or for good if they ask for a PIN (10.7k). GTK 4.22.5 can crash when a program
+reads its windows through accessibility while one is hidden (its root answers for an index past the visible ones); `desk.py` works around it. HarmonyOS 5 and later runs no Android apps, so Conduit
 can't work there. Windows: a window manager like AeroSpace seems to put new ones on the screen that has the focus (seen with the
 camera window, whose place came out scaled to the other screen); not something Conduit decides.
+
+### 10.7r Files and pictures into the open app (2026-12-28)
+
+Paste (⌘V, Ctrl+V) and drops on the Mirror, PC Mode and app windows bring files and pictures from the computer into the app that is
+open on the phone. Before, ⌘V after a screenshot typed the picture's path. Text is pasted as before.
+
+| Step | Where |
+|---|---|
+| What was copied: files, a picture, or a text that is only a picture's path (Raycast and other screenshot tools copy that) | Mac `Helpers/HandOverSource.swift`; Linux `embed/input.rs` `copied` |
+| scrcpy's window tells the app about ⌘V and drops instead of handling them itself | `scripts/scrcpy-hand-over.patch`, `ScrcpySessionManager.onHandOver`; Linux needs no patch |
+| A picture goes to the phone's clipboard (PNG, JPEG, WebP up to 8 MB, others converted), everything else to `Download/Conduit` | `HandOverController.swift`; Linux `features/hand_over.rs` |
+| The phone hands it to the app in front | the fixed script `handOverScript` / `SCRIPT`, compared by `scripts/tests/test_phone_front.py` |
+
+The script finds the app in front on that display. For a picture it presses the phone's Paste and asks `CompanionStateProvider` whether the
+app read it. If not, and for all other files, `GiveActivity` opens the app's own "send to" page with exactly that file. File names travel as
+Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outside `Download/Conduit`.
+
+- Android 9 to 11 and older text fields don't take a pasted picture, so there it is always the "send to" page.
+- macOS saves a screenshot about five seconds after taking it, when its small preview goes away. A ⌘V before that finds the old clipboard.
+  `MacScreenshots.swift` watches for new ones only while a phone window is open; nothing else on the Mac is read.
+- APK files are installed after a question. A drop on PC Mode's empty desktop only saves the files.
+- Not possible: a second copy of an app or one in a work profile (Android keeps those apart).
+
+### 10.7s Twelve bugs, and pages that explain themselves (2026-12-28)
+
+**Bugs found by reading the code, all fixed:**
+
+| What went wrong | Now |
+|---|---|
+| Sharing more than 32 files from the phone dropped the rest and said "Sent" | sent in portions, one after the other (`ShareRun.kt`) |
+| A share that was interrupted could not go on | the phone waits up to 3 minutes for the link and goes on, or says how many arrived |
+| A link gone for a second ended a whole copy | both computers wait up to 60 s and repeat that file (Mac `HandoffController`, Linux `features/patience.rs`) |
+| Every app window on Android 10 to 15 reported an error that was none | the harmless answer is recognised |
+| The same text copied a second time was not sent | sent again after 5 s |
+| A screenshot that was ready later than a newer one never arrived | each is looked after by itself (`ScreenshotObserverBridge.kt`) |
+| Settings pages opened by an app were missing in PC Mode's taskbar | names with `$` are accepted; the shell never sees them unquoted |
+| Mirror stopped and started at once: nothing happened, nothing was said | the second click waits for the end of the first |
+| PC Mode used one phone's app addresses on the next | kept per phone |
+| Files with very long names could not be copied | the partial file has a short name (`conduit-vfs` `part_path`) |
+| Unpairing over Wi-Fi during PC Mode or with a darkened Mirror left the phone changed | both are ended, and the phone put right, before the bridge closes |
+| "Left the screen dark" was remembered once for all phones | per phone (`DarkPanels`, Linux `mirror/dark_panels.rs`) |
+| A copy that waited for the phone was listed as failed | its row waits (`TransferHistory::wait` / `settle` in `conduit-vfs`, over the FFI as `vfs_transfer_waits` / `_settled`), and is the same row when it goes on |
+| A copy that failed before the phone named the size was listed nowhere | it is, as failed |
+| "Save as…" was the one copy that did not wait for the phone | it does (Linux `ui/phonefs/ops.rs`) |
+| The phone said nothing while it sent files | a notification with the progress and Cancel (`ShareNotice.kt`) |
+| "Clear all" and then Quit within the 5 seconds left the alerts on the phone | Linux tells the phone while it quits (`tell_cleared_now`); the Mac leaves them |
+| "Turn off Screen over Wi-Fi" in the menu bar left the switch in Settings on | it always was a pause, until it is turned on again or the phone is plugged in: now it is called that |
+
+**The pages.** One rule: a page shows what can be done now, in everyday words; everything else is one click away.
+
+- **Home**: the phone's name, one line, six tiles. The phone is away: one card with one button (Mac `Helpers/HomePage.swift`, Linux
+  `ui/home/face.rs`). A loss under 4 s changes nothing. A tile that can't be used names its next step and turns nothing on.
+- **Mirror**: three cards with Start in the head and closed Options. **Settings**: eight groups with a list at the side, every switch once.
+- **The bar** always shows words. The pill beside it opens the phone's panel and never disconnects.
+- **Clear all** can be undone for 5 seconds; only then is the phone told.
+- **Setup card**: lists what needs an answer; what works is one line. "Keep this computer allowed" stays in sight until it is taken or the card is closed.
+- **Names**, alike on all apps: Phone screen, PC Mode, Phone camera, Show in Finder / Files, Send and Get, Screen over Wi-Fi (was Wireless scrcpy),
+  Pair a phone, Shared clipboard, Let this phone control this Mac / computer. The computers quote the phone's own rows as they are there: Calls,
+  Control from the computer (Android's list keeps "Conduit Input"), Wi-Fi. The search (⌘K, Ctrl+K) still finds the old ones. Stored keys and shortcut identifiers did not change.
+- **Reach**: names, values and headings for screen readers; Tab reaches everything in the Linux app (GTK's `ListBox` and `FlowBox` keep the key,
+  so rows and tiles are widgets of our own there); white on the main button has at least 4.5:1 in every light theme.
+- **Click-throughs** of the Linux app against `pretend_phone`: `linux/scripts/pretend-phone/{guide,ready,home,tour}.py` (`home.py` needs `LIMIT=420`).
 
 ### 10.8 Considered and rejected (do not re-propose)
 

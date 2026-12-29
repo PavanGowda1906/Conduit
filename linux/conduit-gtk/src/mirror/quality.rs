@@ -12,11 +12,11 @@ use std::rc::Rc;
 
 pub(super) const CODECS: [(VideoCodec, &str); 2] = [(VideoCodec::H264, "H.264"), (VideoCodec::H265, "H.265")];
 
-pub(super) const RATE: &str = "Bit rate";
+pub(super) const RATE: &str = "Bit rate (Mbit/s)";
 pub(super) const RATE_NAME: &str = "Bit rate in megabits per second";
 
 pub(super) fn rate_words(v: f64) -> String {
-    format!("{v:.0} Mbit/s")
+    format!("{v:.0}")
 }
 
 /// Lowest, highest and step of the bit rate slider.
@@ -47,7 +47,7 @@ pub struct QualityPanel {
 impl QualityPanel {
     pub fn new(m: &StageModel, a: &StageActions) -> QualityPanel {
         let root = column();
-        let head = heading("Quality");
+        let head = heading("Picture quality");
         head.set_margin_bottom(6);
         head.set_margin_start(10);
         root.append(&head);

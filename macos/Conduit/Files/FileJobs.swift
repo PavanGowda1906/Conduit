@@ -12,9 +12,11 @@ final class FileJobs: ObservableObject {
         fileprivate let progress = BatchProgress()
         fileprivate(set) var isStopping = false
         fileprivate(set) var fraction = 0.0
-        /// `Preparing…`, `60 MB of 96 MB`, `3 of 12 files`.
+        /// `Preparing…`, `60 MB of 96 MB`, `3 of 12 files`, `Waiting for the phone…`.
         fileprivate(set) var detail = "Preparing…"
         fileprivate var task: Task<Void, Never>?
+        /// The phone is away; the copy goes on when it is back.
+        var isWaiting: Bool { progress.state.isWaiting }
     }
 
     /// A line at the bottom of the page.
@@ -41,7 +43,9 @@ final class FileJobs: ObservableObject {
     var askAboutConflict: @MainActor (_ names: [String], _ folder: String) async -> UploadConflict? = FileJobs.ask
 
     private var link: PhoneFilesLink?
-    private let destinations = Destinations()
+    /// The phone answers; a copy that lost it waits for that.
+    var isConnected = false
+    private let destinations = HandoffController.destinations
     private var noteTimeout: Task<Void, Never>?
     private var ticker: Task<Void, Never>?
     /// Files that were being copied when the user cancelled, for the few seconds the core lists them.
@@ -56,7 +60,7 @@ final class FileJobs: ObservableObject {
 
     func attach(_ client: ConduitClient) {
         stopAll()
-        link = PhoneFilesLink(client: client)
+        link = PhoneFilesLink(client: client, isConnected: { [weak self] in self?.isConnected ?? false })
     }
 
     func detach() {

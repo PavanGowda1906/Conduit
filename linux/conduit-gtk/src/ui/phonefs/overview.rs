@@ -98,6 +98,7 @@ impl Overview {
         self.gen.set(gen);
         let (tx, rx) = async_channel::unbounded::<Part>();
         let Some(c) = self.ops.ctx.hub.client() else { return };
+        let places = crate::design::mac::enabled();
         self.ops.ctx.hub.runtime().spawn(async move {
             for k in BREAKDOWN.into_iter().chain([WHATSAPP]) {
                 let Ok(p) = c.media_query(KINDS[k].cat, String::new(), 0, 1).await else { continue };
@@ -105,7 +106,8 @@ impl Overview {
                     return;
                 }
             }
-            for (i, (_, _, path)) in PLACES.iter().enumerate() {
+            // Only the other look shows them.
+            for (i, (_, _, path)) in PLACES.iter().enumerate().filter(|_| places) {
                 let listed = match c.vfs_list((*path).to_owned(), 0, LIST_PAGE).await {
                     Ok(p) => Some((p.entries.len(), p.has_more)),
                     Err(ConduitError::NotFound | ConduitError::Remote { status: 404 }) => None,

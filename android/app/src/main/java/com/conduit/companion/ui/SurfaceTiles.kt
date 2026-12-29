@@ -37,8 +37,7 @@ internal fun surfaceTile(status: CompanionStatus, surface: PhoneSurface, asked: 
         asked == true && !live -> "Starting…"
         asked == false && live -> "Stopping…"
         live -> "On · tap to stop"
-        surface == PhoneSurface.Mirror -> "Show this screen there"
-        surface == PhoneSurface.PcMode -> "Desktop on the big screen"
+        surface == PhoneSurface.PcMode -> "Phone apps on a desktop"
         else -> "Show it on the computer"
     }
     val tap = when {

@@ -148,7 +148,7 @@ final class ScreenshotPreviewPanel: ConduitToastPanel {
 
         tonalTintView.layer?.backgroundColor = tint(p, pixel: 0.95)
         badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
-        badgeImageView.image = PixelIcon.nsImage("screenshot", size: 14, filled: true, color: p.nsPrimaryContainer)
+        badgeImageView.image = PixelIcon.nsImage("screenshot", size: 14, filled: true, color: NSColor(p.accent))
         imageView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
 
         nameLabel.textColor = p.nsOnSurface
@@ -253,10 +253,10 @@ final class PreviewPillButton: NSButton {
         layer?.cornerRadius = h / 2.0
         switch buttonStyle {
         case .primary:
-            layer?.backgroundColor = palette.nsPrimaryContainer.cgColor
+            layer?.backgroundColor = NSColor(palette.strong.color).cgColor
             attributedTitle = NSAttributedString(string: title, attributes: [
                 .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: palette.nsOnPrimaryContainer,
+                .foregroundColor: NSColor(palette.strong.text),
             ])
         case .tonal:
             layer?.backgroundColor = palette.nsSurfaceContainerLow.cgColor

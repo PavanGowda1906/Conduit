@@ -447,7 +447,7 @@ final class TunnelModel {
         }
         let hosts = lanEndpointHosts
         let list = hosts.isEmpty ? "none" : hosts.joined(separator: ", ")
-        return "Your phone's saved address (\(list)) isn't on the network this Mac is using. Join the phone's hotspot or Wi-Fi, or Pair via QR again."
+        return "Your phone's saved address (\(list)) isn't on the network this Mac is using. Put both on the same Wi-Fi or the phone's hotspot, or pair it again."
     }
 
     /// macOS Local Network privacy is refusing the phone: the dial failed with `EHOSTUNREACH`
@@ -472,21 +472,21 @@ final class TunnelModel {
         case .localNetworkBlocked:
             return "macOS is blocking Conduit from your local network. Allow Conduit in System Settings › Privacy & Security › Local Network."
         case .noLanAddress:
-            return "No Wi-Fi address for your phone yet. Pair via QR on the same Wi-Fi or hotspot."
+            return "This Mac doesn't know your phone's address on Wi-Fi yet. Put both on the same Wi-Fi or the phone's hotspot and pair again."
         case .phoneUnreachable:
             return "Your phone isn't answering on Wi-Fi. Check both are on the same network and Conduit is running on the phone."
         case .connectionRefused:
-            return "Your phone refused the connection. Open Conduit on the phone and turn on Encrypted Wi-Fi."
+            return "Your phone refused the connection. On the phone, open Conduit › Connect and turn on Wi-Fi."
         case .authRejected:
-            return "Your phone rejected this Mac's key. Plug it in with USB to pair again automatically, or pair via QR."
+            return "Your phone doesn't know this Mac any more. Plug it in and it pairs again by itself, or choose Pair a phone."
         case .pausedOnPhone:
             return "You disconnected this Mac on the phone. Tap Reconnect in Conduit on the phone and it reconnects by itself."
         case .turnedOffOnPhone:
             return "Conduit is turned off on the phone. Turn it on in the Conduit app on the phone and it reconnects by itself."
         case .usbUnavailable:
             return mode == .usbOnly
-                ? "No phone on USB. Plug it in, or switch Connection Mode to Auto."
-                : "Phone isn't on USB and no Wi-Fi address is known yet. Plug in USB or pair via QR."
+                ? "No phone on the cable. Plug it in, or set Connection mode to Auto in Settings."
+                : "The phone isn't plugged in, and this Mac doesn't know its address on Wi-Fi yet. Plug it in, or choose Pair a phone."
         case .other:
             // The cause is in the log ("connection problem"); it says nothing to a person.
             return "The connection to your phone broke off. Conduit tries again by itself."

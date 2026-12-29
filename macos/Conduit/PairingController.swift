@@ -49,7 +49,7 @@ final class PairingController: ObservableObject {
     /// (off the main actor) while the WebDAV server still answers (F-23).
     private let onBeforeUnpair: @MainActor () async -> Void
     /// True while an Unpair is tearing down; blocks a second Unpair and new pairing attempts.
-    private var isUnpairing = false
+    @Published private(set) var isUnpairing = false
     private let qrPanel = PairingQRPanelController()
     private var activeQrSession: PairingSessionHandle?
     private var qrCancelledByUser = false
@@ -130,8 +130,21 @@ final class PairingController: ObservableObject {
     }
 
     func phoneSeen() {
-        guard let peerId = pairedPeerId else { return }
-        SessionSecretStore.updateRoster { $0.seen(peerId, at: Date()) }
+        linkedPeer = pairedPeerId
+        noteLinkedPhone()
+    }
+
+    /// The link ended: until now it was here. Not `pairedPeerId`, which may be the next phone already.
+    func phoneLeft() {
+        noteLinkedPhone()
+        linkedPeer = nil
+    }
+
+    private var linkedPeer: String?
+
+    private func noteLinkedPhone() {
+        guard let linkedPeer else { return }
+        SessionSecretStore.updateRoster { $0.seen(linkedPeer, at: Date()) }
         reloadPhones()
     }
 

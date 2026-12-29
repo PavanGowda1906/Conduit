@@ -14,8 +14,8 @@ public enum PhoneSetup {
 
     public enum Grant: String, CaseIterable, Sendable, Identifiable {
         case notificationAccess = "Notification access"
-        case allFilesAccess = "All Files Access"
-        /// Android 9 and 10: the storage permission stands where All Files Access is later.
+        case allFilesAccess = "All files access"
+        /// Android 9 and 10: the storage permission stands where All files access is later.
         case storage = "Files and photos"
         case postNotifications = "Notifications"
         case batteryUnrestricted = "Unrestricted battery"
@@ -42,7 +42,7 @@ public enum PhoneSetup {
             switch self {
             case .postNotifications: return sdk >= 33
             case .nearbyDevices: return sdk >= 31
-            // Wireless debugging came with Android 11, like All Files Access.
+            // Wireless debugging came with Android 11, like All files access.
             case .allFilesAccess, .wirelessDebuggingKeeper: return sdk >= 30
             case .storage: return sdk < 30
             default: return true

@@ -2,9 +2,8 @@ import AppKit
 import ConduitHelpers
 import SwiftUI
 
-/// Rolling feed of this session's file transfers, screenshots and handoffs. Oldest at the top,
-/// newest at the bottom: the newest entry is open with a small preview and its actions, the
-/// rest are one-line briefs that open on click. Memory only; cleared when Conduit quits.
+/// Rolling feed of this session's file transfers, screenshots and handoffs, newest on top: that entry
+/// is open with a small preview and its actions, the rest are one-line briefs that open on click. Memory only; cleared when Conduit quits.
 struct ActivityView: View {
     @ObservedObject var store: ActivityStore
     @EnvironmentObject private var env: AppEnvironment
@@ -13,10 +12,8 @@ struct ActivityView: View {
     /// Older entries the user opened. The newest is always open (derived, not stored).
     @State private var opened: Set<UInt64> = []
 
-    private static let bottomID = "activity.bottom"
-
     var body: some View {
-        let entries = store.log.entries
+        let entries = Array(store.log.entries.reversed())
         VStack(alignment: .leading, spacing: 16) {
             header(count: entries.count)
             if entries.isEmpty {
@@ -28,6 +25,14 @@ struct ActivityView: View {
         .padding(.horizontal, 28)
         .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Where the copies went, and why one didn't work.
+        .onAppear { env.fileBrowser.refreshTransfers() }
+        .onChange(of: entries.first.map { ActivityView.isRunning($0.payload) }) { _ in env.fileBrowser.refreshTransfers() }
+    }
+
+    private static func isRunning(_ item: ActivityItem) -> Bool {
+        if case .transfer(let t) = item { return t.isRunning }
+        return false
     }
 
     // MARK: Header
@@ -39,15 +44,19 @@ struct ActivityView: View {
                     Text("Activity")
                         .font(PixelTypography.headlineMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text(count == 1 ? "1 event" : "\(count) events")
-                        .font(PixelTypography.numeric(12, weight: .semibold))
-                        .foregroundStyle(palette.primary)
-                        .pixelNumericTransition(value: count)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(palette.surfaceContainerHigh, in: Capsule())
+                        .accessibilityAddTraits(.isHeader)
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(PixelTypography.numeric(12, weight: .semibold))
+                            .foregroundStyle(palette.primary)
+                            .pixelNumericTransition(value: count)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(palette.surfaceContainerHigh, in: Capsule())
+                            .accessibilityLabel(count == 1 ? "1 entry" : "\(count) entries")
+                    }
                 }
-                Text("Transfers, screenshots and handoffs from this session. Newest at the bottom.")
+                Text("What went between this Mac and your phone, since Conduit started")
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
@@ -60,80 +69,51 @@ struct ActivityView: View {
         }
     }
 
+    @ViewBuilder
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            PixelIcon("history", size: 34)
-                .foregroundStyle(palette.onSurfaceVariant)
-                .frame(width: 64, height: 64)
-                .background(Circle().fill(palette.surfaceContainerHigh))
-            Text("Nothing yet")
-                .font(PixelTypography.titleMedium)
-                .foregroundStyle(palette.onSurface)
-            Text("Files you move, phone screenshots, and links or text you share between your Mac and phone show up here.")
-                .font(PixelTypography.bodyMedium)
-                .foregroundStyle(palette.onSurfaceVariant)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
+        let what = "Files you move, phone screenshots, and links or text you send"
+        Group {
+            if env.tunnel.state == .active {
+                PixelEmptyState(icon: "history", title: "Nothing yet", message: "\(what) show up here.", button: "Send to phone…") {
+                    env.commands.sheet = .sendToPhone
+                }
+            } else {
+                PhoneAwayPage(icon: "history", what: what)
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.bottom, PixelLayout.floatingNavClearance)
     }
 
     // MARK: Feed
 
     private func feed(_ entries: [ActivityLog<ActivityItem>.Entry]) -> some View {
-        let newest = entries.last?.id
-        return ScrollViewReader { proxy in
-            ScrollView {
-                // A minute-level clock for "5 min ago"; only the labels depend on it.
-                TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                    LazyVStack(spacing: 6) {
-                        ForEach(entries) { entry in
-                            let isOpen = entry.id == newest || opened.contains(entry.id)
-                            ActivityEntryView(
-                                entryID: entry.id,
-                                item: entry.payload,
-                                when: ActivityLog<ActivityItem>.ago(entry.date, now: timeline.date),
-                                isOpen: isOpen,
-                                isNewest: entry.id == newest,
-                                blur: env.fileBrowser.privacyBlurEnabled,
-                                store: store
-                            ) {
-                                guard entry.id != newest else { return }
-                                withAnimation(PixelMotion.defaultSpatial) {
-                                    if opened.contains(entry.id) { opened.remove(entry.id) } else { opened.insert(entry.id) }
-                                }
+        let newest = entries.first?.id
+        return ScrollView {
+            // A minute-level clock for "5 min ago"; only the labels depend on it.
+            TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                LazyVStack(spacing: 6) {
+                    ForEach(entries) { entry in
+                        ActivityEntryView(
+                            entryID: entry.id,
+                            item: entry.payload,
+                            when: ActivityLog<ActivityItem>.ago(entry.date, now: timeline.date),
+                            isOpen: entry.id == newest || opened.contains(entry.id),
+                            isNewest: entry.id == newest,
+                            blur: env.fileBrowser.privacyBlurEnabled,
+                            store: store
+                        ) {
+                            withAnimation(PixelMotion.defaultSpatial) {
+                                if opened.contains(entry.id) { opened.remove(entry.id) } else { opened.insert(entry.id) }
                             }
-                            .id(entry.id)
                         }
+                        .transition(PixelAlertTransition.card)
                     }
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity)
                 }
-                Color.clear.frame(height: PixelLayout.floatingNavClearance).id(Self.bottomID)
+                .animation(PixelMotion.defaultSpatial, value: newest)
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
             }
-            .onAppear { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            .onChange(of: newest) { _ in
-                withAnimation(PixelMotion.defaultSpatial) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            }
-            // The newest entry grows after it appears (graph, files, buttons): keep it in view.
-            .onChange(of: Self.shape(of: entries.last?.payload)) { _ in
-                withAnimation(PixelMotion.defaultSpatial) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            }
-        }
-    }
-}
-
-extension ActivityView {
-    /// Changes when an entry's height does (not on every progress tick).
-    static func shape(of item: ActivityItem?) -> String {
-        switch item {
-        case .transfer(let t)?:
-            return "t\(t.files.count)-\(t.isRunning)-\(t.series.count >= 2)-\(t.receipt?.files.count ?? -1)"
-        case .screenshot(_, let status)?:
-            return "s\(status != nil)"
-        default:
-            return ""
+            .padding(.bottom, PixelLayout.floatingNavClearance)
         }
     }
 }
@@ -156,7 +136,13 @@ private struct ActivityEntryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            brief
+            if isNewest {
+                brief
+            } else {
+                Button(action: onToggle) { brief.contentShape(Rectangle()) }
+                    .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(10)))
+                    .accessibilityValue(isOpen ? "Open" : "Closed")
+            }
             if isOpen { preview }
         }
         .padding(.horizontal, 14)
@@ -165,10 +151,7 @@ private struct ActivityEntryView: View {
             isOpen ? palette.surfaceContainerHigh : (hovering ? palette.surfaceContainer : palette.surfaceContainerLow),
             in: RoundedRectangle(cornerRadius: isOpen ? 20 : 14, style: .continuous)
         )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onToggle)
         .onHover { hovering = $0 }
-        .help(isNewest ? "" : (isOpen ? "Click to fold" : "Click to open"))
     }
 
     // MARK: Brief line
@@ -220,7 +203,7 @@ private struct ActivityEntryView: View {
             let allFailed = n > 0 && t.failedCount == n || (t.receipt?.failed ?? false)
             let title: String
             if t.isRunning {
-                title = t.toMac ? "Receiving \(what.lowercased())" : t.toPhone ? "Sending \(what.lowercased())" : "Moving \(what.lowercased())"
+                title = t.isWaiting ? "Waiting for the phone" : t.toMac ? "Receiving \(what.lowercased())" : t.toPhone ? "Sending \(what.lowercased())" : "Moving \(what.lowercased())"
             } else if allFailed {
                 title = "Transfer failed"
             } else {
@@ -351,7 +334,29 @@ private struct ActivityEntryView: View {
                 if !receipt.files.isEmpty {
                     TransferReceiptActions(receipt: receipt, palette: palette)
                 }
+            } else if !t.isRunning {
+                copied(t)
             }
+        }
+    }
+
+    /// A copy from the Files page brings no receipt: Conduit's own record says where it went, or what went wrong.
+    @ViewBuilder
+    private func copied(_ t: TransferActivity) -> some View {
+        let first = Int64(t.startedAt.timeIntervalSince1970 * 1000) - 1000
+        let last = Int64((t.endedAt ?? Date()).timeIntervalSince1970 * 1000) + 1000
+        let names = Set(t.files.map(\.name))
+        let records = env.fileBrowser.transfers.filter {
+            (first...max(first, last)).contains($0.timestampMs) && names.contains(URL(fileURLWithPath: $0.remotePath).lastPathComponent)
+        }
+        if let error = records.compactMap(\.error).first {
+            Text(error)
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.error)
+        }
+        let saved = records.filter { $0.succeeded && $0.direction == .toMac }.map { URL(fileURLWithPath: $0.localPath) }
+        if !saved.isEmpty {
+            TransferReceiptActions(receipt: TransferReceipt(files: saved, total: saved.count, failure: nil, canOpen: false), palette: palette)
         }
     }
 
@@ -370,6 +375,7 @@ private struct ActivityEntryView: View {
         switch f.state {
         case .done: return FormatHelpers.formatBytes(f.totalBytes)
         case .failed: return "Failed"
+        case .running where f.isWaiting: return "Waiting"
         case .running:
             let pct = f.totalBytes == 0 ? 100 : Int(Double(f.doneBytes) / Double(f.totalBytes) * 100)
             return "\(min(100, pct))%"
@@ -425,11 +431,11 @@ private struct ActivityEntryView: View {
                 .lineLimit(1)
                 .foregroundStyle(primary ? palette.onPrimary : palette.onSurface)
                 .padding(.horizontal, 12)
-                .frame(height: 26)
+                .frame(height: 28)
                 .background(Capsule().fill(primary ? palette.primary : palette.surfaceContainerHighest))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PixelPlainButtonStyle(focusShape: .capsule))
     }
 }
 

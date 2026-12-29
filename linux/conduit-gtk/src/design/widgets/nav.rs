@@ -1,5 +1,5 @@
-//! The floating glass nav pill (bottom centre; active item is a `primaryContainer` capsule with
-//! icon and label, inactive items are 44px icon targets with tooltips; unread badge on Alerts)
+//! The floating glass nav pill (bottom centre; every place with its icon and name, the active one in a
+//! `primaryContainer` capsule; unread badge on Alerts)
 //! and a sidebar alternative for windows too narrow for the pill. [`Navigation`] keeps both in
 //! sync and supplies the `adw::Breakpoint` that swaps them.
 //!
@@ -43,7 +43,7 @@ struct Item {
     section: Section,
     button: gtk::ToggleButton,
     icon: gtk::Widget,
-    reveal: gtk::Revealer,
+    label: gtk::Label,
     badge: gtk::Label,
 }
 
@@ -55,7 +55,7 @@ pub fn section_symbol(s: Section) -> &'static str {
         Section::Files => sym::FILES,
         Section::Apps => sym::APPS,
         Section::Alerts => sym::ALERTS,
-        Section::Mirror => sym::CAMERA,
+        Section::Mirror => sym::PHONE,
         Section::Settings => sym::SETTINGS,
         Section::Camera => sym::CAMERA,
         Section::PcMode => sym::DESKTOP,
@@ -120,7 +120,7 @@ impl GlideState {
 
 /// The gliding active capsule: a drawing area under the items that draws one stadium,
 /// springing (`defaultSpatial`) from the old item to the new one. It reads the target's live
-/// bounds every frame, so it follows the label reveal and padding change as they happen.
+/// bounds every frame, so it follows a change of the window's width as it happens.
 struct Glider {
     area: gtk::DrawingArea,
     state: Rc<GlideState>,
@@ -193,7 +193,7 @@ impl Glider {
         self.keep_redrawing(Duration::from_millis(700));
     }
 
-    /// Redraws every frame for `span` so the capsule tracks layout changes (label reveal).
+    /// Redraws every frame for `span` so the capsule tracks layout changes.
     fn keep_redrawing(&self, span: Duration) {
         let Some(clock) = self.area.frame_clock() else {
             self.area.queue_draw();
@@ -270,14 +270,8 @@ impl NavPill {
             let label = gtk::Label::new(Some(s.title()));
             label.add_css_class("cg-nav-label");
             label.set_margin_start(2);
-            let reveal = gtk::Revealer::builder()
-                .transition_type(gtk::RevealerTransitionType::SlideRight)
-                .transition_duration(crate::design::tokens::DURATION_MEDIUM_MS)
-                .reveal_child(false)
-                .child(&label)
-                .build();
             inner.append(&icon_overlay);
-            inner.append(&reveal);
+            inner.append(&label);
             button.set_child(Some(&inner));
             button.set_tooltip_text(Some(&nav_tooltip(s)));
             set_accessible_label(&button, s.title(), false);
@@ -289,7 +283,7 @@ impl NavPill {
                 section: s,
                 button,
                 icon,
-                reveal,
+                label,
                 badge,
             });
         }
@@ -325,10 +319,9 @@ impl NavPill {
         pill
     }
 
-    /// Label, fill and glider for an item whose checked state changed.
+    /// Fill and glider for an item whose checked state changed.
     fn show_state(&self, s: Section, active: bool) {
         let Some(it) = self.items.iter().find(|i| i.section == s) else { return };
-        it.reveal.set_reveal_child(active && !self.icons_only.get());
         if active {
             self.glider.move_to(it.button.upcast_ref());
         }
@@ -346,14 +339,14 @@ impl NavPill {
         }
     }
 
-    /// Very narrow window: the active item keeps its capsule but not its label.
+    /// A window without room for the names.
     pub fn set_icons_only(&self, on: bool) {
         if self.icons_only.replace(on) == on {
             return;
         }
         super::pixel::toggle_class(&self.root, "cg-tight", on);
         for it in &self.items {
-            it.reveal.set_reveal_child(!on && it.button.is_active());
+            it.label.set_visible(!on);
         }
         self.glider.keep_redrawing(Duration::from_millis(400));
     }

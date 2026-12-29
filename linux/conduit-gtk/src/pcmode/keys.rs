@@ -142,13 +142,13 @@ pub static SHORTCUTS: &[Shortcut] = &[
 pub const OWN_ONLY: [(Group, ShortcutAction, &str); 9] = [
     (Group::Windows, ShortcutAction::PcMonocle, "Maximize, or normal size again"),
     (Group::Windows, ShortcutAction::PcMinimizeWindow, "Minimize"),
-    (Group::Layouts, ShortcutAction::PcLayout1, "Two halves"),
-    (Group::Layouts, ShortcutAction::PcLayout2, "60 to 40"),
+    (Group::Layouts, ShortcutAction::PcLayout1, "Two, half and half"),
+    (Group::Layouts, ShortcutAction::PcLayout2, "Two, the left one larger"),
     (Group::Layouts, ShortcutAction::PcLayout3, "One large, the others beside it"),
-    (Group::Layouts, ShortcutAction::PcLayout4, "Four quarters"),
+    (Group::Layouts, ShortcutAction::PcLayout4, "Four in a square"),
     (Group::Layouts, ShortcutAction::PcLayout5, "One at a time"),
-    (Group::Phone, ShortcutAction::PcScreenOff, "Phone screen off or on"),
-    (Group::Computer, ShortcutAction::PcStop, "Stop PC Mode"),
+    (Group::Phone, ShortcutAction::PcScreenOff, "Phone's own screen on or off"),
+    (Group::Computer, ShortcutAction::PcStop, "Close PC Mode"),
 ];
 
 /// Keys worth knowing that the phone handles itself.
@@ -159,7 +159,8 @@ pub const ON_THE_PHONE: [(&str, &str); 3] = [
 ];
 
 /// Pointer and touchpad, after the keys of game mode. The swipes are those of [`swipe`].
-pub const POINTER: [(&str, &str); 5] = [
+pub const POINTER: [(&str, &str); 6] = [
+    ("Drop files on a window, or Ctrl + V", "Hand files or a picture to that app"),
     ("Two fingers", "Scroll, in both directions"),
     ("Pinch", "Zoom at the pointer"),
     ("Two fingers right, at the left edge", "Back"),

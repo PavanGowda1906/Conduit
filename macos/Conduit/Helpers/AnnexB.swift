@@ -195,11 +195,11 @@ public enum PhoneStreamRoute: Equatable, Sendable {
         bridgeHint: String? = nil
     ) -> PhoneStreamRoute {
         if usbAdbAttached || (tunnelActive && !wifiRoute) {
-            return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy missing")
+            return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy is missing on the Mac")
         }
         if tunnelActive && wifiRoute && bridgeReady && scrcpyAvailable { return .bridgeScrcpy }
         if tunnelActive && wifiRoute {
-            return .unavailable(scrcpyAvailable ? (bridgeHint ?? bridgeNeededHint) : "scrcpy missing")
+            return .unavailable(scrcpyAvailable ? (bridgeHint ?? bridgeNeededHint) : "scrcpy is missing on the Mac")
         }
         return .unavailable("Connect your phone")
     }
@@ -218,9 +218,9 @@ public enum PhoneStreamRoute: Equatable, Sendable {
     /// `medium`: what carries the connection ("Wi-Fi", "Ethernet"; `TunnelModel.routeShortName`).
     public func subtitle(over medium: String) -> String {
         switch self {
-        case .usbScrcpy: return "USB scrcpy"
-        case .bridgeScrcpy: return "Encrypted \(medium) scrcpy"
-        case .wirelessH264: return "Encrypted \(medium) H.264"
+        case .usbScrcpy: return "By cable"
+        case .bridgeScrcpy: return "Over \(medium)"
+        case .wirelessH264: return "Over \(medium), through the phone's app"
         case .unavailable(let why): return why
         }
     }

@@ -6,7 +6,7 @@ import ConduitHelpers
 /// toggles and the package names of muted apps are stored in UserDefaults).
 @MainActor
 final class NotificationStore {
-    var active: [String: NotificationItem] { shelf.active }
+    var active: [String: NotificationItem] { shelf.shown }
     private var shelf = AlertShelf<NotificationItem>() {
         didSet { activeVersion &+= 1 }
     }
@@ -107,6 +107,7 @@ final class NotificationStore {
         let hadPhone = phoneId != nil
         phoneId = peerId
         guard hadPhone else { return }
+        undoClear()
         reading?.cancel()
         reading = nil
         toasts.dismissAll()
@@ -178,6 +179,7 @@ final class NotificationStore {
 
     /// The client was shut down (R-01): cancel its subscriptions and let go of it.
     func detach() {
+        undoClear()
         subscription?.cancel()
         subscription = nil
         client = nil
@@ -191,13 +193,13 @@ final class NotificationStore {
     var statusLine: String {
         if let line = health.statusLine(at: Date()) { return line }
         switch listenerBound {
-        case .none: return "Phone notifications: waiting for phone"
+        case .none: return "Waiting for the phone…"
         case .some(true): return AlertsList.count(alerts: alerting.count, quiet: quiet.count)
         case .some(false):
             if permissions?.notificationListenerGranted == false {
-                return "Phone notifications: access not granted on phone"
+                return "The phone doesn't let Conduit read its notifications"
             }
-            return "Phone notifications: listener not connected on phone"
+            return "The phone's notifications don't arrive here"
         }
     }
 
@@ -343,17 +345,33 @@ final class NotificationStore {
         pb.setString("", forType: concealed)
     }
 
+    /// How long "Clear all" can be undone. Only then is the phone told.
+    static let undoSeconds = 5
+    private var undoTime: Task<Void, Error>?
+    /// The alerts that "Clear all" took off the list and that can still come back.
+    var clearedCount: Int { undoTime == nil ? 0 : shelf.clearing.count }
+
+    /// Off the list at once, off the phone once it can't be undone any more. Why it did not work, if it did not:
+    /// then they are back on the list.
     func clearAll() async -> String? {
         toasts.dismissAll()
-        let testKeys = active.keys.filter { $0.hasPrefix(Self.testKeyPrefix) }
-        for k in testKeys { shelf.drop(k) }
+        shelf.startClearing()
+        undoTime?.cancel()
+        let time = Task { try await Task.sleep(nanoseconds: UInt64(Self.undoSeconds) * 1_000_000_000) }
+        undoTime = time
+        onChange?()
+        // Undone, or pressed once more: then that press clears them.
+        guard (try? await time.value) != nil, undoTime == time else { return nil }
+        undoTime = nil
+        return await finishClearing()
+    }
 
-        guard let client else {
-            shelf.dropActive()
-            onChange?()
-            return nil
-        }
-        return await dismiss(active.values.filter { !$0.isOngoing && !$0.isTest }, on: client)
+    func undoClear() {
+        guard !shelf.clearing.isEmpty else { return }
+        undoTime?.cancel()
+        undoTime = nil
+        shelf.bringBackAll()
+        onChange?()
     }
 
     /// "Clear all" has something to do; ongoing alerts stay.
@@ -367,23 +385,36 @@ final class NotificationStore {
     /// Dismisses them on the phone. Why it did not work, if it did not.
     func clear(package: String) async -> String? {
         guard let client else { return nil }
-        return await dismiss(clearable(of: package), on: client)
+        return await dismiss(clearable(of: package).map(\.key), on: client)
+    }
+
+    private func finishClearing() async -> String? {
+        let keys = shelf.clearing
+        // Those the phone doesn't know, and all of them while there is no phone to tell.
+        for key in keys where client == nil || key.hasPrefix(Self.testKeyPrefix) { shelf.drop(key) }
+        guard let client else {
+            onChange?()
+            return nil
+        }
+        return await dismiss(keys.filter(shelf.clearing.contains), on: client, whileClearing: true)
     }
 
     /// The first thing that went wrong. One that is no longer on the phone is what was wanted.
-    private func dismiss(_ items: [NotificationItem], on client: ConduitClient) async -> String? {
+    /// `whileClearing`: leaves out what came back on the list meanwhile.
+    private func dismiss(_ keys: some Sequence<String>, on client: ConduitClient, whileClearing: Bool = false) async -> String? {
         var firstError: String?
-        for item in items {
+        for key in keys where !whileClearing || shelf.clearing.contains(key) {
             do {
-                try await client.dismissNotification(key: item.key)
+                try await client.dismissNotification(key: key)
             } catch ConduitError.NotFound {
             } catch ConduitError.Remote(status: 404) {
             } catch {
                 if firstError == nil { firstError = Self.message(for: error) }
+                shelf.bringBack(key)
                 continue
             }
-            toasts.dismiss(key: item.key)
-            shelf.retire(item.key, nowMs: Self.nowMs)
+            toasts.dismiss(key: key)
+            shelf.retire(key, nowMs: Self.nowMs)
         }
         onChange?()
         return firstError

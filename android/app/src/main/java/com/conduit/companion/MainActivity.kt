@@ -163,7 +163,6 @@ class MainActivity : ComponentActivity(), CompanionActions {
         applySystemBars(dark = true)
         DisplayMotion.enableTouchBoost(this)
         motion.boost()
-        val maxRefresh = DisplayMotion.maxRefreshRate(this)
         // R-76: no synchronous read here; the first status is shown once the pairing is loaded
         // (refreshAsync in onResume announces it), so nothing actionable renders as "unpaired".
         val prefs = ThemePrefs.get(this)
@@ -175,7 +174,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
                     window.setBackgroundDrawable(ColorDrawable(resolved.palette.surface.toArgb()))
                 }
                 CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalMotionBoost provides motionBoost) {
-                    status?.let { CompanionApp(it, resolved, prefs, this@MainActivity, maxRefresh) }
+                    status?.let { CompanionApp(it, resolved, prefs, this@MainActivity) }
                 }
             }
         }
@@ -222,7 +221,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
     private fun startRead(): Boolean {
         val app = applicationContext
         return BackgroundWork.tryExecute(statusReader) {
-            val next = runCatching { CompanionStatus.read(app) }.getOrNull()
+            val next = runCatching { CompanionStatus.read(app).copy(inputTried = inputTried) }.getOrNull()
             handler.post {
                 reads.finished()
                 // Equal values don't recompose (structural equality); Loading is never shown (R-76).
@@ -378,7 +377,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
                 permissionRouter.beforeLaunch(Manifest.permission.CAMERA)
                 requestCameraPermission.launch(Manifest.permission.CAMERA)
             }
-            AccessId.Input -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            AccessId.Input -> {
+                inputTried = true
+                tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
             AccessId.Nearby -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || BleBeacon.nearbyGranted(this)) {
                 openAppInfo()
             } else {
@@ -464,6 +466,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
     private fun tryStart(intent: Intent): Boolean = runCatching { startActivity(intent) }.isSuccess
 
     private companion object {
+        /** [CompanionStatus.inputTried]; kept while the app runs, also when Android makes this activity anew. */
+        @Volatile
+        var inputTried = false
+
         const val FALLBACK_REFRESH_MS = 5_000L
     }
 }

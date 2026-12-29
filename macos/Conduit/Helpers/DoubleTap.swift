@@ -335,6 +335,11 @@ public enum ScrcpyNotice: Equatable, Sendable {
     case inputRefused
     /// A click on the picture woke the phone (`scripts/scrcpy-home-click.patch`).
     case wokePhone
+    /// ⌘V or Ctrl+V with a file or a picture; the client did nothing with it (`HandOver`).
+    case pasted
+    /// Something is dragged over the window, or no longer. A drop ends it too.
+    case dragged(over: Bool)
+    case dropped(DroppedFile)
 
     /// Said once for a window. The switches are Xiaomi's and ColorOS'; other makers have none. Xiaomi's counts after a restart.
     public static let inputRefusedTitle = "The phone doesn't take clicks from here"
@@ -351,6 +356,10 @@ public enum ScrcpyNotice: Equatable, Sendable {
     public static func parse(line: String) -> ScrcpyNotice? {
         if line == "INFO: " + doubleClickMarker { return .doubleClick }
         if line == "INFO: Conduit: woke the phone" { return .wokePhone }
+        if line == "INFO: Conduit: paste" { return .pasted }
+        if line == "INFO: Conduit: drag over" { return .dragged(over: true) }
+        if line == "INFO: Conduit: drag end" { return .dragged(over: false) }
+        if let drop = DroppedFile.parse(line: line) { return .dropped(drop) }
         if line.hasPrefix("[server] ERROR: Capture/encoding error") { return .encoderFailed }
         if ["encoder '", "encoder type for "].contains(where: { line.hasPrefix("[server] ERROR: Video " + $0) })
             || line.hasPrefix("[server] ERROR: Could not create video encoder") { return .encoderMissing }

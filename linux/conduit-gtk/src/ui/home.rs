@@ -1,42 +1,45 @@
-//! Home, laid out as in the Mac app (`HomeView.swift`): the phone's name and how it is connected, Now
-//! Playing ([`crate::ui::now_playing`], across the top or tall at the side), six Quick Controls (the
-//! phone's own switches under "More"), Recent Alerts, and the Screenshot Handoff, Clipboard and
-//! Storage cards. [`layout`] holds where everything goes.
+//! Home: the phone's name and how it is connected, and below that one of three things ([`face`]): the guide for a new
+//! user, one card that leads back to a phone that is away, or the phone. That is Now Playing while something plays
+//! ([`crate::ui::now_playing`], across the top or tall at the side), six quick controls (the phone's own switches
+//! under "More"), recent alerts, and the cards for screenshots, the clipboard and storage. [`layout`] holds where
+//! everything goes.
 //!
-//! Every control is bound to live state and does what it says; controls that need something missing
-//! are disabled with a tooltip saying what. Ringer, Do Not Disturb and Screenshot use adb, so they
-//! need USB or the wireless adb bridge; without one they say so instead of failing.
+//! Every control does what it says. One that can't yet stays readable, names the next step and explains it on a click
+//! ([`tiles`]). PC Mode, the ringer, Do Not Disturb and Screenshot use adb: the cable, or the wireless bridge.
 //!
 //! Content (titles, artists, notification text) is shown, never logged.
 
+pub mod face;
 mod layout;
+mod tiles;
 
 use crate::client::error_text;
 use crate::design::icon::{self, sym};
-use crate::design::widgets::pixel::{self, HomeCard, PillButton, Role, Tile};
+use crate::design::widgets::pixel::{self, HomeCard, PillButton, Role, Tile, TileGrid};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::features::handoff::Handoff;
 use crate::features::mount::MountStatus;
 use crate::features::{self, notifications, policy, Features};
-use crate::scrcpy_ui::{self, Scrcpy, StreamRoute};
+use crate::scrcpy_ui::{self, Scrcpy};
 use crate::session;
-use crate::state::{ago, battery_line, state_label, Changes, NextStep, StateData};
+use crate::state::{Changes, StateData};
 use crate::ui::alerts::app_avatar;
 use crate::ui::now_playing::{self, NowPlaying, Shape};
-use crate::ui::{pairing, Ctx, Section};
-use crate::wireless_video::controller::Phase as Stream;
+use crate::ui::{pairing, phones, Ctx, Section};
 use adw::prelude::*;
 use conduit_adb::Serial;
-use conduit_ffi::{ActiveRoute, ConnState, NotificationItem, StorageInfo, TransportMode, WirelessStreamKind};
+use conduit_ffi::{ConnState, NotificationItem, StorageInfo, WirelessStreamKind};
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
+use face::{Face, Step};
 use gtk::{gdk, glib};
 use layout::{Alerts, Arrangement, Player};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tiles::{stream_line, Need, ON, OPENING};
 
 // MARK: Pure helpers (tested)
 
@@ -166,6 +169,25 @@ pub fn storage_line(s: &StorageInfo) -> String {
 
 // MARK: adb-backed phone controls (shared with Alerts)
 
+fn adb_need(ctx: &Ctx) -> Option<Need> {
+    if adb_available(ctx) {
+        None
+    } else if ctx.adb().is_none() {
+        Some(Need::Missing(NO_ADB.to_owned()))
+    } else {
+        Some(Need::of(&scrcpy_ui::get(ctx).wireless.status()))
+    }
+}
+
+fn pc_need(ctx: &Ctx) -> Option<Need> {
+    adb_need(ctx).or_else(|| scrcpy_ui::get(ctx).blocker().map(Need::Missing))
+}
+
+/// The next step for what goes through adb, in a few words, as on the tiles.
+pub fn adb_waits(ctx: &Ctx) -> Option<&'static str> {
+    pc_need(ctx).map(|n| n.line())
+}
+
 /// Whether an adb route to the paired phone exists right now (USB, or the verified wireless
 /// bridge), so volume, ringer, Do Not Disturb and Screenshot can work.
 pub fn adb_available(ctx: &Ctx) -> bool {
@@ -189,7 +211,7 @@ pub fn adb_target(ctx: &Ctx, create: bool) -> Option<(Rc<Scrcpy>, Arc<PhoneQuick
     Some((s, q, serial))
 }
 
-pub const ADB_HINT: &str = "Needs USB, or the wireless adb bridge (start Mirror over Wi-Fi once)";
+pub const ADB_HINT: &str = "Plug in the cable once. After that this also works over Wi-Fi.";
 
 /// The Alerts badge for a design run: the same count the Alerts page shows.
 pub fn demo_unread() -> u32 {
@@ -202,12 +224,10 @@ pub fn demo_unread() -> u32 {
 /// What a notice's button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fix {
-    /// Pair the active phone again (it refuses this computer's key).
-    PairAgain,
-    /// Ask the phone again without waiting for the next try.
-    TryNow,
     /// Settings, scrolled to the phone's permissions.
     Permissions,
+    /// Settings, scrolled to Screen over Wi-Fi.
+    Wireless,
 }
 
 /// One thing that needs the user. Shown only while it does.
@@ -218,22 +238,11 @@ pub struct Notice {
     pub action: Option<(&'static str, Fix)>,
 }
 
-/// What needs attention now, most important first. `alerts_blocked`: the phone reported that its
-/// notification listener is off.
+/// What needs attention while the phone is connected, most important first. `alerts_blocked`: the phone reported that
+/// its notification listener is off.
 pub fn notices(d: &StateData, alerts_blocked: bool) -> Vec<Notice> {
     let mut out = Vec::new();
     let mut add = |symbol, text: String, action| out.push(Notice { symbol, text, action });
-    if !d.is_active() {
-        if let Some(text) = d.problem_text().or_else(|| d.cable_note()).or_else(|| d.last_error.clone()) {
-            let action = match d.next_step() {
-                NextStep::PairAgain => Some(("Pair again", Fix::PairAgain)),
-                NextStep::TryNow => Some(("Try now", Fix::TryNow)),
-                _ => None,
-            };
-            add(sym::INFO, text, action);
-        }
-        return out;
-    }
     if let Some(note) = d.cable_note() {
         add(sym::USB, note, None);
     }
@@ -252,50 +261,6 @@ pub fn notices(d: &StateData, alerts_blocked: bool) -> Vec<Notice> {
         );
     }
     out
-}
-
-fn loading_line(d: &StateData) -> &'static str {
-    if d.keyring_asks {
-        "Your keyring is locked. Enter its password in the window that asks for it, maybe behind this one."
-    } else {
-        "Reading this computer's pairing…"
-    }
-}
-
-/// What the link is doing while it is not up (`None` when there is nothing to say). The phone
-/// pill in the window header names the phone, its route and its state on every page.
-pub fn link_line(d: &StateData, now_ms: i64) -> Option<String> {
-    let name = d.phone_name();
-    match phase(d) {
-        Phase::Live | Phase::NotPaired => None,
-        Phase::Loading => Some(loading_line(d).to_owned()),
-        Phase::Connecting if d.had_session => Some(format!("Reconnecting to {name}")),
-        Phase::Connecting => Some(match d.active_phone() {
-            Some(p) if p.nearby || p.on_cable => format!("Found {name}, connecting…"),
-            _ => format!("Looking for {name}…"),
-        }),
-        Phase::Offline => Some(match d.active_phone().and_then(|p| p.last_seen_ms) {
-            Some(t) => format!("{name} is not connected · last seen {}", ago(now_ms.saturating_sub(t))),
-            None => format!("{name} is not connected"),
-        }),
-    }
-}
-
-/// How to get the link up, for the current connection mode. `stopped`: the user (or a failure)
-/// ended the client, so nothing is looking for the phone.
-pub fn guide_text(mode: TransportMode, stopped: bool) -> &'static str {
-    match (mode, stopped) {
-        (_, true) => "Conduit is not looking for the phone. Connect starts it again.",
-        (TransportMode::Auto, _) => {
-            "Plug in the USB cable, or bring the phone onto the same Wi-Fi with Conduit open. It connects by itself."
-        }
-        (TransportMode::UsbOnly, _) => {
-            "The connection is set to USB only. Plug in the cable and allow USB debugging on the phone."
-        }
-        (TransportMode::WifiOnly, _) => {
-            "The connection is set to Wi-Fi only. Bring the phone onto the same Wi-Fi with Conduit open."
-        }
-    }
 }
 
 /// An alert's title and text as Home shows them: hidden content says so, a one-time code reads as it came
@@ -331,125 +296,29 @@ fn tilde(p: &Path, home: Option<&Path>) -> String {
 
 // MARK: The head of the page
 
-/// The phone's battery beside its route.
+/// What the head of Home says.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BatteryView {
-    pub charging: bool,
-    pub level: String,
-    /// "(USB) · 31.0 °C".
-    pub more: String,
+struct HeadView {
+    title: String,
+    status: String,
+    live: bool,
+    /// The name opens the phone's panel.
+    panel: bool,
 }
 
-/// What the head of Home says and offers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadView {
-    pub title: String,
-    pub status: String,
-    pub live: bool,
-    /// Icon and "USB · 3 ms".
-    pub route: Option<(&'static str, String)>,
-    /// That is a link through adb, not over a network.
-    pub over_adb: bool,
-    pub battery: Option<BatteryView>,
-    /// "Pair via QR", and how strongly it is offered.
-    pub pair: Option<Role>,
-    /// Connect / Disconnect: icon, word, role.
-    pub link: Option<(&'static str, String, Role)>,
-    /// More than one phone is paired: the name opens the switcher.
-    pub several: bool,
-}
-
-pub fn head_view(d: &StateData, now_ms: i64) -> HeadView {
+/// `lost` as in [`face::face`].
+fn head_view(d: &StateData, now_ms: i64, lost: Option<Duration>) -> HeadView {
     let ph = phase(d);
-    let live = ph == Phase::Live;
-    let title = match ph {
-        Phase::Loading => "No Device Connected".to_owned(),
-        Phase::NotPaired => "Welcome to Conduit".to_owned(),
-        _ => d.phone_name(),
-    };
-    let status = match ph {
-        Phase::Loading => loading_line(d).to_owned(),
-        Phase::NotPaired => "Your phone and this computer, together. No account, no server".to_owned(),
-        Phase::Live => match &d.session.peer {
-            Some(p) => match android_release(p.sdk_int) {
-                Some(r) => format!("Android {r}"),
-                None => format!("Android API {}", p.sdk_int),
-            },
-            None => "Connected".to_owned(),
-        },
-        Phase::Offline | Phase::Connecting => match d.problem_label() {
-            Some(p) => p.to_owned(),
-            None if ph == Phase::Connecting && !d.had_session && d.client_alive => state_label(d.session.state).to_owned(),
-            None => link_line(d, now_ms).unwrap_or_default(),
-        },
-    };
-    let running = live || ph == Phase::Connecting;
     HeadView {
-        title,
-        status,
-        live,
-        route: d.route_badge().map(|b| (d.route_symbol(), b)),
-        over_adb: matches!(d.session.route, ActiveRoute::Usb),
-        battery: d.telemetry.as_ref().filter(|_| live && !d.telemetry_stale).map(|t| {
-            let line = battery_line(&t.battery);
-            let (level, rest) = line.split_once(" · ").unwrap_or((&line, ""));
-            BatteryView {
-                charging: t.battery.is_charging,
-                level: level.to_owned(),
-                more: rest.trim_start_matches("Charging").trim_start_matches([' ', '·']).to_owned(),
-            }
-        }),
-        pair: match ph {
-            // The guide below has its own ways to pair.
-            Phase::Live | Phase::Loading | Phase::NotPaired => None,
-            _ => Some(Role::Tonal),
+        title: match ph {
+            Phase::Loading => "Conduit".to_owned(),
+            Phase::NotPaired => "Welcome to Conduit".to_owned(),
+            _ => d.phone_name(),
         },
-        link: match ph {
-            Phase::Loading | Phase::NotPaired => None,
-            _ if running => Some((sym::LINK_OFF, "Disconnect".to_owned(), Role::Tonal)),
-            _ => Some((sym::LINK, d.connect_label().to_owned(), Role::Primary)),
-        },
-        several: d.phones.len() > 1,
+        status: face::status_line(d, now_ms, lost),
+        live: ph == Phase::Live,
+        panel: d.is_paired(),
     }
-}
-
-/// The line under Mirror Screen and Phone Camera: what would carry the picture, or does. `wireless` is what the
-/// stream over the encrypted link does, while there is one. `air`: what carries that link ("Wi-Fi", "Ethernet").
-pub fn stream_line(wireless: Option<Stream>, running: bool, live: bool, usb: bool, adb: bool, air: &str) -> String {
-    match wireless {
-        Some(Stream::AwaitingConsent) => return "Allow on phone…".to_owned(),
-        Some(Stream::Starting) => return "Starting…".to_owned(),
-        Some(Stream::Reconnecting) => return "Reconnecting…".to_owned(),
-        Some(Stream::Streaming) => return format!("Encrypted {air} H.264 · live"),
-        Some(Stream::Idle) | None => {}
-    }
-    let route = match (usb, adb, live) {
-        (true, ..) => "USB scrcpy".to_owned(),
-        (_, true, _) => format!("Encrypted {air} scrcpy"),
-        (_, _, true) => format!("Encrypted {air} H.264"),
-        _ if running => return "Starting…".to_owned(),
-        _ => return "Connect your phone".to_owned(),
-    };
-    if running { format!("{route} · live") } else { route }
-}
-
-/// The line under PC Mode: its state, or the route it would take, or what a start still needs.
-pub fn pc_line(on: bool, starting: bool, live: bool, route: Option<StreamRoute>, needs_rearm: bool, air: &str) -> String {
-    match route {
-        Some(StreamRoute::Bridge) if !starting && !on => return format!("Encrypted {air} · desktop window"),
-        _ if starting => "Starting…",
-        _ if on => "Virtual display active",
-        Some(_) => "USB · desktop window",
-        None if needs_rearm => "Phone restarted · re-arm with the cable once",
-        None if live => "Arm Wireless scrcpy, or connect a cable",
-        None => "Connect your phone",
-    }
-    .to_owned()
-}
-
-/// "2 active", or how many there are; `more`: with those behind "More".
-pub fn controls_text(active: usize, more: bool) -> String {
-    if active > 0 { format!("{active} active") } else { format!("{} controls", if more { 9 } else { 6 }) }
 }
 
 // MARK: The page
@@ -476,41 +345,41 @@ struct Home {
     demo: bool,
     // Head.
     title: gtk::Label,
-    switcher: gtk::Button,
+    name: gtk::MenuButton,
+    name_mark: gtk::Widget,
     dot: gtk::Box,
     status: gtk::Label,
-    route: gtk::Box,
-    route_icon: gtk::Widget,
-    route_text: gtk::Label,
-    battery: gtk::Box,
-    batt_icon: gtk::Widget,
-    batt_level: gtk::Label,
-    batt_more: gtk::Label,
     batt_trend: Cell<Option<BatteryTrend>>,
-    pair_qr: PillButton,
-    link: PillButton,
     gear: gtk::Button,
-    /// What needs attention, most important first (hidden when nothing does).
+    /// What needs attention, most important first (out when nothing does).
     notices: gtk::Box,
+    notices_slide: gtk::Revealer,
     shown_notices: RefCell<Vec<Notice>>,
     media: Rc<NowPlaying>,
     place: Rc<Dashboard>,
     /// Stands in the dashboard's place until a phone is paired.
     guide: gtk::Widget,
+    away: Away,
+    /// The card after a pairing.
+    setup: gtk::Box,
+    shown_face: Cell<Option<Face>>,
+    /// When the running connection broke off.
+    lost: Cell<Option<Instant>>,
     // Quick controls.
-    count: gtk::Label,
-    t_mount: Tile,
     t_mirror: Tile,
     t_pc: Tile,
     t_camera: Tile,
-    t_ring: Tile,
     t_send: Tile,
+    t_mount: Tile,
+    t_ring: Tile,
+    /// The folder is opened once it is there: a click asked to see it.
+    open_mount: Cell<bool>,
     /// Those the Mac has elsewhere, shown by "More".
     t_shot: Tile,
     t_ringer: Tile,
     t_dnd: Tile,
     more: gtk::Button,
-    more_tiles: gtk::FlowBox,
+    more_slide: gtk::Revealer,
     dnd: Cell<Option<bool>>,
     /// The phone could be asked over adb when this was last drawn.
     had_adb: Cell<bool>,
@@ -521,8 +390,8 @@ struct Home {
     c_shots: HomeCard,
     shots_on: gtk::Switch,
     c_clip: HomeCard,
-    clip_push: gtk::Button,
-    clip_pull: gtk::Button,
+    clip_send: gtk::Button,
+    clip_get: gtk::Button,
     clip_recent: gtk::Button,
     c_store: HomeCard,
     store_open: gtk::Button,
@@ -543,6 +412,57 @@ struct Home {
     hooked_scrcpy: Cell<bool>,
 }
 
+/// What Home shows while the phone is away.
+struct Away {
+    root: gtk::Box,
+    card: gtk::Widget,
+    title: gtk::Label,
+    text: gtk::Label,
+    step: PillButton,
+    clips: Tile,
+    activity: Tile,
+}
+
+impl Away {
+    fn new() -> (Away, TileGrid) {
+        let line = |classes: &[&str]| {
+            let l = text("", classes);
+            l.set_wrap(true);
+            l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            l
+        };
+        let title = line(&["cg-section-title", "cg-ink"]);
+        title.set_accessible_role(gtk::AccessibleRole::Heading);
+        let words = line(&["cg-body", "cg-ink-muted"]);
+        words.set_max_width_chars(64);
+        let step = PillButton::new("", "Try now", Role::Primary);
+        step.button.set_halign(gtk::Align::Start);
+        step.button.set_margin_top(10);
+        let col = vbox(4);
+        col.set_hexpand(true);
+        col.append(&title);
+        col.append(&words);
+        col.append(&step.button);
+        let row = hbox(14);
+        row.add_css_class("px-card");
+        let mark = pixel::circle(sym::PHONE, 40, 20, false).0;
+        mark.set_valign(gtk::Align::Start);
+        row.append(&mark);
+        row.append(&col);
+        let card = pixel::card(&row, pixel::CARD_RADIUS);
+        let clips = Tile::new("history", "Recent clips");
+        clips.set(false, true, "What was copied in the last hour", None);
+        let activity = Tile::new("list_alt", "Activity");
+        activity.set(false, true, "Files sent, calls and more", None);
+        let grid = TileGrid::new(&[&clips, &activity], 2);
+        let root = vbox(layout::SECTION_SPACING as i32);
+        root.append(&card);
+        root.append(&grid.root);
+        root.set_visible(false);
+        (Away { root, card: card.upcast(), title, text: words, step, clips, activity }, grid)
+    }
+}
+
 fn hbox(gap: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, gap)
 }
@@ -554,109 +474,93 @@ fn vbox(gap: i32) -> gtk::Box {
 pub fn build(ctx: &Ctx) -> gtk::Widget {
     let f = features::start(ctx);
 
-    // ---- Head: the phone, how it is connected, and what to do about it ----
+    // ---- Head: the phone and how it is connected ----
     let title = text("", &["cg-hero-title", "cg-ink"]);
+    title.set_wrap(true);
+    title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    title.set_lines(2);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     title.set_accessible_role(gtk::AccessibleRole::Heading);
-    let switcher = pixel::round_button("expand_more", 18, "Switch phone (Ctrl+P)");
-    switcher.add_css_class("px-head");
-    let name = hbox(8);
-    name.append(&title);
-    name.append(&switcher);
+    let name_mark = icon::icon("expand_more", 18, false);
+    name_mark.set_valign(gtk::Align::Center);
+    let named = hbox(8);
+    named.append(&title);
+    named.append(&name_mark);
+    let name = gtk::MenuButton::new();
+    name.add_css_class("px-name");
+    name.set_halign(gtk::Align::Start);
+    name.set_child(Some(&named));
+    name.set_popover(Some(&phones::popover(ctx)));
     let dot = hbox(0);
     dot.add_css_class("cg-dot");
     dot.set_valign(gtk::Align::Center);
-    let status = text("", &["cg-body", "cg-ink-muted"]);
-    status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let route = hbox(5);
-    route.add_css_class("px-route");
-    route.set_valign(gtk::Align::Center);
-    let route_icon = icon::icon(sym::USB, 14, true);
-    let route_text = text("", &["cg-numeric"]);
-    route.append(&route_icon);
-    route.append(&route_text);
-    let battery = hbox(4);
-    battery.append(&text("·", &["cg-ink-muted"]));
-    let batt_icon = icon::icon(sym::BATTERY, 15, true);
-    batt_icon.add_css_class("px-ink-accent");
-    let batt_level = text("", &["cg-row-title", "cg-numeric", "cg-ink"]);
-    let batt_more = text("", &["cg-label", "cg-numeric", "cg-ink-muted"]);
-    battery.append(&batt_icon);
-    battery.append(&batt_level);
-    battery.append(&batt_more);
+    let status = text("", &["cg-body", "cg-numeric", "cg-ink-muted"]);
+    status.set_wrap(true);
     let line = hbox(10);
     line.append(&dot);
     line.append(&status);
-    line.append(&route);
-    line.append(&battery);
     let who = vbox(2);
     who.set_hexpand(true);
     who.set_valign(gtk::Align::Center);
     who.append(&name);
     who.append(&line);
-    let pair_qr = PillButton::new("qr_code_2", "Pair via QR", Role::Primary);
-    pair_qr.button.set_tooltip_text(Some("Show a QR code to pair your phone over encrypted Wi-Fi"));
-    let link = PillButton::new(sym::LINK, "Connect", Role::Primary);
     let gear = pixel::round_button(sym::SETTINGS, 19, "Settings (Ctrl+,)");
     gear.add_css_class("px-head");
-    let actions = hbox(12);
-    for b in [&pair_qr.button, &link.button, &gear] {
-        actions.append(b);
-    }
     let head = hbox(12);
     head.set_size_request(-1, layout::HEADER_HEIGHT as i32);
     head.append(&who);
-    head.append(&actions);
+    head.append(&gear);
 
     let notices = vbox(8);
-    notices.set_visible(false);
+    let notices_slide = pixel::slide(&notices);
     // Ongoing or ringing call (opt-in Call alerts); hidden otherwise.
     let call = f.calls.home_card();
 
     let media = NowPlaying::new(ctx, &f);
 
     // ---- Quick controls ----
-    let t_mount = Tile::new("folder_shared", "Mount in Files");
-    let t_mirror = Tile::new(sym::SCREEN, "Mirror Screen");
+    let t_mirror = Tile::new(sym::PHONE, "Phone screen");
     let t_pc = Tile::new(sym::DESKTOP, "PC Mode");
-    let t_camera = Tile::new(sym::CAMERA, "Phone Camera");
-    let t_ring = Tile::new(sym::RING, "Ring Phone");
-    let t_send = Tile::new("upload_file", "Send to Phone");
+    let t_camera = Tile::new(sym::CAMERA, "Phone camera");
+    let t_send = Tile::new("upload_file", "Send to phone");
+    let t_mount = Tile::new("folder_shared", "Show in Files");
+    let t_ring = Tile::new(sym::RING, "Ring phone");
     let t_shot = Tile::new("screenshot", "Screenshot");
-    let t_ringer = Tile::new("vibration", "Ringer Mode");
+    let t_ringer = Tile::new("vibration", "Ringer");
     let t_dnd = Tile::new("do_not_disturb_on", "Do Not Disturb");
-    let tiles = pixel::tile_grid(&[&t_mount, &t_mirror, &t_pc, &t_camera, &t_ring, &t_send]);
-    let more_tiles = pixel::tile_grid(&[&t_shot, &t_ringer, &t_dnd]);
-    more_tiles.set_visible(false);
-    let count = text("", &["cg-label", "cg-numeric", "cg-ink-muted"]);
+    let tiles = TileGrid::new(&[&t_mirror, &t_pc, &t_camera, &t_send, &t_mount, &t_ring], 3);
+    let more_tiles = TileGrid::new(&[&t_shot, &t_ringer, &t_dnd], 3);
+    more_tiles.root.set_margin_top(12);
+    let more_slide = pixel::slide(&more_tiles.root);
     let more = pixel::link("More", false);
-    let quick_head = pixel::section_head("Quick Controls");
-    quick_head.append(&count);
-    quick_head.append(&text("·", &["cg-ink-muted"]));
+    let quick_head = pixel::section_head("Quick controls");
+    quick_head.set_margin_bottom(12);
     quick_head.append(&more);
-    let quick = vbox(12);
+    let quick = vbox(0);
     quick.set_hexpand(true);
     quick.append(&quick_head);
-    quick.append(&tiles);
-    quick.append(&more_tiles);
+    quick.append(&tiles.root);
+    quick.append(&more_slide);
 
     // ---- Cards ----
     let shots_on = crate::design::widgets::controls::pixel_switch();
-    set_accessible_label(&shots_on, "Screenshot Handoff", false);
-    let c_shots = HomeCard::new("screenshot", "Screenshot Handoff", &shots_on);
+    set_accessible_label(&shots_on, "Phone screenshots", false);
+    let c_shots = HomeCard::new("screenshot", "Phone screenshots", &shots_on);
     let pair = |a: &gtk::Button, b: &gtk::Button| {
         let r = hbox(8);
         r.append(a);
         r.append(b);
         r
     };
-    let clip_push = pixel::round_button("arrow_upward", 18, "Push: send this computer's clipboard to the phone");
-    let clip_pull = pixel::round_button("arrow_downward", 18, "Pull: copy the phone's clipboard to this computer");
-    let clip_recent = pixel::round_button("history", 18, "Recent Clips: what went over the clipboard in the last hour");
-    let clip_buttons = pair(&clip_push, &clip_pull);
+    let clip_send = PillButton::new("", "Send", Role::Surface).button;
+    set_accessible_label(&clip_send, "Send this computer's clipboard to the phone", true);
+    let clip_get = PillButton::new("", "Get", Role::Surface).button;
+    set_accessible_label(&clip_get, "Get the phone's clipboard", true);
+    let clip_recent = pixel::round_button("history", 18, "Recent clips");
+    let clip_buttons = pair(&clip_send, &clip_get);
     clip_buttons.append(&clip_recent);
     let c_clip = HomeCard::new(sym::CLIPBOARD, "Clipboard", &clip_buttons);
-    let store_open = pixel::round_button("open_in_new", 18, "Open the mounted phone storage in the file manager");
+    let store_open = pixel::round_button("open_in_new", 18, "Open the phone's folder");
     let store_browse = pixel::round_button(sym::FILES, 18, "Browse the phone's files");
     let c_store = HomeCard::new("storage", "Storage", &pair(&store_open, &store_browse));
 
@@ -664,7 +568,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let see_all = pixel::link("See all", false);
     let see_dot = text("·", &["cg-ink-muted"]);
     let clear_all = pixel::link("Clear all", true);
-    let alerts_head = pixel::section_head("Recent Alerts");
+    let alerts_head = pixel::section_head("Recent alerts");
     alerts_head.append(&see_all);
     alerts_head.append(&see_dot);
     alerts_head.append(&clear_all);
@@ -677,13 +581,19 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 
     // ---- Layout ----
     let gap = layout::SECTION_SPACING as i32;
-    let body = vbox(gap);
+    let body = vbox(0);
     body.set_margin_top(layout::TOP_PADDING as i32);
     body.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM);
     body.append(&head);
-    body.append(&notices);
+    // Each has the space above it inside, so nothing jumps when it slides.
+    notices.set_margin_top(gap);
+    body.append(&notices_slide);
+    call.set_margin_top(gap);
     body.append(&call);
-    body.append(&crate::ui::phone_ready::build(ctx));
+    let setup = crate::ui::phone_ready::build(ctx, gap);
+    let setup_room = vbox(0);
+    setup_room.append(&setup);
+    body.append(&setup_room);
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_vexpand(true);
@@ -702,9 +612,14 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     bin.set_size_request(360, 320);
     bin.set_child(Some(&over));
     let cards = [&c_shots.root, &c_clip.root, &c_store.root];
-    let place = Dashboard::new(ctx, &media, &body, &head, &quick, &tiles, &more_tiles, &alerts, cards);
+    let (away, away_tiles) = Away::new();
+    let place = Dashboard::new(ctx, &media, &body, &quick, [tiles, more_tiles, away_tiles], &alerts, cards);
     place.follow(&bin, &scroll);
     let guide = crate::ui::first_steps::build(ctx);
+    for w in [place.root.upcast_ref::<gtk::Widget>(), away.root.upcast_ref(), &guide] {
+        w.set_margin_top(gap);
+    }
+    body.append(&away.root);
     body.append(&guide);
 
     let home = Rc::new(Home {
@@ -713,37 +628,34 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         f: Rc::clone(&f),
         demo: crate::design::demo::enabled(),
         title,
-        switcher,
+        name,
+        name_mark,
         dot,
         status,
-        route,
-        route_icon,
-        route_text,
-        battery,
-        batt_icon,
-        batt_level,
-        batt_more,
         batt_trend: Cell::new(None),
-        pair_qr,
-        link,
         gear,
         notices,
+        notices_slide,
         shown_notices: RefCell::default(),
         media,
         place,
         guide,
-        count,
-        t_mount,
+        away,
+        setup: setup_room,
+        shown_face: Cell::new(None),
+        lost: Cell::new(None),
         t_mirror,
         t_pc,
         t_camera,
-        t_ring,
         t_send,
+        t_mount,
+        t_ring,
+        open_mount: Cell::new(false),
         t_shot,
         t_ringer,
         t_dnd,
         more,
-        more_tiles,
+        more_slide,
         dnd: Cell::new(None),
         had_adb: Cell::new(false),
         ringer: RefCell::new(None),
@@ -751,8 +663,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         c_shots,
         shots_on,
         c_clip,
-        clip_push,
-        clip_pull,
+        clip_send,
+        clip_get,
         clip_recent,
         c_store,
         store_open,
@@ -829,20 +741,34 @@ impl Home {
                 }
             });
         };
-        go(&self.switcher, |h| h.ctx.run_surface(crate::ui::SurfaceCommand::PhoneSwitcher));
-        go(&self.pair_qr.button, |h| pairing::present_qr(&h.ctx));
-        go(&self.link.button, |h| session::toggle_connection(&h.ctx));
         go(&self.gear, |h| h.ctx.navigate(Section::Settings));
-
-        go(&self.t_mount.button, |h| {
-            if h.f.mount.mountpoint().is_some() {
-                h.f.mount.unmount_by_user();
-            } else {
-                h.f.mount.mount();
+        go(&self.away.step.button, |h| match h.ctx.state.with(face::away).and_then(|a| a.button) {
+            Some((_, Step::Connect)) => session::toggle_connection(&h.ctx),
+            Some((_, Step::TryNow)) => session::try_now(&h.ctx),
+            Some((_, Step::PairAgain)) => {
+                if let Some(p) = h.ctx.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone())) {
+                    pairing::present_again(&h.ctx, &p);
+                }
             }
+            None => {}
         });
+        go(&self.away.clips.button, |h| crate::ui::recent_clips::present(&h.ctx, &h.f.clipboard));
+        go(&self.away.activity.button, |h| h.ctx.navigate(Section::Activity));
+
         go(&self.t_mirror.button, |h| {
             scrcpy_ui::toggle_mirror(&h.ctx);
+            h.hook_scrcpy();
+            h.settle();
+        });
+        go(&self.t_pc.button, |h| {
+            if h.demo {
+                return crate::ui::window::show_mirror_page(&h.ctx, "pcmode");
+            }
+            let pc = &scrcpy_ui::get(&h.ctx).pcmode;
+            if let Some(need) = h.pc_need().filter(|_| !pc.is_active() && !pc.is_starting()) {
+                return h.explain(&need, "PC Mode");
+            }
+            pc.toggle();
             h.hook_scrcpy();
             h.settle();
         });
@@ -852,32 +778,34 @@ impl Home {
             h.hook_scrcpy();
             h.settle();
         });
-        go(&self.t_pc.button, |h| {
-            if h.demo {
-                return crate::ui::window::show_mirror_page(&h.ctx, "pcmode");
+        go(&self.t_send.button, |h| crate::ui::send_sheet::present(&h.ctx));
+        go(&self.t_mount.button, |h| {
+            if h.f.mount.mountpoint().is_some() {
+                h.f.mount.unmount_by_user();
+            } else if h.no_fuse() {
+                h.explain(&Need::Missing(NO_FUSE.to_owned()), "The phone's folder");
+            } else {
+                h.open_mount.set(true);
+                h.f.mount.mount();
             }
-            scrcpy_ui::get(&h.ctx).pcmode.toggle();
-            h.hook_scrcpy();
-            h.settle();
         });
         go(&self.t_ring.button, |h| session::toggle_ring(&h.ctx));
-        go(&self.t_send.button, |h| crate::ui::send_sheet::present(&h.ctx));
         go(&self.t_shot.button, Home::screenshot);
         go(&self.t_ringer.button, Home::cycle_ringer);
         go(&self.t_dnd.button, Home::toggle_dnd);
         go(&self.more, |h| {
-            let on = !h.more_tiles.is_visible();
-            h.more_tiles.set_visible(on);
+            let on = !h.more_slide.reveals_child();
+            pixel::set_open(&h.more_slide, on);
             h.more.set_label(if on { "Less" } else { "More" });
-            h.place.arrange();
+            h.render_notices();
             h.render_controls();
             if on {
                 h.read_dnd();
             }
         });
 
-        go(&self.clip_push, |h| h.f.clipboard.push_to_phone());
-        go(&self.clip_pull, |h| h.f.clipboard.pull_from_phone());
+        go(&self.clip_send, |h| h.f.clipboard.push_to_phone());
+        go(&self.clip_get, |h| h.f.clipboard.pull_from_phone());
         go(&self.clip_recent, |h| crate::ui::recent_clips::present(&h.ctx, &h.f.clipboard));
         go(&self.store_browse, |h| h.ctx.navigate(Section::Files));
         go(&self.store_open, |h| {
@@ -894,7 +822,7 @@ impl Home {
             });
         }
         go(&self.see_all, |h| h.ctx.navigate(Section::Alerts));
-        go(&self.clear_all, |h| h.f.notifications.clear_all());
+        go(&self.clear_all, |h| h.f.notifications.clear_all_undoable());
 
         // Live sources.
         if self.demo {
@@ -928,10 +856,22 @@ impl Home {
                 h.storage_at.set(0);
                 h.dnd.set(None);
                 h.ringer.replace(None);
+                h.lost.set((!active).then(Instant::now));
                 if !active {
                     h.media.forget();
+                    let weak = Rc::downgrade(&h);
+                    glib::timeout_add_local_once(face::SHORT_LOSS, move || {
+                        if let Some(h) = weak.upgrade() {
+                            h.schedule();
+                        }
+                    });
                 }
             }
+            if phase(d) == Phase::Offline {
+                // Ended on purpose: it is not on its way back.
+                h.lost.set(None);
+            }
+            h.media.keep(h.lost.get().is_some());
             if ch.contains(Changes::TELEMETRY) {
                 if let Some(t) = d.telemetry.as_ref().filter(|_| active && !d.telemetry_stale) {
                     let b = &t.battery;
@@ -949,7 +889,6 @@ impl Home {
             &self.f.notifications.changed,
             &self.f.clipboard.changed,
             &self.f.handoff.changed,
-            &self.f.mount.changed,
             &self.f.phone_sound.changed,
         ] {
             let weak = Rc::downgrade(self);
@@ -959,6 +898,16 @@ impl Home {
                 }
             });
         }
+        let weak = Rc::downgrade(self);
+        self.f.mount.changed.add(move || {
+            let Some(h) = weak.upgrade() else { return };
+            if h.f.mount.status() != MountStatus::Mounting && h.open_mount.take() {
+                if let Some(at) = h.f.mount.mountpoint() {
+                    h.f.handoff.open_local(&at, false);
+                }
+            }
+            h.schedule();
+        });
         // An app icon arrived: the rows are rebuilt with it.
         let weak = Rc::downgrade(self);
         self.f.notifications.icons_changed.add(move || {
@@ -1031,13 +980,50 @@ impl Home {
         self.demo || self.ctx.state.with(|d| d.is_active())
     }
 
+    /// What Screenshot, the ringer and Do Not Disturb wait for.
+    fn adb_need(&self) -> Option<Need> {
+        adb_need(&self.ctx).filter(|_| !self.demo)
+    }
+
+    fn pc_need(&self) -> Option<Need> {
+        pc_need(&self.ctx).filter(|_| !self.demo)
+    }
+
+    fn no_fuse(&self) -> bool {
+        self.ctx.state.with(|d| d.caps.as_ref().is_some_and(|c| !c.fuse))
+    }
+
     // MARK: Actions
 
+    /// What `what` waits for, and how to get it.
+    fn explain(&self, need: &Need, what: &str) {
+        let (title, words) = need.explain(what);
+        let alert = adw::AlertDialog::new(Some(&title), Some(&words));
+        alert.add_response("close", "Close");
+        alert.set_close_response("close");
+        if need.in_settings() {
+            alert.add_response("settings", "Open Settings");
+            alert.set_response_appearance("settings", adw::ResponseAppearance::Suggested);
+            let ctx = self.ctx.clone();
+            alert.connect_response(Some("settings"), move |_, _| crate::ui::settings::show_category(&ctx, "wireless"));
+        }
+        alert.present(self.ctx.front_window().as_ref());
+    }
+
+    /// The runner of a quick action, else says what it waits for.
+    fn quick(&self, what: &str) -> Option<(Rc<Scrcpy>, Arc<PhoneQuickActions>, Serial)> {
+        let target = adb_target(&self.ctx, true);
+        if target.is_none() {
+            self.explain(&self.adb_need().unwrap_or(Need::Cable), what);
+        }
+        target
+    }
+
     fn screenshot(self: &Rc<Self>) {
-        let Some((_, q, serial)) = adb_target(&self.ctx, true) else {
-            self.ctx.toast(ADB_HINT);
+        if self.shot_busy.get() {
             return;
-        };
+        }
+        let Some((_, q, serial)) = self.quick("Screenshot") else { return };
         self.shot_busy.set(true);
         self.render_controls();
         let weak = Rc::downgrade(self);
@@ -1072,10 +1058,7 @@ impl Home {
     }
 
     fn cycle_ringer(self: &Rc<Self>) {
-        let Some((_, q, serial)) = adb_target(&self.ctx, true) else {
-            self.ctx.toast(ADB_HINT);
-            return;
-        };
+        let Some((_, q, serial)) = self.quick("The ringer") else { return };
         let weak = Rc::downgrade(self);
         self.ctx.hub.spawn(async move { q.cycle_ringer(&serial).await }, move |r| {
             let Some(h) = weak.upgrade() else { return };
@@ -1111,13 +1094,10 @@ impl Home {
     }
 
     fn toggle_dnd(self: &Rc<Self>) {
-        let Some((s, q, serial)) = adb_target(&self.ctx, true) else {
-            self.ctx.toast(ADB_HINT);
-            return;
-        };
+        let Some((s, q, serial)) = self.quick("Do Not Disturb") else { return };
         let link = s.pcmode.link_context(&serial);
         let weak = Rc::downgrade(self);
-        self.t_dnd.button.set_sensitive(false);
+        self.t_dnd.set(false, true, "Asking the phone…", None);
         self.ctx.hub.spawn(
             async move {
                 let r = q.toggle_system(&serial, SystemToggle::DoNotDisturb, link).await;
@@ -1170,109 +1150,125 @@ impl Home {
 
     fn render(self: &Rc<Self>) {
         self.syncing.set(true);
-        let new = !self.demo && self.ctx.state.with(|d| phase(d) == Phase::NotPaired);
-        self.guide.set_visible(new);
-        self.place.root.set_visible(!new);
-        self.render_head();
+        let lost = self.lost.get().map(|t| t.elapsed());
+        let face = if self.demo { Face::Connected } else { self.ctx.state.with(|d| face::face(d, lost)) };
+        self.show_face(face);
+        // One card leads back to a phone that is away, unless the setup goes on over the cable.
+        self.setup.set_visible(face != Face::Away || crate::ui::phone_ready::in_reach(&self.ctx));
+        self.render_head(lost);
+        match face {
+            Face::Guide => {}
+            Face::Away => {
+                self.media.keep(false);
+                self.render_away();
+            }
+            Face::Connected if self.live() => {
+                self.media.render();
+                self.render_controls();
+                self.render_cards();
+                self.render_alerts();
+            }
+            // A short loss: all of it stays as it was.
+            Face::Connected => {}
+        }
         self.render_notices();
-        self.media.render();
         self.place.arrange();
-        self.render_controls();
-        self.render_cards();
-        self.render_alerts();
         self.syncing.set(false);
         if self.live() && policy::now_ms() - self.storage_at.get() >= 60_000 {
             self.load_storage(false);
         }
     }
 
-    fn render_head(&self) {
-        let v = if self.demo {
-            HeadView {
-                title: crate::design::demo::DEVICE_NAME.to_owned(),
-                status: "Android 16 · sample".to_owned(),
-                live: true,
-                route: Some((sym::USB, "USB · 3 ms".to_owned())),
-                over_adb: true,
-                battery: Some(BatteryView { charging: true, level: "82%".into(), more: "(USB) · 31.0 °C".into() }),
-                pair: None,
-                link: Some((sym::LINK_OFF, "Disconnect".to_owned(), Role::Tonal)),
-                several: false,
+    fn show_face(&self, face: Face) {
+        let was = self.shown_face.replace(Some(face));
+        if was == Some(face) {
+            return;
+        }
+        for (w, on) in [
+            (&self.guide, face == Face::Guide),
+            (self.away.root.upcast_ref(), face == Face::Away),
+            (self.place.root.upcast_ref(), face == Face::Connected),
+        ] {
+            w.set_visible(on);
+            if on && was.is_some() {
+                crate::design::motion::enter(w, Duration::ZERO);
             }
-        } else {
-            self.ctx.state.with(|d| head_view(d, policy::now_ms()))
-        };
-        self.title.set_text(&v.title);
-        self.title.set_tooltip_text(Some(&v.title));
-        self.switcher.set_visible(v.several);
-        pixel::toggle_class(&self.dot, "cg-route-usb", v.live);
-        pixel::toggle_class(&self.dot, "cg-offline", !v.live);
-        self.status.set_text(&v.status);
-        // How to get it connected, when nothing below says so already.
-        let help = (!v.live && !self.demo).then(|| {
-            self.ctx.state.with(|d| {
-                let stopped = !d.client_alive || d.session.state == ConnState::Disconnected;
-                d.is_paired().then(|| guide_text(d.transport_mode, stopped))
-            })
-        });
-        self.status.set_tooltip_text(Some(help.flatten().unwrap_or(&v.status)));
-        self.route.set_visible(v.route.is_some());
-        if let Some((symbol, badge)) = &v.route {
-            icon::set_symbol(&self.route_icon, symbol);
-            self.route_text.set_text(badge);
-            self.route.set_tooltip_text(Some(if v.over_adb {
-                "USB tunnel via adb forward"
-            } else {
-                "Encrypted network tunnel (Protocol v3 PFS + AEAD)"
-            }));
-        }
-        self.battery.set_visible(v.battery.is_some());
-        if let Some(b) = &v.battery {
-            icon::set_symbol(&self.batt_icon, if b.charging { "battery_charging_full" } else { sym::BATTERY });
-            self.batt_level.set_text(&b.level);
-            self.batt_more.set_text(&b.more);
-            let est = self.batt_trend.get().and_then(|t| t.estimate());
-            self.battery.set_tooltip_text(Some(est.as_deref().unwrap_or("The phone's battery")));
-        }
-        self.pair_qr.button.set_visible(v.pair.is_some());
-        if let Some(role) = v.pair {
-            self.pair_qr.set("qr_code_2", "Pair via QR", role);
-        }
-        self.link.button.set_visible(v.link.is_some());
-        if let Some((symbol, word, role)) = &v.link {
-            self.link.set(symbol, word, *role);
         }
     }
 
-    fn render_notices(self: &Rc<Self>) {
-        let next = if self.demo {
-            Vec::new()
+    fn render_away(&self) {
+        let v = self.ctx.state.with(face::away);
+        self.away.card.set_visible(v.is_some());
+        let Some(v) = v else { return };
+        self.away.title.set_text(&v.title);
+        self.away.text.set_text(&v.text);
+        self.away.step.button.set_visible(v.button.is_some());
+        if let Some((word, _)) = v.button {
+            self.away.step.set("", word, Role::Primary);
+        }
+    }
+
+    fn render_head(&self, lost: Option<Duration>) {
+        let v = if self.demo {
+            HeadView {
+                title: crate::design::demo::DEVICE_NAME.to_owned(),
+                status: "Connected by cable · 82%, charging".to_owned(),
+                live: true,
+                panel: true,
+            }
         } else {
-            // Notification access has its own line under Recent Alerts.
-            let mut n = self.ctx.state.with(|d| notices(d, false));
-            n.extend(self.f.phone_sound.problem().map(|text| Notice { symbol: sym::INFO, text, action: None }));
-            n
+            self.ctx.state.with(|d| head_view(d, policy::now_ms(), lost))
         };
+        self.title.set_text(&v.title);
+        self.name.set_sensitive(v.panel);
+        self.name_mark.set_visible(v.panel);
+        let said = if v.panel { format!("{}. Phones and connection", v.title) } else { v.title.clone() };
+        set_accessible_label(&self.name, &said, false);
+        pixel::toggle_class(&self.dot, "cg-route-usb", v.live);
+        pixel::toggle_class(&self.dot, "cg-offline", !v.live);
+        self.dot.set_visible(v.panel);
+        self.status.set_text(&v.status);
+        let left = self.batt_trend.get().filter(|_| v.live).and_then(|t| t.estimate());
+        self.status.set_tooltip_text(left.as_deref());
+    }
+
+    fn render_notices(self: &Rc<Self>) {
+        let live = !self.demo && self.live();
+        let mut next = Vec::new();
+        if live {
+            // Notification access has its own line under Recent alerts.
+            next = self.ctx.state.with(|d| notices(d, false));
+            next.extend(self.f.phone_sound.problem().map(|text| Notice { symbol: sym::INFO, text, action: None }));
+            // One tile says it by itself; for all of them the sentence stands above.
+            if let Some(need) = self.adb_need().filter(|_| self.more_slide.reveals_child()) {
+                let action = need.in_settings().then_some(("Open Settings", Fix::Wireless));
+                let text = need.notice(&phones::listed(&["PC Mode", "Screenshot", "Ringer", "Do Not Disturb"]));
+                next.extend(text.map(|text| Notice { symbol: sym::USB, text, action }));
+            }
+        } else if self.shown_face.get() == Some(Face::Connected) && !self.demo {
+            return;
+        }
         if *self.shown_notices.borrow() == next {
             return;
         }
+        pixel::set_open(&self.notices_slide, !next.is_empty());
+        if next.is_empty() {
+            // They go with the slide.
+            self.shown_notices.replace(next);
+            return;
+        }
         clear(&self.notices);
-        self.notices.set_visible(!next.is_empty());
         for n in &next {
             let row = pixel::banner(n.symbol, &n.text);
+            row.add_css_class("px-note");
             if let Some((title, fix)) = n.action {
                 let b = PillButton::new("", title, Role::Tonal).button;
                 let weak = Rc::downgrade(self);
                 b.connect_clicked(move |_| {
                     let Some(h) = weak.upgrade() else { return };
                     match fix {
-                        Fix::TryNow => session::try_now(&h.ctx),
                         Fix::Permissions => crate::ui::settings::show_category(&h.ctx, "permissions"),
-                        Fix::PairAgain => {
-                            if let Some(p) = h.ctx.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone())) {
-                                pairing::present_again(&h.ctx, &p);
-                            }
-                        }
+                        Fix::Wireless => crate::ui::settings::show_category(&h.ctx, "wireless"),
                     }
                 });
                 row.append(&b);
@@ -1282,64 +1278,50 @@ impl Home {
         self.shown_notices.replace(next);
     }
 
+    /// Only while the phone is connected.
     fn render_controls(self: &Rc<Self>) {
-        let live = self.live();
-        let paired = self.demo || self.ctx.state.with(|d| d.is_paired());
         let adb = !self.demo && adb_available(&self.ctx);
-        let usb = self.demo || (adb && self.ctx.phone_serial().is_some());
-        let (mirror_on, camera_on) = (mirror_on(), camera_on());
-        let scrcpy = scrcpy_ui::existing();
-        let pc_on = scrcpy.as_ref().is_some_and(|s| s.pcmode.is_active());
-        let pc_starting = scrcpy.as_ref().is_some_and(|s| s.pcmode.is_starting());
-        let pc_route = if self.demo {
-            Some(StreamRoute::Usb)
-        } else {
-            scrcpy.as_ref().and_then(|s| s.stream_target()).map(|t| StreamRoute::of(&t))
-        };
-        let pc_blocker = scrcpy.as_ref().and_then(|s| s.blocker()).filter(|_| !self.demo && !pc_on && !pc_starting);
-        let needs_rearm = scrcpy.as_ref().is_some_and(|s| s.wireless.status().needs_rearm());
-        // The screen and the camera need the encrypted link or an adb route.
-        let video = paired && (live || adb);
-        let ringing = live && self.ctx.state.with(|d| d.is_ringing());
-        let need_live = (!live).then_some("Connect the phone first");
-        let need_link = (!paired).then_some("Needs a paired phone").or((!video).then_some("Connect the phone first"));
+        let wireless =
+            |kind| crate::wireless_video::existing().filter(|v| v.is_active(kind)).map(|v| v.phase());
+
+        let on = mirror_on();
+        let opening = crate::mirror::is_screen_opening();
+        let line = stream_line(wireless(WirelessStreamKind::Mirror), on, on && opening, "See and use it here");
+        self.t_mirror.set(on, true, line, None);
+
+        let pc = scrcpy_ui::existing().filter(|_| !self.demo);
+        let (on, starting) = pc.map_or((false, false), |s| (s.pcmode.is_active(), s.pcmode.is_starting()));
+        let need = self.pc_need().filter(|_| !on && !starting);
+        self.t_pc.set_waiting(need.is_some());
+        self.t_pc.set(on || starting, true, match &need {
+            _ if starting => OPENING,
+            _ if on => ON,
+            Some(n) => n.line(),
+            None => "Phone apps on a desktop",
+        }, None);
+
+        let on = camera_on();
+        let line = stream_line(wireless(WirelessStreamKind::Camera), on, false, "As a picture or webcam");
+        self.t_camera.set(on, true, line, None);
+
+        let send = self.f.handoff.status().unwrap_or_else(|| "A file or a link".to_owned());
+        self.t_send.set(self.f.handoff.is_sending(), true, &send, None);
 
         let m = &self.f.mount;
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let (mounted, busy, line) = match m.status() {
-            MountStatus::Mounted(p) => (true, false, tilde(&p, home.as_deref())),
-            MountStatus::Mounting => (false, true, "Mounting…".to_owned()),
-            MountStatus::Unmounting => (false, true, "Ejecting…".to_owned()),
-            MountStatus::Unmounted => {
-                (false, false, m.error().unwrap_or_else(|| if live { "Ready to mount" } else { "Connect phone" }.to_owned()))
-            }
+        let (on, line, at) = match m.status() {
+            MountStatus::Mounted(p) => (true, "On, click to hide".to_owned(), Some(tilde(&p, home.as_deref()))),
+            MountStatus::Mounting => (false, OPENING.to_owned(), None),
+            MountStatus::Unmounting => (false, "Hiding…".to_owned(), None),
+            MountStatus::Unmounted if self.no_fuse() => (false, "Something is missing here".to_owned(), None),
+            MountStatus::Unmounted => (false, m.error().unwrap_or_else(|| "The phone as a folder".to_owned()), None),
         };
-        let no_fuse = self.ctx.state.with(|d| d.caps.as_ref().is_some_and(|c| !c.fuse));
-        self.t_mount.set_title(if mounted { "Mounted in Files" } else { "Mount in Files" });
-        self.t_mount.set(mounted, mounted || (live && !busy && !no_fuse), &line, no_fuse.then_some("FUSE is missing on this computer"));
-        let wireless =
-            |kind| crate::wireless_video::existing().filter(|v| v.is_active(kind)).map(|v| v.phase());
-        let air = self.ctx.state.with(|d| d.link_name());
-        let line = stream_line(wireless(WirelessStreamKind::Mirror), mirror_on, live, usb, adb, air);
-        self.t_mirror.set(mirror_on, video || mirror_on, &line, need_link.filter(|_| !mirror_on));
-        let line = stream_line(wireless(WirelessStreamKind::Camera), camera_on, live, usb, adb, air);
-        self.t_camera.set(camera_on, video || camera_on, &line, need_link.filter(|_| !camera_on));
-        self.t_pc.set(
-            pc_on || pc_starting,
-            pc_on || pc_starting || (paired && pc_blocker.is_none() && pc_route.is_some()),
-            &pc_line(pc_on, pc_starting, live, pc_route, needs_rearm, air),
-            if paired { pc_blocker.as_deref() } else { need_link },
-        );
-        self.t_ring.set_title(if ringing { "Ringing Phone" } else { "Ring Phone" });
-        self.t_ring.set(ringing, live, if ringing { "Tap to silence" } else { "Play alarm tone" }, need_live);
-        let sending = self.f.handoff.is_sending();
-        let can_send = self.demo || self.f.handoff.is_connected();
-        let send = self.f.handoff.status().unwrap_or_else(|| {
-            if can_send { "Link or file, or drop one here" } else { "Connect to send" }.to_owned()
-        });
-        self.t_send.set(sending, can_send, &send, None);
-        let active = [mounted, mirror_on, pc_on, camera_on, ringing].into_iter().filter(|on| *on).count();
-        self.count.set_text(&controls_text(active, self.more_tiles.is_visible()));
+        self.t_mount.set_waiting(!on && self.no_fuse());
+        self.t_mount.set(on, true, &line, at.as_deref());
+
+        let ringing = self.ctx.state.with(|d| d.is_ringing());
+        self.t_ring.set_title(if ringing { "Stop ringing" } else { "Ring phone" });
+        self.t_ring.set(ringing, true, if ringing { "The phone is ringing" } else { "Find it by its sound" }, None);
 
         // A cable or bridge that just came: read what the tiles show. Without one nothing is known.
         if self.had_adb.replace(adb) != adb && !self.demo {
@@ -1350,19 +1332,22 @@ impl Home {
                 self.ringer.replace(None);
             }
         }
-        let need_adb = (!adb).then_some(ADB_HINT);
+        let need = self.adb_need();
+        let words = |ready: &'static str| need.as_ref().map_or(ready, Need::line);
+        for t in [&self.t_shot, &self.t_ringer, &self.t_dnd] {
+            t.set_waiting(need.is_some());
+        }
         let shot = self.shot_busy.get();
-        self.t_shot.set(shot, live && adb && !shot, if shot { "Capturing…" } else { "Copy the phone's screen" }, need_adb);
-        let ringer = self.ringer.borrow().clone().unwrap_or_else(|| "Ring · Vibrate · Mute".to_owned());
-        self.t_ringer.set(false, live && adb, &ringer, need_adb);
+        self.t_shot.set(shot, true, if shot { "Taking it…" } else { words("Copy the phone's screen") }, None);
+        let ringer = self.ringer.borrow().clone();
+        self.t_ringer.set(false, true, ringer.as_deref().unwrap_or(words("Ring, vibrate or silent")), None);
         let dnd = self.dnd.get();
         self.t_dnd.set_symbol(if dnd == Some(true) { "do_not_disturb_on" } else { "do_not_disturb_off" });
-        let state = match dnd {
+        self.t_dnd.set(dnd == Some(true), true, match dnd {
             Some(true) => "On",
             Some(false) => "Off",
-            None => "On the phone",
-        };
-        self.t_dnd.set(dnd == Some(true), live && adb, state, need_adb);
+            None => words("Turn it on or off"),
+        }, None);
     }
 
     fn render_cards(&self) {
@@ -1375,9 +1360,9 @@ impl Home {
             self.shots_on.set_active(shots);
         }
         self.c_shots.set(shots, match (shots, copy) {
-            (true, true) => "Preview and auto-copy",
-            (true, false) => "Floating preview",
-            _ => "Show phone screenshots here",
+            (true, true) => "Appear here, ready to paste",
+            (true, false) => "Appear here",
+            _ => "Off",
         });
 
         let clip = &self.f.clipboard;
@@ -1387,14 +1372,14 @@ impl Home {
             if busy {
                 "Working…"
             } else if backend {
-                "Copy across once"
+                "Between the phone and here"
             } else {
                 "Install wl-clipboard (Wayland) or xclip (X11)"
             }
             .to_owned()
         }));
-        self.clip_push.set_sensitive(live && backend && !busy);
-        self.clip_pull.set_sensitive(live && !busy);
+        self.clip_send.set_sensitive(live && backend && !busy);
+        self.clip_get.set_sensitive(live && !busy);
 
         let storage = if self.demo {
             Some(Ok(StorageInfo { total_bytes: 128_000_000_000, used_bytes: 87_000_000_000, free_bytes: 41_000_000_000, all_files_access: true }))
@@ -1408,7 +1393,7 @@ impl Home {
             _ if live => "Loading…".to_owned(),
             _ => "Connect your phone".to_owned(),
         });
-        self.c_store.set_warning(known.filter(|s| !s.all_files_access).map(|_| "All Files Access is off"));
+        self.c_store.set_warning(known.filter(|s| !s.all_files_access).map(|_| "All files access is off"));
         self.c_store.set_progress(known.map(|s| s.used_bytes as f64 / s.total_bytes as f64));
         self.store_open.set_visible(self.f.mount.mountpoint().is_some());
     }
@@ -1462,7 +1447,9 @@ impl Home {
             return;
         }
         let lines = key.3.clone();
-        self.shown_alerts.replace(Some(key));
+        let before = self.shown_alerts.replace(Some(key));
+        // What came while the list stood here shows itself.
+        let is_new = |l: &AlertLine| before.as_ref().is_some_and(|b| b.3.iter().all(|o| o.key != l.key));
         clear(&self.alerts_box);
         let cards = row && !lines.is_empty();
         self.alerts_box.set_orientation(if cards { gtk::Orientation::Horizontal } else { gtk::Orientation::Vertical });
@@ -1490,13 +1477,17 @@ impl Home {
         }
         for l in &lines {
             let w = self.alert_row(l);
-            if cards {
+            let shown: gtk::Widget = if cards {
                 w.add_css_class("px-card");
                 w.add_css_class("px-alert");
-                self.alerts_box.append(&pixel::card(&w, pixel::CARD_RADIUS));
+                pixel::card(&w, pixel::CARD_RADIUS).upcast()
             } else {
                 w.add_css_class("px-row");
-                self.alerts_box.append(&w);
+                w.upcast()
+            };
+            self.alerts_box.append(&shown);
+            if is_new(l) {
+                crate::design::motion::enter(&shown, Duration::ZERO);
             }
         }
         if !cards {
@@ -1638,16 +1629,20 @@ fn clear(b: &gtk::Box) {
     }
 }
 
+const NO_ADB: &str = "Conduit needs adb for this. Install it: android-tools on Arch and Fedora, adb on Ubuntu.";
+const NO_FUSE: &str = "This computer needs FUSE for this. Install fuse3 and start Conduit again. Until then the phone's files are \
+                       under Files here.";
+
 /// Home's parts and where they stand now ([`Arrangement`]).
 struct Dashboard {
     ctx: Ctx,
     media: Rc<NowPlaying>,
     root: gtk::Box,
     page: gtk::Box,
-    head: gtk::Box,
     player: gtk::Box,
     quick: gtk::Box,
-    tiles: [gtk::FlowBox; 2],
+    /// Quick controls, those behind "More", and the two of a phone that is away.
+    tiles: [TileGrid; 3],
     alerts: gtk::Box,
     cards: gtk::Box,
     /// Two columns: the controls and cards, and the side column.
@@ -1675,15 +1670,12 @@ const NARROW_MARGIN: i32 = 16;
 const COLUMN_GAP: i32 = 20;
 
 impl Dashboard {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         ctx: &Ctx,
         media: &Rc<NowPlaying>,
         page: &gtk::Box,
-        head: &gtk::Box,
         quick: &gtk::Box,
-        tiles: &gtk::FlowBox,
-        more: &gtk::FlowBox,
+        tiles: [TileGrid; 3],
         alerts: &gtk::Box,
         cards: [&crate::design::GlassSurface; 3],
     ) -> Rc<Dashboard> {
@@ -1701,10 +1693,9 @@ impl Dashboard {
             media: Rc::clone(media),
             root: vbox(gap),
             page: page.clone(),
-            head: head.clone(),
             player,
             quick: quick.clone(),
-            tiles: [tiles.clone(), more.clone()],
+            tiles,
             alerts: alerts.clone(),
             cards: row,
             columns: hbox(COLUMN_GAP),
@@ -1776,13 +1767,13 @@ impl Dashboard {
         let margin = if step == 2 { NARROW_MARGIN } else { MARGIN };
         self.page.set_margin_start(margin);
         self.page.set_margin_end(margin);
-        let head = if step == 2 { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal };
-        self.head.set_orientation(head);
-        for t in &self.tiles {
-            let columns = if step == 2 { 1 } else { a.tile_columns };
-            t.set_min_children_per_line(columns);
-            t.set_max_children_per_line(columns);
-        }
+        let [quick, more, away] = &self.tiles;
+        let columns = if step == 2 { 1 } else { a.tile_columns as i32 };
+        quick.set_columns(columns);
+        more.set_columns(columns);
+        away.set_columns(columns.min(2));
+        // Nothing plays: no empty card, and in the side column the alerts move up.
+        self.player.set_visible(self.media.is_shown());
         let was = self.shown.replace(Some(a));
         let kind = |a: Arrangement| (a.player, a.alerts);
         let moved = was.map(kind) != Some(kind(a));
@@ -1844,8 +1835,6 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conduit_ffi::ConnectionProblem;
-
     use crate::state::PairedSummary;
 
     fn paired() -> StateData {
@@ -1859,10 +1848,6 @@ mod tests {
     fn phases_follow_state() {
         let mut d = StateData::default();
         assert_eq!(phase(&d), Phase::Loading);
-        assert!(head_view(&d, 0).status.starts_with("Reading"));
-        d.keyring_asks = true;
-        assert!(head_view(&d, 0).status.contains("Enter its password"));
-        assert_eq!(link_line(&d, 0), Some(head_view(&d, 0).status));
         d.paired = Some(None);
         assert_eq!(phase(&d), Phase::NotPaired);
         let mut d = paired();
@@ -1949,11 +1934,6 @@ mod tests {
     #[test]
     fn nothing_needs_attention_when_all_is_well() {
         assert_eq!(notices(&live(), false), vec![]);
-        // Still looking for the phone is not a problem either.
-        let mut d = paired();
-        d.client_alive = true;
-        d.session.state = ConnState::Connecting;
-        assert_eq!(notices(&d, false), vec![]);
     }
 
     #[test]
@@ -1969,47 +1949,15 @@ mod tests {
         });
         assert!(notices(&d, false)[0].text.starts_with("All files access is off"));
 
-        let mut d = paired();
-        d.client_alive = true;
-        d.session.state = ConnState::Reconnecting;
-        for (p, action) in [
-            (ConnectionProblem::PausedOnPhone, None),
-            (ConnectionProblem::ConnectionRefused, Some(("Try now", Fix::TryNow))),
-        ] {
-            d.session.problem = Some(p);
-            let n = notices(&d, true);
-            assert_eq!(n.iter().map(|n| n.action).collect::<Vec<_>>(), vec![action]);
-            assert!(n[0].text.contains("No QR code needed"));
-        }
-        d.session.problem = Some(ConnectionProblem::AuthRejected);
-        assert_eq!(notices(&d, true).iter().map(|n| n.action).collect::<Vec<_>>(), vec![Some(("Pair again", Fix::PairAgain))]);
     }
 
     #[test]
-    fn two_cables_are_explained_connected_or_not() {
-        for mut d in [live(), paired()] {
-            d.usb_cable = conduit_ffi::UsbCable::Several(2);
-            let n = notices(&d, false);
-            assert_eq!(n.len(), 1);
-            assert!(n[0].text.starts_with("Two phones are plugged in"), "{}", n[0].text);
-        }
-    }
-
-    #[test]
-    fn the_link_line_tells_first_contact_from_a_reconnect() {
+    fn two_cables_are_explained() {
         let mut d = live();
-        let line = |d: &StateData, now| link_line(d, now).unwrap_or_default();
-        assert_eq!(link_line(&d, 0), None);
-        d.session.state = ConnState::Reconnecting;
-        assert!(line(&d, 0).starts_with("Looking for "));
-        d.had_session = true;
-        assert!(line(&d, 0).starts_with("Reconnecting to "));
-        let mut d = paired();
-        assert!(line(&d, 0).ends_with(" is not connected"));
-        d.phones = vec![crate::state::PhoneInfo { peer_id: "p".into(), last_seen_ms: Some(0), ..Default::default() }];
-        assert!(line(&d, 2 * 3_600_000).ends_with("last seen 2 h ago"), "{}", line(&d, 2 * 3_600_000));
-        assert!(guide_text(TransportMode::UsbOnly, false).contains("USB only"));
-        assert!(guide_text(TransportMode::UsbOnly, true).contains("not looking"));
+        d.usb_cable = conduit_ffi::UsbCable::Several(2);
+        let n = notices(&d, false);
+        assert_eq!(n.len(), 1);
+        assert!(n[0].text.starts_with("Two phones are plugged in"), "{}", n[0].text);
     }
 
     #[test]
@@ -2039,67 +1987,16 @@ mod tests {
     }
 
     #[test]
-    fn the_head_offers_what_helps() {
+    fn the_head_names_the_phone_and_opens_its_panel() {
+        let head = |d: &StateData| {
+            let v = head_view(d, 0, None);
+            (v.title, v.live, v.panel)
+        };
+        assert_eq!(head(&StateData::default()), ("Conduit".to_owned(), false, false), "nobody knows yet");
         // A new user: the guide under the head has the buttons.
-        let v = head_view(&StateData { paired: Some(None), ..Default::default() }, 0);
-        assert_eq!((v.title.as_str(), v.pair, v.link), ("Welcome to Conduit", None, None));
-        assert_eq!(head_view(&StateData::default(), 0).title, "No Device Connected", "nobody knows yet");
-
-        let v = head_view(&paired(), 0);
-        assert_eq!((v.pair, v.live), (Some(Role::Tonal), false));
-        assert_eq!(v.link.map(|l| l.2), Some(Role::Primary));
-
-        let mut d = live();
-        d.latency_ms = Some(3);
-        let v = head_view(&d, 0);
-        assert_eq!((v.pair, v.route), (None, Some((sym::USB, "USB · 3 ms".to_owned()))));
-        assert_eq!(v.link.map(|l| (l.1, l.2)), Some(("Disconnect".to_owned(), Role::Tonal)));
-    }
-
-    #[test]
-    fn the_battery_reads_as_on_the_mac() {
-        let mut d = live();
-        let mut t = crate::state::empty_telemetry();
-        t.battery.level_pct = 82;
-        t.battery.is_charging = true;
-        t.battery.charge_source = conduit_ffi::ChargeSource::Usb;
-        t.battery.temp_tenths_c = 310;
-        d.telemetry = Some(t.clone());
-        let b = head_view(&d, 0).battery.unwrap();
-        assert_eq!((b.charging, b.level.as_str(), b.more.as_str()), (true, "82%", "(USB) · 31.0 °C"));
-        t.battery.is_charging = false;
-        d.telemetry = Some(t);
-        assert_eq!(head_view(&d, 0).battery.unwrap().more, "31.0 °C");
-        // A reading from before the link dropped is not shown as current.
-        d.telemetry_stale = true;
-        assert_eq!(head_view(&d, 0).battery, None);
-    }
-
-    #[test]
-    fn the_tiles_name_what_carries_the_picture() {
-        let line = |w, running, live, usb, adb| stream_line(w, running, live, usb, adb, "Wi-Fi");
-        assert_eq!(line(None, false, true, true, true), "USB scrcpy");
-        assert_eq!(line(None, true, true, true, true), "USB scrcpy · live");
-        assert_eq!(line(None, false, true, false, true), "Encrypted Wi-Fi scrcpy");
-        assert_eq!(line(None, true, true, false, false), "Encrypted Wi-Fi H.264 · live");
-        assert_eq!(line(None, false, false, false, false), "Connect your phone");
-        // The stream over the encrypted link says what it waits for.
-        assert_eq!(line(Some(Stream::AwaitingConsent), true, true, false, false), "Allow on phone…");
-        assert_eq!(line(Some(Stream::Streaming), true, true, true, true), "Encrypted Wi-Fi H.264 · live");
-
-        assert_eq!(stream_line(None, false, true, false, true, "Ethernet"), "Encrypted Ethernet scrcpy");
-
-        // PC Mode needs an adb route, so the in-app video link alone is not one.
-        let idle = |live, route, rearm| pc_line(false, false, live, route, rearm, "Wi-Fi");
-        assert_eq!(idle(true, Some(StreamRoute::Usb), false), "USB · desktop window");
-        assert_eq!(idle(true, Some(StreamRoute::Bridge), false), "Encrypted Wi-Fi · desktop window");
-        assert_eq!(idle(true, None, false), "Arm Wireless scrcpy, or connect a cable");
-        assert_eq!(idle(true, None, true), "Phone restarted · re-arm with the cable once");
-        assert_eq!(idle(false, None, false), "Connect your phone");
-        assert_eq!(pc_line(true, false, true, Some(StreamRoute::Bridge), false, "Wi-Fi"), "Virtual display active");
-        assert_eq!(pc_line(false, true, true, Some(StreamRoute::Bridge), false, "Wi-Fi"), "Starting…");
-        let counts = [controls_text(0, false), controls_text(0, true), controls_text(2, true)];
-        assert_eq!(counts, ["6 controls", "9 controls", "2 active"]);
+        assert_eq!(head(&StateData { paired: Some(None), ..Default::default() }), ("Welcome to Conduit".to_owned(), false, false));
+        assert_eq!(head(&paired()), ("V2437".to_owned(), false, true));
+        assert_eq!(head(&live()), ("V2437".to_owned(), true, true));
     }
 
     #[test]

@@ -111,7 +111,7 @@ impl Facts {
     fn chip(&self) -> (String, Health) {
         match self.missing() {
             _ if self.busy => ("Checking…".into(), Health::Unknown),
-            _ if !self.reachable => ("Phone offline".into(), Health::Unknown),
+            _ if !self.reachable => ("Not checked".into(), Health::Unknown),
             0 => ("All set".into(), Health::Ok),
             n => (format!("{n} to do"), Health::Unknown),
         }
@@ -124,7 +124,7 @@ impl Facts {
 
     fn detail(&self) -> &'static str {
         if !self.reachable {
-            "Connect the phone (USB, or Wi-Fi with Wireless scrcpy on) to check what it still needs."
+            "Connect the phone by cable, or turn on Screen over Wi-Fi, to check what it still needs."
         } else if self.missing() == 0 {
             "Everything Conduit needs is allowed. Nothing to do in the phone's settings."
         } else {
@@ -419,7 +419,7 @@ mod tests {
         let mut f = Facts { busy: true, ..Facts::default() };
         assert_eq!(f.chip().0, "Checking…");
         f.busy = false;
-        assert_eq!(f.chip().0, "Phone offline");
+        assert_eq!(f.chip().0, "Not checked");
         assert!(f.detail().starts_with("Connect the phone"));
         f.reachable = true;
         f.granted = Granted::from([(Grant::NotificationAccess, true), (Grant::ScreenWake, false), (Grant::ConduitInput, false)]);
