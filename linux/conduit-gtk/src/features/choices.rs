@@ -21,8 +21,8 @@ impl Choice {
     pub fn title(self) -> &'static str {
         match self {
             Choice::ClipboardSync => "Shared clipboard",
-            Choice::PhotoPopups => "Phone screenshots",
-            Choice::AutoCopy => "Copy screenshots by itself",
+            Choice::PhotoPopups => "Photos and screenshots",
+            Choice::AutoCopy => "Copy photos and screenshots by itself",
             Choice::FloatingAlerts => "Floating alerts",
             Choice::HideSensitive => "Hide sensitive apps",
         }

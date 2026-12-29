@@ -74,7 +74,7 @@ final class PhoneQuickActions {
             let png = await PhoneTaskClient.capturePNG(serial: serial, display: display, maxBytes: Self.maxScreenshotBytes)
             guard let self else { return }
             self.screenshotInFlight = false
-            if let png, clipboard.copyImageToPasteboard(mime: "image/png", bytes: png) {
+            if let png, await clipboard.copyImageToPasteboard(png) {
                 if let size = PngProbe.dimensions(of: png) {
                     self.environment.activity.record(.screenCopy(width: size.width, height: size.height, bytes: png.count))
                 }

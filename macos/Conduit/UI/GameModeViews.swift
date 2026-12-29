@@ -67,6 +67,7 @@ struct MirrorPreferencesSection: View {
     @ObservedObject var meter: StreamMeterController
     @ObservedObject var link: LinkQualityController
     @ObservedObject var mouse: TrueMouseController
+    @AppStorage(DefaultsKey.mirrorWhenAppOpens.rawValue) private var startsWithApp = false
     @AppStorage(DefaultsKey.mirrorStartOnOpen.rawValue) private var startsOnOpen = false
     @Environment(\.pixelPalette) private var palette
 
@@ -77,8 +78,10 @@ struct MirrorPreferencesSection: View {
                 .foregroundStyle(palette.onSurfaceVariant)
                 .accessibilityAddTraits(.isHeader)
             PixelSegmentedGroup {
+                row("Turn on Mirror when app opens", subtitle: "Open Conduit, and the phone's screen comes by itself once the phone is connected. Also after you log in, if Conduit opens then",
+                    icon: "smartphone", position: .first, isOn: $startsWithApp)
                 row("Start with the Mirror page", subtitle: "The phone's screen opens as soon as you go to that page",
-                    icon: "smartphone", position: .first, isOn: $startsOnOpen)
+                    icon: "open_in_new", position: .middle, isOn: $startsOnOpen)
                 row("Game controllers", subtitle: "One connected to this Mac also works on the phone while a window of the phone is in front. App windows, PC Mode and Flex Display need Android 15. Counts from a window's next start",
                     icon: "sports_esports", position: .middle, isOn: $gameMode.passesControllers)
                 if link.isAvailable {

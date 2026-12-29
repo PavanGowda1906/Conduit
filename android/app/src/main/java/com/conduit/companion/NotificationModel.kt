@@ -66,6 +66,8 @@ interface NotificationBackend {
     fun dismiss(key: String): Int
     /** Opens the notification as a tap would; NOT_FOUND / CONFLICT (no content intent) / GONE. */
     fun open(key: String): Int = Rpc.STATUS_UNAVAILABLE
+    /** The picture it carries, such as the sender's, as a small PNG; null when it has none. */
+    fun picture(key: String): ByteArray? = null
     fun clearAll(): Int
     fun permissions(): PermissionsState
 
@@ -174,6 +176,8 @@ object NotificationCodec {
     const val METHOD_DISMISS = "notif.dismiss"
     /** Fires the notification's content intent (a tap on it). Body: the key, as for [METHOD_DISMISS]. */
     const val METHOD_OPEN = "notif.open"
+    /** The picture an alert carries. Body: the key. Answer: a PNG up to [MAX_PICTURE_LEN], or NOT_FOUND. */
+    const val METHOD_PICTURE = "notif.picture"
     const val METHOD_CLEAR = "notif.clear"
     const val METHOD_PERMISSIONS = "sys.permissions"
 
@@ -192,6 +196,7 @@ object NotificationCodec {
     const val MAX_REPLY_LEN = 4096
     const val MAX_ACTIONS = 16
     const val MAX_LIST_LEN = 256
+    const val MAX_PICTURE_LEN = 96 * 1024
 
     private const val FLAG_ONGOING = 0x01
     private const val FLAG_SENSITIVE = 0x02

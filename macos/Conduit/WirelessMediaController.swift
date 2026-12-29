@@ -462,7 +462,7 @@ final class WirelessMediaController: ObservableObject {
             let png = await Task.detached(priority: .userInitiated) { Self.pngData(picture) }.value
             guard let self else { return }
             guard let png else { return self.setStatus("Could not capture the frame") }
-            _ = self.clipboard.copyImageToPasteboard(mime: "image/png", bytes: png)
+            _ = await self.clipboard.copyImageToPasteboard(png)
             if let url = Self.saveSnapshot(png) {
                 self.setStatus("Snapshot copied and saved as \(url.lastPathComponent)")
             } else {

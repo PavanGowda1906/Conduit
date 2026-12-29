@@ -453,7 +453,7 @@ final class PcModeController {
     func copyScreenshot(to clipboard: ClipboardController) async -> String? {
         guard let serial = sessionSerial, let display = displayId else { return "PC Mode is not running" }
         if let png = await Self.captureDisplayPNG(serial: serial, display: display),
-           clipboard.copyImageToPasteboard(mime: "image/png", bytes: png) {
+           await clipboard.copyImageToPasteboard(png) {
             return nil
         }
         // Fallback: the scrcpy window itself, through the macOS clipboard. Without Screen Recording
@@ -469,10 +469,10 @@ final class PcModeController {
             let pasteboard = NSPasteboard.general
             let before = pasteboard.changeCount
             if await MacWindowCapture.copyToPasteboard(windowID: window.windowID), pasteboard.changeCount != before {
-                if let png = pasteboard.data(forType: .png), clipboard.copyImageToPasteboard(mime: "image/png", bytes: png) {
+                if let png = pasteboard.data(forType: .png), await clipboard.copyImageToPasteboard(png) {
                     return nil
                 }
-                if let tiff = pasteboard.data(forType: .tiff), clipboard.copyImageToPasteboard(mime: "image/tiff", bytes: tiff) {
+                if let tiff = pasteboard.data(forType: .tiff), await clipboard.copyImageToPasteboard(tiff) {
                     return nil
                 }
             }

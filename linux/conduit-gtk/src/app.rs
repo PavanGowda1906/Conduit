@@ -299,8 +299,13 @@ impl Controller {
 
     fn present(&self, app: &adw::Application) {
         self.pending_hidden.set(false);
-        self.window(app).present();
+        let window = self.window(app);
+        let opens = !window.is_visible();
+        window.present();
         self.settle_visibility();
+        if opens {
+            crate::mirror::at_open::app_opened(&self.ctx);
+        }
     }
 
     fn start_hidden(&self, app: &adw::Application) {
@@ -308,6 +313,7 @@ impl Controller {
         let _ = self.window(app);
         self.pending_hidden.set(true);
         self.settle_visibility();
+        crate::mirror::at_open::app_opened(&self.ctx);
     }
 
     /// Once capabilities are known: a hidden start without a tray opens the window after all, and

@@ -17,7 +17,8 @@ use conduit_protocol::device::{
     METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET,
 };
 use conduit_protocol::notif::{
-    METHOD_NOTIF_ACTION, METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS,
+    METHOD_NOTIF_ACTION, METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_OPEN, METHOD_NOTIF_PICTURE,
+    METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS,
 };
 use conduit_protocol::rpc::{
     STATUS_BAD_REQUEST, STATUS_CONFLICT, STATUS_FORBIDDEN, STATUS_INSUFFICIENT_STORAGE, STATUS_INTERNAL,
@@ -74,6 +75,10 @@ pub struct PhoneState {
     pub actions: Vec<(String, u8)>,
     /// Keys of every `notif.dismiss`.
     pub dismissed: Vec<String>,
+    /// Keys of every `notif.open`.
+    pub opened: Vec<String>,
+    /// The picture every alert has (a PNG); none without one.
+    pub alert_picture: Option<Vec<u8>>,
     /// Every RPC method received, in order (method names only; never bodies).
     pub methods: Vec<String>,
 }
@@ -471,6 +476,20 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             }
             st.actions.push((key, index));
             Vec::new()
+        }
+        METHOD_NOTIF_OPEN | METHOD_NOTIF_PICTURE => {
+            let mut cur = b;
+            let key = take_string(&mut cur).ok_or(STATUS_BAD_REQUEST)?;
+            let mut st = lock(&shared.state);
+            if !st.notifications.iter().any(|n| n.key == key) {
+                return Err(STATUS_NOT_FOUND);
+            }
+            if req.method == METHOD_NOTIF_PICTURE {
+                st.alert_picture.clone().ok_or(STATUS_NOT_FOUND)?
+            } else {
+                st.opened.push(key);
+                Vec::new()
+            }
         }
         METHOD_NOTIF_DISMISS => {
             let mut cur = b;

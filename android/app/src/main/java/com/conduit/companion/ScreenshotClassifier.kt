@@ -27,6 +27,19 @@ data class ScreenshotCandidate(
 data class ScreenshotBaseline(val maxMediaId: Long, val enabledAtMs: Long)
 
 object ScreenshotClassifier {
+    /**
+     * The computer knows two kinds: PNG, and everything else (JPEG, HEIC, WebP), which it has to convert. An older
+     * Conduit there copies whatever is called PNG as it is, and nothing can paste a HEIC photo.
+     */
+    fun mimeForTheComputer(mime: String?, name: String): String = when {
+        mime == "image/png" || (mime == null && name.endsWith(".png", ignoreCase = true)) -> "image/png"
+        else -> "image/jpeg"
+    }
+
+    /** A photo's size as it is looked at: a phone held upright saves it lying down with a note to turn it. */
+    fun sizeAsSeen(width: Int, height: Int, degrees: Int): Pair<Int, Int> =
+        if (degrees % 180 == 0) width to height else height to width
+
     /** Clock granularity between `DATE_ADDED`/`DATE_TAKEN` and the wall clock, in milliseconds. */
     const val CLOCK_SLACK_MS = 2_000L
 

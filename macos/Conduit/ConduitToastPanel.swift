@@ -1,5 +1,6 @@
 import AppKit
 import ConduitHelpers
+import SwiftUI
 
 /// The shell every Conduit toast and preview panel shares (R-39): a non-activating, borderless
 /// floating panel with exactly one window-level `NSVisualEffectView` (rule 9), masked to a rounded
@@ -23,7 +24,7 @@ class ConduitToastPanel: NSPanel {
     private var lifetime = ToastLifetime()
     private let surface: PanelSurface
 
-    init(contentRect: NSRect, cornerRadius: CGFloat = 28) {
+    init(contentRect: NSRect, cornerRadius: CGFloat = ToastMetrics.radius) {
         let content = PanelHoverView()
         self.content = content
         surface = PanelSurface(content: content, cornerRadius: cornerRadius,
@@ -54,6 +55,66 @@ class ConduitToastPanel: NSPanel {
     func tint(_ palette: PixelPalette, pixel: CGFloat) -> CGColor {
         let opacity = LookStore.shared.panelGlass.map { CGFloat($0.recipe.floating) } ?? pixel
         return palette.nsSurfaceContainerHigh.withAlphaComponent(opacity).cgColor
+    }
+
+    // MARK: SwiftUI content
+
+    private var card: SizeReportingHostingView<AnyView>?
+    /// As large as what the card shows. The window can still be on its way there.
+    private(set) var cardSize = NSSize.zero
+    /// Puts the window where a card of the new size belongs. Without it the top edge stays.
+    var place: (() -> Void)?
+
+    /// Fills the panel with a card of its own width; the panel follows the card's height.
+    func show<V: View>(card view: V) {
+        let host = SizeReportingHostingView(rootView: AnyView(view.toastChrome()))
+        // The panel follows the card, never the other way round.
+        host.sizingOptions = [.intrinsicContentSize]
+        for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+            host.setContentHuggingPriority(.defaultLow, for: axis)
+            host.setContentCompressionResistancePriority(.defaultLow, for: axis)
+        }
+        host.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            host.topAnchor.constraint(equalTo: content.topAnchor),
+            host.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        card = host
+        host.onSizeChange = { [weak self] in
+            // SwiftUI is in the middle of its own layout here.
+            Task { @MainActor [weak self] in self?.fitCard() }
+        }
+        fitCard()
+    }
+
+    func fitCard() {
+        guard let ideal = card?.intrinsicContentSize, ideal.width > 0, ideal.height > 0 else { return }
+        let size = NSSize(width: ceil(ideal.width), height: ceil(ideal.height))
+        guard size != cardSize else { return }
+        cardSize = size
+        if let place, isVisible { return place() }
+        setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        invalidateShadow()
+    }
+
+    /// Glides there while it is on screen: the card opens or closes a row, or another one makes room.
+    func move(to target: NSRect) {
+        guard target != frame else { return }
+        guard isVisible else {
+            setFrame(target, display: true)
+            return invalidateShadow()
+        }
+        // Window frames can't take CA springs; an emphasized-decelerate curve sized from the default spatial token.
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = PixelMotion.reduceMotion ? 0.12 : 0.32
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.05, 0.7, 0.1, 1.0)
+            animator().setFrame(target, display: true)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { self?.invalidateShadow() }
+        })
     }
 
     // MARK: Auto-dismiss

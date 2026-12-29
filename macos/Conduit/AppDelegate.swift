@@ -169,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         environment.whatsNew.launched()
+        environment.appOpened()
         Dialogs.workspace = { [weak self] in self?.workspaceController.window }
         PixelFonts.registerIfNeeded()
         setupMainMenu()
@@ -492,6 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             workspaceController.show()
+            environment.appOpened()
         }
         return true
     }
@@ -627,6 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func storeDidChange() {
         environment.phones.stateChanged()
+        environment.mirrorIfJustOpened()
         flashlight.cameraRunningChanged(environment.isCameraRunning)
         phoneSound.update()
         // Never move the tunnel from Wi-Fi to USB under a live stream: scrcpy over the Wi-Fi

@@ -24,7 +24,7 @@ def call(c, sender, path, iface, method, args, inv):
     elif method == "Notify":
         app, rid, icon, title, body, actions, hints, timeout = args.unpack()
         if not rid: count[0] += 1; rid = count[0]
-        notes[rid] = dict(title=title, body=body, actions=actions, hints=sorted(hints)); inv.return_value(GLib.Variant("(u)", (rid,)))
+        notes[rid] = dict(title=title, body=body, actions=actions, hints=sorted(hints), image=hints.get("image-data")); inv.return_value(GLib.Variant("(u)", (rid,)))
     elif method == "CloseNotification":
         n = args.unpack()[0]; closed.append(n); notes.pop(n, None); inv.return_value(None)
         emit("NotificationClosed", GLib.Variant("(uu)", (n, 3)))

@@ -21,7 +21,7 @@ import Testing
     }
 
     /// What these settings were called before.
-    @Test(arguments: [("wireless scrcpy", "Screen over Wi-Fi"), ("auto-disarm", "Turn off when unused"), ("handoff", "Phone screenshots"),
+    @Test(arguments: [("wireless scrcpy", "Screen over Wi-Fi"), ("auto-disarm", "Turn off when unused"), ("handoff", "Photos and screenshots"),
                       ("auto-sync", "Shared clipboard"), ("true mouse", "Mouse drag selects text in PC Mode"),
                       ("mouse instead of touch", "Mouse drag selects text"), ("stream numbers", "Show frame rate"),
                       ("move apps", "Keep apps open on the phone when PC Mode ends"), ("call awareness", "Call alerts"),

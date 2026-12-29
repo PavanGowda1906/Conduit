@@ -1,5 +1,6 @@
 package com.conduit.companion
 
+import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
@@ -14,6 +15,7 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.os.BundleCompat
 import java.util.concurrent.ConcurrentHashMap
@@ -168,14 +170,31 @@ class NotificationRelayService : NotificationListenerService() {
         return send(action.actionIntent, null)
     }
 
-    /** A tap on the notification: fires its content intent and, like the shade, clears auto-cancel ones. */
+    /**
+     * A tap on the notification: fires its content intent and, like the shade, clears auto-cancel ones. Where Android
+     * would drop it without a word the answer is "conflict", and the computer opens the app over adb instead.
+     */
     internal fun open(key: String): Int {
         val sbn = find(key) ?: return Rpc.STATUS_NOT_FOUND
+        val me = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+        val inFront = me.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        if (!mayOpenApps(Build.VERSION.SDK_INT, ConduitInputAccessibilityService.instance != null, inFront)) return Rpc.STATUS_CONFLICT
         val status = send(sbn.notification.contentIntent, null)
         if (status == Rpc.STATUS_OK && sbn.notification.flags and Notification.FLAG_AUTO_CANCEL != 0 && sbn.isClearable) {
             cancelNotification(key)
         }
         return status
+    }
+
+    /** The sender's picture of a chat, else the large icon the app gave it. */
+    internal fun picture(key: String): ByteArray? {
+        val n = find(key)?.notification ?: return null
+        val drawable = runCatching {
+            val chat = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+            // In a group the large icon is the group's.
+            chat?.messages?.lastOrNull()?.person?.icon?.loadDrawable(this) ?: n.getLargeIcon()?.loadDrawable(this)
+        }.getOrNull() ?: return null
+        return AlertPicture.png(drawable)
     }
 
     internal fun dismiss(key: String): Int {
@@ -209,6 +228,10 @@ class NotificationRelayService : NotificationListenerService() {
 
     companion object {
         private const val EXTRA_APP_INFO = "android.appInfo"
+
+        /** From Android 10 only an app in front, or one whose accessibility service runs, brings another to the front. */
+        internal fun mayOpenApps(sdk: Int, inputService: Boolean, inFront: Boolean): Boolean =
+            sdk < Build.VERSION_CODES.Q || inputService || inFront
 
         @Volatile
         private var instance: NotificationRelayService? = null
@@ -259,6 +282,7 @@ class NotificationRelayService : NotificationListenerService() {
         override fun action(key: String, index: Int) = svc()?.action(key, index) ?: Rpc.STATUS_UNAVAILABLE
         override fun dismiss(key: String) = svc()?.dismiss(key) ?: Rpc.STATUS_UNAVAILABLE
         override fun open(key: String) = svc()?.open(key) ?: Rpc.STATUS_UNAVAILABLE
+        override fun picture(key: String) = svc()?.picture(key)
         override fun clearAll() = svc()?.clearAll() ?: Rpc.STATUS_UNAVAILABLE
 
         override fun permissions() = PermissionsState(

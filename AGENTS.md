@@ -71,13 +71,13 @@ Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / Ori
 
 ## Build and test gates
 
-Run all four before reporting a code change as complete (counts verified 2026-12-28):
+Run all four before reporting a code change as complete (counts verified 2026-12-29):
 
 | Gate | Command | Expected |
 |---|---|---|
-| Rust | `cargo test --workspace` | 521 passed |
-| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 666 debug unit tests (`testDebugUnitTest`) |
-| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1080 passed (987 Swift Testing + 93 XCTest) |
+| Rust | `cargo test --workspace` | 529 passed |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 671 debug unit tests (`testDebugUnitTest`) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1094 passed (1001 Swift Testing + 93 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 
 Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).

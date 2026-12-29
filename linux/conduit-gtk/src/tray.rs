@@ -500,8 +500,8 @@ mod tests {
             labels(inside),
             [
                 "Connect", "Auto", "Cable", "Wi-Fi", "Pair a phone…", "Pair with a code…", "Unpair…", "Show in Files",
-                "Record the phone camera", "Turn on Screen over Wi-Fi", "Shared clipboard", "Phone screenshots",
-                "Copy screenshots by itself", "Floating alerts", "Hide sensitive apps",
+                "Record the phone camera", "Turn on Screen over Wi-Fi", "Shared clipboard", "Photos and screenshots",
+                "Copy photos and screenshots by itself", "Floating alerts", "Hide sensitive apps",
             ]
         );
     }
@@ -511,7 +511,7 @@ mod tests {
         let s = TrayStatus { mode: TransportModeSetting::WifiOnly, choices: vec![Choice::AutoCopy], ..Default::default() };
         let rows = menu_rows(&s);
         let on: Vec<&str> = rows.iter().filter(|r| matches!(r.mark, Mark::Check(true) | Mark::Mode(true))).map(|r| r.label.as_str()).collect();
-        assert_eq!(on, ["Wi-Fi", "Copy screenshots by itself"]);
+        assert_eq!(on, ["Wi-Fi", "Copy photos and screenshots by itself"]);
         assert!(enabled(&rows, TrayCommand::Toggle(Choice::HideSensitive)), "also without a phone");
     }
 

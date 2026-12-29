@@ -58,7 +58,32 @@ public struct RecordingVerdict: Equatable, Sendable {
     }
 }
 
-/// "Start when I open Mirror". Not over the picture without scrcpy: the phone asks there each time.
+/// "Turn on Mirror when app opens": once each time Conduit is opened, as soon as the phone's picture can come.
+public struct MirrorWhenAppOpens: Equatable, Sendable {
+    /// A phone that connects later than this opens no window any more: by then nobody waits for one.
+    public static let patience: TimeInterval = 180
+
+    private var openedAt: Date?
+
+    public init() {}
+
+    public mutating func appOpened(at now: Date) { openedAt = now }
+
+    /// To be asked after every change. `isIdle`: nothing of the phone is on this Mac's screen or on its way there.
+    public mutating func shouldStart(isWanted: Bool, isIdle: Bool, scrcpyReachesPhone: Bool, now: Date) -> Bool {
+        guard let openedAt else { return false }
+        guard isWanted, isIdle, now.timeIntervalSince(openedAt) < Self.patience else {
+            // Started by hand, switched off or too late: not for this opening any more.
+            self.openedAt = nil
+            return false
+        }
+        guard scrcpyReachesPhone else { return false }
+        self.openedAt = nil
+        return true
+    }
+}
+
+/// "Start with the Mirror page". Not over the picture without scrcpy: the phone asks there each time.
 public enum MirrorAutostart {
     public static func shouldStart(isWanted: Bool, isIdle: Bool, scrcpyReachesPhone: Bool) -> Bool {
         isWanted && isIdle && scrcpyReachesPhone

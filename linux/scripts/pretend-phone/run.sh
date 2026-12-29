@@ -6,7 +6,8 @@
 #   linux/scripts/pretend-phone/run.sh [STEPS.py]      default: tour.py; exit code 0 when every step passed
 #   linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/guide.py    a new user's first start, with a pretend adb
 #
-# Pictures and logs land in linux/target/pretend-phone. Needs KWin, dbus-broker, python3-gobject, at-spi2-core,
+# Pictures and logs land in linux/target/pretend-phone, or in PICTURES (emptied first): with one each, two can run
+# side by side. Needs KWin, dbus-broker, python3-gobject, at-spi2-core,
 # wl-clipboard and unprivileged user namespaces (a Fedora or Arch KDE system has them).
 # BIN and PHONE name other builds than the ones in linux/target; RUST_LOG the app's log level.
 set -uo pipefail
@@ -14,7 +15,7 @@ here="$(cd "$(dirname "$0")" && pwd)"; repo="$(cd "$here/../../.." && pwd)"
 BIN="${BIN:-$repo/linux/target/release/conduit}"; PHONE="${PHONE:-$repo/linux/target/debug/examples/pretend_phone}"
 [ -x "$BIN" ] || { echo "no app: cargo build --release --manifest-path linux/Cargo.toml -p conduit-gtk" >&2; exit 2; }
 [ -x "$PHONE" ] || { echo "no phone: cargo build --manifest-path linux/Cargo.toml -p conduit-e2e --example pretend_phone" >&2; exit 2; }
-steps="$(realpath "${1:-$here/tour.py}")"; out="$repo/linux/target/pretend-phone"; code=0
+steps="$(realpath "${1:-$here/tour.py}")"; out="${PICTURES:-$repo/linux/target/pretend-phone}"; code=0
 box="$(mktemp -d /tmp/pretend.XXXXXX)"; trap 'rm -rf -- "$box"' EXIT
 rm -rf -- "$out"; mkdir -p "$out" "$box"/{home/Downloads,config,data,cache,state,runtime,bin}; chmod 700 "$box/runtime"
 for s in adb scrcpy; do printf '#!/bin/sh\nexit 1\n' > "$box/bin/$s"; chmod 755 "$box/bin/$s"; done

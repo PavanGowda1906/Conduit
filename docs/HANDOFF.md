@@ -391,7 +391,8 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
 ### 6.3 RPC methods (55) and push topics (16)
 
 - `sys.hello`, `sys.lan`, `sys.permissions`
-- `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`
+- `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`, `notif.open` (a tap on the alert; 409 where Android would
+  drop it), `notif.picture` (the sender's picture, a PNG of 112 px, at most 96 KiB; 404 without one)
 - `vfs.list`, `vfs.stat`, `vfs.read`, `vfs.write_open`, `vfs.write_chunk`, `vfs.write_commit`,
   `vfs.write_abort`, `vfs.mkdir`, `vfs.rename`, `vfs.delete`, `vfs.storage_summary`, `media.query`,
   `media.thumb`, `vfs.search` (2026-12-06: bounded breadth-first name search under a root; reply has the
@@ -1833,8 +1834,35 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
   so rows and tiles are widgets of our own there); white on the main button has at least 4.5:1 in every light theme.
 - **Click-throughs** of the Linux app against `pretend_phone`: `linux/scripts/pretend-phone/{guide,ready,home,tour}.py` (`home.py` needs `LIMIT=420`).
 
+### 10.7t Alerts, photos and a Mirror that comes by itself (2026-12-29)
+
+- **Alert cards.** The sender's picture with the app's icon on its corner, app name and time, the name, the text. Mac:
+  `UI/Toasts/` on one card (`ToastCard.swift`), what it shows is decided in `Helpers/AlertToastPlan.swift`. Linux: `toasts/card.rs`; the
+  desktop's own notifications carry the same picture. The app's own buttons always show; Open on phone, Dismiss and ⋯ while the pointer is on it.
+- **A click opens the very chat on the phone** (`notif.open`). From Android 10 only an app in front, or one whose accessibility service runs, may
+  do that, and Android drops anything else without a word: `NotificationRelayService.mayOpenApps` says so, and the computer opens the app
+  over adb. Seen on Android 15: `Background activity launch blocked`.
+- **The sender's picture** is asked for when an alert is shown, kept in memory only, and never asked for a hidden alert.
+- **Photos** arrive as screenshots do: `HandoffCodec.isHandoffImagePath` takes both folders. Fixed: previews lay on their side (now
+  `ImageDecoder`), the size was the unturned one, HEIC and WebP could not be pasted (both computers make a PNG of what is copied: Mac
+  `PastablePicture.swift`, Linux `hand_over.rs::for_pasting`), and they were called screenshots.
+  Checked on simulated Android 9 to 17 with a photo that has to be turned: there within a second or two, upright, size right. Android 9
+  does not list HEIC files. A test has to save as camera apps do (media store, or a file and a scan) and under a new name: on Android 11 a
+  file copied by the shell stays "pending" for a long time.
+- **"Could not copy image" on a Portrait photo** (V2437, 2026-12-29): the camera saves a quick picture and writes the finished one over it.
+  Copy met the change and gave up; Android's file layer can even go on naming the old size meanwhile. `conduit-vfs` `settle.rs` reads again
+  for up to 5 s and `picture.rs` knows from the format whether a JPEG, HEIC, PNG or WebP is whole. Imitated on a simulated Android 15: 36 of
+  36 whole. A camera that needs longer than the copy still gives the quick picture.
+- **Turn on Mirror when app opens** (`conduit.mirror.whenAppOpens`, off by default): once per opening, if the phone's picture can come
+  within 3 minutes and nothing of the phone is on screen. Mac `MirrorWhenAppOpens` in `Helpers/ScreenRecording.swift`, Linux `mirror/at_open.rs`.
+- **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
+  alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
+  switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.
+
 ### 10.8 Considered and rejected (do not re-propose)
 
+- Photos, voice messages and documents of a chat inside its alert (user decision, 2026-12-29): only WhatsApp keeps them where Conduit can read
+  them, and only once it has downloaded them; the user has automatic download off.
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
 - Longer keepalives (unmeasured battery gain, slower Wi-Fi failure detection).
 - Reusing the bridge read buffer on the Mac (minor; the phone already reuses a 64 KiB buffer).

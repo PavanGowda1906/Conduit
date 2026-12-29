@@ -544,8 +544,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 
     // ---- Cards ----
     let shots_on = crate::design::widgets::controls::pixel_switch();
-    set_accessible_label(&shots_on, "Phone screenshots", false);
-    let c_shots = HomeCard::new("screenshot", "Phone screenshots", &shots_on);
+    set_accessible_label(&shots_on, "Photos and screenshots", false);
+    let c_shots = HomeCard::new("screenshot", "Photos and screenshots", &shots_on);
     let pair = |a: &gtk::Button, b: &gtk::Button| {
         let r = hbox(8);
         r.append(a);

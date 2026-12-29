@@ -5,6 +5,7 @@ use crate::backend::{IfExists, VfsBackend};
 use crate::error::VfsError;
 use crate::path::normalize;
 use crate::pipeline::Window;
+use crate::settle::settled;
 use conduit_protocol::vfs::{ReadChunk, MAX_CHUNK};
 use conduit_protocol::FileEntry;
 use std::collections::{BTreeMap, VecDeque};
@@ -341,7 +342,7 @@ pub async fn download_file(
 ) -> Result<u64, VfsError> {
     // From the first read through the rename into place: never switch routes mid-file.
     let _busy = backend.busy_guard();
-    let result = download_inner(backend, remote, local, history).await;
+    let result = settled(|| download_inner(Arc::clone(&backend), remote, local, history)).await;
     history.record(TransferDirection::ToMac, remote, local, result.as_ref().map(|b| *b));
     result
 }

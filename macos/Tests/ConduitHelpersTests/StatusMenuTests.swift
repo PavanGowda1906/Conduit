@@ -11,7 +11,7 @@ import Testing
             ["Quit Conduit"],
         ])
         #expect(StatusMenu.submenu.first?.map { $0.title() }
-            == ["Shared clipboard", "Phone screenshots", "Copy screenshots by itself", "Floating alerts", "Hide sensitive apps"])
+            == ["Shared clipboard", "Photos and screenshots", "Copy photos and screenshots by itself", "Floating alerts", "Hide sensitive apps"])
     }
 
     @Test func everythingIsThereOnce() {

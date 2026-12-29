@@ -104,7 +104,7 @@ final class HandoffController: ObservableObject {
             },
             .init(title: "Copy", style: .tonal) { [weak self, weak toast] in
                 let ok = self?.clipboard.writeHandoffText(url.absoluteString, status: "Copied link") ?? false
-                toast?.showStatus(ok ? "Copied" : "Could not copy")
+                toast?.showStatus(ok ? .done("Copied") : .problem("Could not copy"))
             },
         ])
         toast.show(autoDismiss: 15)
@@ -115,7 +115,7 @@ final class HandoffController: ObservableObject {
         toast.setButtons([
             .init(title: "Copy", style: .primary) { [weak self, weak toast] in
                 let ok = self?.clipboard.writeHandoffText(text, status: "Copied from phone") ?? false
-                toast?.showStatus(ok ? "Copied" : "Could not copy")
+                toast?.showStatus(ok ? .done("Copied") : .problem("Could not copy"))
             },
         ])
         toast.show(autoDismiss: 15)

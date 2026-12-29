@@ -57,6 +57,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case mirrorTrueMouse = "conduit.mirror.trueMouse"
     /// Calls as a panel, on Home and in the menu bar menu. On until switched off.
     case callAlerts = "conduit.calls.alerts"
+    /// The Mirror starts when Conduit opens. Bool, off by default (`MirrorWhenAppOpens`).
+    case mirrorWhenAppOpens = "conduit.mirror.whenAppOpens"
     /// The Mirror starts when its page opens.
     case mirrorStartOnOpen = "conduit.mirror.startOnOpen"
     /// Lens, angle, shape and zoom (`SavedCameraChoices`).

@@ -56,6 +56,26 @@ public enum PhonePicture {
     }
 }
 
+/// A picture of the phone as every Mac program can paste it: a PNG, turned the way the photo was taken. The phone's own
+/// word for its kind doesn't count: older ones call a HEIC photo a PNG.
+public enum PastablePicture {
+    public static func png(from data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), let type = CGImageSourceGetType(source) else { return nil }
+        if type as String == UTType.png.identifier { return data }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let sides = [kCGImagePropertyPixelWidth, kCGImagePropertyPixelHeight].compactMap { properties?[$0] as? Int }
+        guard let longest = sides.max(), longest > 0 else { return nil }
+        // Only this way of reading turns the picture.
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: longest]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? out as Data : nil
+    }
+}
+
 /// A screenshot just taken on this Mac: ⌘V on a phone window sends it, though macOS put it into a file and not on the
 /// clipboard. Once, and only until something is copied or two minutes are over.
 public struct FreshScreenshot: Equatable, Sendable {

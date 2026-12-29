@@ -12,6 +12,8 @@
 //! notif.reply      key str | text str
 //! notif.action     key str | index u8
 //! notif.dismiss    key str
+//! notif.open       key str
+//! notif.picture    key str -> PNG (<= 96 KiB), 404 when it has none
 //! notif.clear      (empty)
 //! sys.permissions  -> listener_granted bool | listener_bound bool | post_notifications bool | all_files bool
 //!
@@ -23,6 +25,7 @@
 //! `Debug` output of every type carrying notification content is redacted so titles, bodies and
 //! one-time codes can never reach a log through `{:?}`.
 
+use crate::apps_camera::validate_icon_png;
 use crate::error::ProtocolError;
 use crate::rpc::Push;
 use crate::wire::{put_opt_string, put_string, Reader};
@@ -32,6 +35,10 @@ pub const METHOD_NOTIF_LIST: &str = "notif.list";
 pub const METHOD_NOTIF_REPLY: &str = "notif.reply";
 pub const METHOD_NOTIF_ACTION: &str = "notif.action";
 pub const METHOD_NOTIF_DISMISS: &str = "notif.dismiss";
+/// A tap on the alert: the phone opens what it is about. 409: it opens nothing.
+pub const METHOD_NOTIF_OPEN: &str = "notif.open";
+/// The picture an alert carries, such as the sender's.
+pub const METHOD_NOTIF_PICTURE: &str = "notif.picture";
 pub const METHOD_NOTIF_CLEAR: &str = "notif.clear";
 pub const METHOD_SYS_PERMISSIONS: &str = "sys.permissions";
 
@@ -49,6 +56,7 @@ pub const MAX_BODY_LEN: usize = 4096;
 pub const MAX_ACTION_TITLE_LEN: usize = 256;
 pub const MAX_REPLY_LEN: usize = 4096;
 pub const MAX_ACTIONS: usize = 16;
+pub const MAX_PICTURE_LEN: usize = 96 * 1024;
 /// Upper bound on records in one `notif.list` response (keeps the frame well under `MAX_PAYLOAD`).
 pub const MAX_LIST_LEN: usize = 256;
 
@@ -384,7 +392,15 @@ fn check_key(key: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-/// `notif.dismiss` request body.
+/// `notif.picture` response body: checked, as every picture from the phone is.
+pub fn decode_picture(body: Vec<u8>) -> Result<Vec<u8>, ProtocolError> {
+    if body.len() > MAX_PICTURE_LEN || validate_icon_png(&body).is_err() {
+        return Err(ProtocolError::Malformed("invalid notification picture"));
+    }
+    Ok(body)
+}
+
+/// Request body of `notif.dismiss`, `notif.open` and `notif.picture`.
 pub fn encode_key_request(key: &str) -> Result<Vec<u8>, ProtocolError> {
     check_key(key)?;
     let mut out = Vec::with_capacity(2 + key.len());
@@ -548,6 +564,17 @@ mod tests {
         assert_eq!(encode_key_request("ab").expect("k"), [2, 0, b'a', b'b']);
         assert_eq!(encode_action_request("ab", 3).expect("a"), [2, 0, b'a', b'b', 3]);
         assert_eq!(encode_reply_request("k", "hi").expect("r"), [1, 0, b'k', 2, 0, b'h', b'i']);
+    }
+
+    #[test]
+    fn a_picture_is_a_small_png() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2];
+        assert_eq!(decode_picture(png.clone()).expect("png"), png);
+        png.resize(MAX_PICTURE_LEN + 1, 0);
+        assert!(decode_picture(png).is_err(), "too large");
+        for bad in [vec![], vec![0xFF, 0xD8, 0xFF, 0xE0], b"<svg/>".to_vec()] {
+            assert!(decode_picture(bad).is_err());
+        }
     }
 
     #[test]

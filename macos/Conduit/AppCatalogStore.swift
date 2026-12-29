@@ -17,6 +17,9 @@ final class AppCatalogStore {
     /// Bumped whenever `apps` is replaced; keys the Apps tab's filtered list (Task 12).
     private(set) var appsVersion: UInt64 = 0
     private(set) var icons: [String: NSImage] = [:]
+    /// Of apps that send alerts and can't be opened, such as parts of the system. Memory only.
+    private var otherIcons: [String: NSImage] = [:]
+    private var askedFor: Set<String> = []
     private(set) var isLoading = false
     private(set) var lastError: String?
     /// `apps` came from a request that included preinstalled (system) apps.
@@ -45,6 +48,8 @@ final class AppCatalogStore {
         }
         client = nil
         // The next client may be another phone's.
+        otherIcons = [:]
+        askedFor = []
         guard !apps.isEmpty else { return }
         apps = []
         icons = [:]
@@ -60,6 +65,18 @@ final class AppCatalogStore {
         let found = now.contains { $0.package == package }
         if found, !isLoading { refresh(device: device) }
         return found
+    }
+
+    func icon(of package: String) -> NSImage? { icons[package] ?? otherIcons[package] }
+
+    /// Asks the phone for an icon that is not known, once for each app.
+    func fetchIcon(of package: String) async -> NSImage? {
+        guard AndroidName.isValidPackage(package), let client, askedFor.insert(package).inserted,
+              let fetched = try? await client.fetchAppIcons(packages: [package]) else { return icon(of: package) }
+        let decoded = await Self.decode(fetched.map { ($0.package, $0.pngBytes) })
+        guard self.client === client else { return nil }
+        for (name, image) in decoded where icons[name] == nil { otherIcons[name] = image.nsImage }
+        return icon(of: package)
     }
 
     /// Loads the app list, then icons: disk cache first, missing or stale ones from the phone in

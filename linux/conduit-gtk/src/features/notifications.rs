@@ -19,6 +19,7 @@ use crate::client::{error_text, HubEvent};
 use crate::features::clipboard::ClipboardSync;
 use crate::features::{policy, Observers};
 use crate::state::Changes;
+use crate::toasts::AlertLooks;
 use crate::ui::Ctx;
 use conduit_ffi::{
     ConduitError, NotificationActionItem, NotificationEvent, NotificationItem,
@@ -39,6 +40,14 @@ pub const MAX_HISTORY: usize = 100;
 /// The settings key (`Settings::extra`) holding the package names whose banners are muted.
 /// Package names only: never notification content.
 pub const MUTED_KEY: &str = "muted_alert_apps";
+
+/// As long as a new alert waits for its pictures. The phone usually answers in a tenth of it.
+const LOOKS_WAIT: Duration = Duration::from_millis(700);
+
+/// An app's icon from the Apps page's cache on disk.
+fn cached_icon(dir: &std::path::Path, package: &str) -> Option<Vec<u8>> {
+    std::fs::read(policy::icon_path(dir, package)?).ok().filter(|b| policy::is_png_icon(b))
+}
 
 /// Package names whose floating alerts are muted on this computer (pure, for tests).
 pub fn muted_apps(extra: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
@@ -610,22 +619,14 @@ impl NotificationStore {
         if wanted.is_empty() {
             return;
         }
-        let name = self.ctx.state.with(|d| d.phone_name());
-        let dir = conduit_platform::paths::cache_dir()
-            .ok()
-            .map(|b| b.join("AppIcons").join(policy::sanitized_device_name(Some(&name))));
+        let dir = self.icon_dir();
         let weak = Rc::downgrade(self);
         self.ctx.hub.spawn_blocking(
             move || {
                 let mut found: Vec<(String, Vec<u8>)> = Vec::new();
                 let mut missing: Vec<String> = Vec::new();
                 for pkg in wanted {
-                    let bytes = dir
-                        .as_deref()
-                        .and_then(|d| policy::icon_path(d, &pkg))
-                        .and_then(|p| std::fs::read(p).ok())
-                        .filter(|b| policy::is_png_icon(b));
-                    match bytes {
+                    match dir.as_deref().and_then(|d| cached_icon(d, &pkg)) {
                         Some(b) => found.push((pkg, b)),
                         None => missing.push(pkg),
                     }
@@ -652,6 +653,51 @@ impl NotificationStore {
                         }
                     },
                 );
+            },
+        );
+    }
+
+    fn icon_dir(&self) -> Option<std::path::PathBuf> {
+        let name = self.ctx.state.with(|d| d.phone_name());
+        let cache = conduit_platform::paths::cache_dir().ok()?;
+        Some(cache.join("AppIcons").join(policy::sanitized_device_name(Some(&name))))
+    }
+
+    /// The pictures of a new alert: its app's icon, and its own, such as the sender's. Answers after
+    /// [`LOOKS_WAIT`] at the latest, with what is there by then.
+    pub fn looks(self: &Rc<Self>, item: &NotificationItem, done: Box<dyn FnOnce(AlertLooks)>) {
+        let known = self.icons.borrow().get(&item.package).cloned().flatten();
+        let icon = (known.is_none() && conduit_scrcpy::names::is_valid_package(&item.package)).then(|| item.package.clone());
+        let own = (!item.redacted).then(|| item.key.clone());
+        if is_local_key(&item.key) || (icon.is_none() && own.is_none()) {
+            return done(AlertLooks { app: known, picture: None });
+        }
+        let (dir, weak, package) = (self.icon_dir(), Rc::downgrade(self), item.package.clone());
+        self.ctx.hub.call(
+            move |c| async move {
+                let phone = c.clone();
+                let icon = async move {
+                    let package = icon?;
+                    let name = package.clone();
+                    let cached = tokio::task::spawn_blocking(move || cached_icon(&dir?, &name)).await.ok().flatten();
+                    match cached {
+                        Some(png) => Some(png),
+                        None => phone.fetch_app_icons(vec![package]).await.ok()?.pop().map(|i| i.png_bytes),
+                    }
+                };
+                let own = async move { c.notification_picture(own?).await.ok() };
+                let (icon, own) = tokio::join!(tokio::time::timeout(LOOKS_WAIT, icon), tokio::time::timeout(LOOKS_WAIT, own));
+                Ok((icon.ok().flatten(), own.ok().flatten()))
+            },
+            move |r| {
+                let (icon, own) = r.unwrap_or_default();
+                let mut app = known;
+                if let (Some(png), Some(this)) = (icon, weak.upgrade()) {
+                    this.store_icons(vec![(package.clone(), png)]);
+                    app = this.icons.borrow().get(&package).cloned().flatten();
+                }
+                let picture = own.and_then(|png| gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok());
+                done(AlertLooks { app, picture });
             },
         );
     }

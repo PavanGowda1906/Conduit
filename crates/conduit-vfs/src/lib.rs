@@ -9,7 +9,9 @@ pub mod error;
 pub mod memory;
 pub mod meta;
 pub mod path;
+pub mod picture;
 pub mod pipeline;
+pub mod settle;
 pub mod transfer;
 pub mod tunnel;
 
@@ -17,6 +19,7 @@ pub use backend::{Depth, IfExists, VfsBackend, VfsFuture};
 pub use cache::CachingVfs;
 pub use error::VfsError;
 pub use pipeline::{AbortOnDrop, BoxFuture, Window};
+pub use settle::read_file;
 pub use meta::{is_macos_metadata_name, is_macos_metadata_path};
 pub use transfer::{
     download_file, upload_file, StagedWrite, ActiveTransfer, RemoveOnDrop, PART_SUFFIX, TransferDirection, TransferHistory,

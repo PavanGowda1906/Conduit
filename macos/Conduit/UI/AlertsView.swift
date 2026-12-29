@@ -418,7 +418,7 @@ private struct NotificationRowView: View {
                     if leftLine == nil {
                         PixelPillButton("Open on phone", icon: "open_in_new", role: .surface, height: 32) {
                             run {
-                                await env.notifications.toastOpenOnPhone(package: item.package)
+                                await env.notifications.toastOpenOnPhone(item)
                             }
                         }
                         .disabled(busy)

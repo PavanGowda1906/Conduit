@@ -9,10 +9,15 @@
 //!
 //! In-app toasts are Lens glass (`cg-toasts`, styled from the design system's `@cg_*` colours):
 //! a floating tinted slab with a rim light and a soft shadow. A phone alert's toast carries the
-//! app tile, the app, the title and one line of body (a one-time code is masked only while Privacy Blur is on).
+//! sender's picture or the app's icon, the text, a code to copy and what the app offers ([`card`]; a one-time code
+//! is masked only while Privacy Blur is on).
 //!
 //! Privacy: notification text and OTPs go to the notification server / toast only, never to a
 //! log. Reply text is passed straight to the core and dropped.
+
+mod card;
+
+pub use card::AlertLooks;
 
 use crate::client::{error_text, ClientHub};
 use crate::design::{self, icon::sym, widgets::lens::centre_in_tile};
@@ -28,7 +33,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Action key: open the main window (the freedesktop "default" action is a click on the bubble).
+/// Action key: a click on the bubble. It opens on the phone what the alert is about, a test alert Conduit's window.
 pub const ACTION_DEFAULT: &str = "default";
 /// Action key: copy the one-time code.
 pub const ACTION_COPY_OTP: &str = "copy-otp";
@@ -36,7 +41,7 @@ pub const ACTION_COPY_OTP: &str = "copy-otp";
 pub const ACTION_PHONE_PREFIX: &str = "act:";
 /// Action key: write a reply in a small window (a daemon with its own reply field gets that instead).
 pub const ACTION_REPLY: &str = "reply";
-/// Action key: open the app on the phone's own screen.
+/// Action key: the same as a button, for those who don't think of clicking the bubble.
 pub const ACTION_OPEN_PHONE: &str = "open-phone";
 /// Action key: dismiss the alert on the phone.
 pub const ACTION_DISMISS: &str = "dismiss";
@@ -59,6 +64,9 @@ pub struct AlertPlan {
     /// The phone action that accepts free text, if any.
     pub reply_index: Option<u8>,
     pub otp: Option<String>,
+    /// Hidden for privacy: only the app is named.
+    pub hidden: bool,
+    pub posted_ms: i64,
 }
 
 /// Builds the alert for `item`. Redacted items show only the app name. Open on Phone and Dismiss are
@@ -69,9 +77,11 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
     } else {
         item.app_label.clone()
     };
-    let mut actions = vec![(ACTION_DEFAULT.to_owned(), "Open Conduit".to_owned())];
+    let opens = !is_local_key(&item.key);
+    let click = if opens { "Open on Phone" } else { "Open Conduit" };
+    let mut actions = vec![(ACTION_DEFAULT.to_owned(), click.to_owned())];
     let mut ends = vec![(ACTION_DISMISS.to_owned(), "Dismiss".to_owned())];
-    if !is_local_key(&item.key) {
+    if opens {
         ends.insert(0, (ACTION_OPEN_PHONE.to_owned(), "Open on Phone".to_owned()));
     }
     if item.redacted {
@@ -83,6 +93,8 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
             actions,
             reply_index: None,
             otp: None,
+            hidden: true,
+            posted_ms: item.post_time_ms,
         };
     }
     if let Some(otp) = &item.otp {
@@ -109,12 +121,14 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
         actions,
         reply_index,
         otp: item.otp.clone(),
+        hidden: false,
+        posted_ms: item.post_time_ms,
     }
 }
 
 /// The buttons for one notification server: without Reply where it has its own reply field, and at
-/// most `limit` of them (the click on the bubble is not one). The app's own actions go first, then
-/// Dismiss, which the bubble's close button is close to.
+/// most `limit` of them (the click on the bubble is not one). Open on Phone goes first, which that click
+/// does, then the app's own actions, then Dismiss, which the bubble's close button is close to.
 fn daemon_actions(mut actions: Vec<(String, String)>, own_reply: bool, limit: Option<usize>) -> Vec<(String, String)> {
     if own_reply {
         actions.retain(|(k, _)| k != ACTION_REPLY);
@@ -123,7 +137,8 @@ fn daemon_actions(mut actions: Vec<(String, String)>, own_reply: bool, limit: Op
     while actions.iter().filter(|(k, _)| k != ACTION_DEFAULT).count() > limit {
         let spare = actions
             .iter()
-            .rposition(|(k, _)| k.starts_with(ACTION_PHONE_PREFIX))
+            .rposition(|(k, _)| k == ACTION_OPEN_PHONE)
+            .or_else(|| actions.iter().rposition(|(k, _)| k.starts_with(ACTION_PHONE_PREFIX)))
             .or_else(|| actions.iter().rposition(|(k, _)| k == ACTION_DISMISS))
             .or_else(|| actions.iter().rposition(|(k, _)| k != ACTION_DEFAULT));
         let Some(i) = spare else { break };
@@ -154,13 +169,16 @@ struct Live {
 /// A button whose work is not done here (`features::start` answers it).
 pub enum AlertCommand {
     CopyCode(String),
-    /// Open this app on the phone.
-    OpenOnPhone(String),
+    /// Open on the phone what the alert is about.
+    OpenOnPhone { key: String, package: String },
     /// Drop a test alert, which the phone does not know.
     DropLocal(String),
 }
 
 pub type AlertHandler = Rc<dyn Fn(AlertCommand)>;
+
+/// Finds the pictures of an alert, and answers soon: the alert waits for them.
+pub type AlertPainter = Rc<dyn Fn(&NotificationItem, Box<dyn FnOnce(AlertLooks)>)>;
 
 pub struct Toasts {
     app: adw::Application,
@@ -174,6 +192,10 @@ pub struct Toasts {
     in_window: RefCell<Vec<(String, glib::WeakRef<adw::Toast>)>>,
     alert_view: RefCell<Option<AlertView>>,
     alert_handler: RefCell<Option<AlertHandler>>,
+    alert_painter: RefCell<Option<AlertPainter>>,
+    /// Alerts whose pictures are on their way, by key: the turn of the newest.
+    waiting: RefCell<HashMap<String, u64>>,
+    turn: Cell<u64>,
     /// What the button of a message outside the window does ([`Toasts::offer`]).
     offers: RefCell<HashMap<u32, Rc<dyn Fn()>>>,
     /// The last notification of [`Toasts::tell`], or 0.
@@ -200,6 +222,9 @@ impl Toasts {
             in_window: RefCell::default(),
             alert_view: RefCell::new(None),
             alert_handler: RefCell::new(None),
+            alert_painter: RefCell::new(None),
+            waiting: RefCell::default(),
+            turn: Cell::new(0),
             offers: RefCell::default(),
             told: Cell::new(0),
         })
@@ -211,6 +236,10 @@ impl Toasts {
 
     pub fn set_alert_handler(&self, handler: AlertHandler) {
         *self.alert_handler.borrow_mut() = Some(handler);
+    }
+
+    pub fn set_alert_painter(&self, painter: AlertPainter) {
+        *self.alert_painter.borrow_mut() = Some(painter);
     }
 
     /// A window's overlay for in-app toasts, the main window's first.
@@ -303,14 +332,14 @@ impl Toasts {
             }
         };
         match action {
-            ACTION_DEFAULT => self.app.activate(),
+            ACTION_DEFAULT if is_local_key(&at.key) => self.app.activate(),
             ACTION_COPY_OTP => {
                 if let Some(code) = at.otp {
                     ask(AlertCommand::CopyCode(code));
                 }
             }
             ACTION_REPLY => self.ask_reply(at, "", None),
-            ACTION_OPEN_PHONE => ask(AlertCommand::OpenOnPhone(at.package)),
+            ACTION_DEFAULT | ACTION_OPEN_PHONE => ask(AlertCommand::OpenOnPhone { key: at.key, package: at.package }),
             ACTION_DISMISS if is_local_key(&at.key) => ask(AlertCommand::DropLocal(at.key)),
             ACTION_DISMISS => {
                 let weak = Rc::downgrade(self);
@@ -408,6 +437,28 @@ impl Toasts {
         if view.is_some_and(|v| v(item)) {
             return;
         }
+        let painter = self.alert_painter.borrow().clone();
+        let Some(paint) = painter else { return self.show_alert(item, AlertLooks::default()) };
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        self.waiting.borrow_mut().insert(item.key.clone(), turn);
+        let (weak, item) = (Rc::downgrade(self), item.clone());
+        let shown = item.clone();
+        paint(
+            &item,
+            Box::new(move |looks| {
+                let Some(this) = weak.upgrade() else { return };
+                // The phone took it back, or a newer one of the same came meanwhile.
+                if this.waiting.borrow().get(&shown.key) != Some(&turn) {
+                    return;
+                }
+                this.waiting.borrow_mut().remove(&shown.key);
+                this.show_alert(&shown, looks);
+            }),
+        );
+    }
+
+    fn show_alert(self: &Rc<Self>, item: &NotificationItem, looks: AlertLooks) {
         let plan = plan_alert(item);
         let live = Live {
             key: item.key.clone(),
@@ -420,12 +471,12 @@ impl Toasts {
         };
         let notifier = self.notifier.borrow().clone();
         match notifier {
-            Some(n) => self.alert_daemon(n, live, plan),
-            None => self.alert_inline(live, plan),
+            Some(n) => self.alert_daemon(n, live, plan, &looks),
+            None => self.alert_inline(live, plan, &looks),
         }
     }
 
-    fn alert_daemon(self: &Rc<Self>, n: Arc<Notifier>, live: Live, plan: AlertPlan) {
+    fn alert_daemon(self: &Rc<Self>, n: Arc<Notifier>, live: Live, plan: AlertPlan, looks: &AlertLooks) {
         let replaces = self
             .live
             .borrow()
@@ -438,6 +489,7 @@ impl Toasts {
             app_name: plan.app_name,
             summary: plan.summary,
             body: plan.body,
+            icon_png: looks.face().map(|t| t.save_to_png_bytes().to_vec()),
             actions,
             inline_reply: plan.reply_index.is_some(),
             replaces_id: replaces.unwrap_or(0),
@@ -458,7 +510,7 @@ impl Toasts {
         );
     }
 
-    fn alert_inline(self: &Rc<Self>, live: Live, plan: AlertPlan) {
+    fn alert_inline(self: &Rc<Self>, live: Live, plan: AlertPlan, looks: &AlertLooks) {
         let Some(overlay) = self.overlay().upgrade() else {
             return;
         };
@@ -480,36 +532,16 @@ impl Toasts {
         let toast = adw::Toast::new(&first_line(&line, 120));
         toast.set_use_markup(false);
         toast.set_timeout(if plan.otp.is_some() { 15 } else { 6 });
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        content.append(&alert_title(&plan));
-        let buttons = gtk::FlowBox::new();
-        buttons.add_css_class("cg-toast-actions");
-        buttons.set_selection_mode(gtk::SelectionMode::None);
-        buttons.set_max_children_per_line(3);
-        buttons.set_column_spacing(8);
-        buttons.set_row_spacing(8);
-        buttons.set_halign(gtk::Align::Start);
-        for (action, label) in plan.actions.iter().filter(|(k, _)| k != ACTION_DEFAULT) {
-            let b = gtk::Button::with_label(&match &plan.otp {
-                Some(code) if action == ACTION_COPY_OTP => format!("Copy {}", drawn_code(code, is_private())),
-                _ => label.clone(),
-            });
-            let (this, toast, action, live) = (Rc::downgrade(self), toast.downgrade(), action.clone(), live.clone());
-            b.connect_clicked(move |_| {
-                if let Some(t) = toast.upgrade() {
-                    t.dismiss();
-                }
-                if let Some(this) = this.upgrade() {
-                    this.press(&action, live.clone());
-                }
-            });
-            buttons.append(&b);
-            if let Some(cell) = b.parent() {
-                cell.set_focusable(false);
+        let (this, shown, at) = (Rc::downgrade(self), toast.downgrade(), live.clone());
+        let press = Rc::new(move |action: &str| {
+            if let Some(t) = shown.upgrade() {
+                t.dismiss();
             }
-        }
-        content.append(&buttons);
-        toast.set_custom_title(Some(&content));
+            if let Some(this) = this.upgrade() {
+                this.press(action, at.clone());
+            }
+        });
+        toast.set_custom_title(Some(&card::window_card(&plan, looks, press)));
         self.drop_in_window(|key| key == live.key);
         self.in_window.borrow_mut().push((live.key, toast.downgrade()));
         overlay.add_toast(toast);
@@ -532,6 +564,7 @@ impl Toasts {
 
     /// Another phone is the active one: close every bubble of the previous one.
     pub fn retract_all(&self) {
+        self.waiting.borrow_mut().clear();
         self.drop_in_window(|_| true);
         let ids: Vec<u32> = self.live.borrow_mut().drain().map(|(id, _)| id).collect();
         let Some(n) = self.notifier.borrow().clone() else { return };
@@ -547,6 +580,7 @@ impl Toasts {
 
     /// The phone removed an alert: close its bubble.
     pub fn retract(&self, key: &str) {
+        self.waiting.borrow_mut().remove(key);
         self.drop_in_window(|k| k == key);
         let id = self
             .live
@@ -659,67 +693,6 @@ fn show_in(overlay: &glib::WeakRef<adw::ToastOverlay>, text: &str) {
     }
 }
 
-/// The drawn content of a phone alert toast: app tile, app, title and one line of body (the
-/// one-time code masked; "Copy code" copies it in full).
-fn alert_title(plan: &AlertPlan) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    row.add_css_class("cg-toast-alert");
-    let symbol = if plan.otp.is_some() { sym::LOCK } else { sym::ALERTS };
-    if design::mac::enabled() {
-        let tile = design::mac::AppTile::new(34);
-        if plan.otp.is_some() {
-            tile.set_symbol(design::mac::ic::LOCK, design::mac::Plate::Gray);
-        } else {
-            tile.set_letter(&plan.app_name);
-        }
-        row.append(&tile);
-    } else {
-        let tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        tile.add_css_class("cg-icon-tile");
-        if plan.otp.is_some() {
-            tile.add_css_class("cg-accent");
-        }
-        tile.set_size_request(36, 36);
-        tile.set_valign(gtk::Align::Center);
-        let glyph = design::icon(symbol, 18, plan.otp.is_some());
-        tile.append(&glyph);
-        centre_in_tile(&tile, &glyph);
-        row.append(&tile);
-    }
-    let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    col.set_valign(gtk::Align::Center);
-    let label = |s: &str, classes: &[&str]| {
-        let l = gtk::Label::new(Some(s));
-        l.set_xalign(0.0);
-        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        l.set_max_width_chars(46);
-        l.set_use_markup(false);
-        for c in classes {
-            l.add_css_class(c);
-        }
-        l
-    };
-    let drawn = |s: &str| drawn_text(s, plan.otp.as_deref(), is_private());
-    col.append(&label(
-        &format!("{} · now", plan.app_name),
-        &["cg-caption", "cg-ink-muted", "cg-toast-meta"],
-    ));
-    if plan.summary != plan.app_name {
-        col.append(&label(
-            &first_line(&drawn(&plan.summary), 120),
-            &["cg-row-title", "cg-ink-strong", "cg-toast-title"],
-        ));
-    }
-    if !plan.body.trim().is_empty() {
-        col.append(&label(
-            &first_line(&drawn(&plan.body), 160),
-            &["cg-caption", "cg-ink-body", "cg-toast-line"],
-        ));
-    }
-    row.append(&col);
-    row
-}
-
 /// CSS class on the window's toast overlay.
 const OVERLAY_CLASS: &str = "cg-toasts";
 
@@ -752,7 +725,13 @@ toastoverlay.cg-toasts > toast button {
   font-weight: 600;
 }
 toastoverlay.cg-toasts > toast .cg-toast-actions > flowboxchild { padding: 0; }
-toastoverlay.cg-toasts > toast .cg-toast-actions button { min-height: 34px; padding: 0 14px; }
+toastoverlay.cg-toasts > toast .cg-toast-actions button, toastoverlay.cg-toasts > toast .cg-toast-code button { min-height: 32px; padding: 0 13px; }
+toastoverlay.cg-toasts > toast button.cg-toast-main { background-color: @cg_accent; color: @cg_on_accent; }
+toastoverlay.cg-toasts > toast button.cg-toast-main:hover { background-color: alpha(@cg_accent, 0.88); }
+.cg-toast-alert { padding: 9px 0; }
+.cg-toast-face { border-radius: 11px; }
+.cg-toast-code { padding: 6px 6px 6px 14px; border-radius: 15px; background-color: alpha(@cg_ink, 0.07); }
+.cg-toast-digits { font-size: 23px; font-weight: 600; letter-spacing: 2.5px; font-feature-settings: "tnum"; color: @cg_ink_strong; }
 toastoverlay.cg-toasts > toast button:hover { background-color: @cg_accent_soft_hover; }
 toastoverlay.cg-toasts > toast button.circular {
   min-width: 40px;
@@ -1438,7 +1417,7 @@ mod tests {
         assert_eq!(daemon_actions(all.clone(), false, None), all);
         // Its own reply field stands in for the button.
         assert!(!keys(&daemon_actions(all.clone(), true, None)).contains(&"reply"));
-        assert_eq!(keys(&daemon_actions(all, false, Some(3))), ["default", "copy-otp", "reply", "open-phone"]);
+        assert_eq!(keys(&daemon_actions(all, false, Some(3))), ["default", "copy-otp", "reply", "dismiss"]);
         let mut plain = item();
         (plain.otp, plain.actions) = (None, vec![]);
         assert_eq!(keys(&daemon_actions(plan_alert(&plain).actions, false, Some(3))), ["default", "open-phone", "dismiss"]);

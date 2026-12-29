@@ -1,7 +1,7 @@
 //! File system, media and Finder-mount exports (Slice 3).
 
 use crate::{ConduitClient, ConduitError};
-use conduit_protocol::vfs::{MAX_CHUNK, MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
+use conduit_protocol::vfs::{MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
 use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
 use conduit_vfs::{AbortOnDrop, TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
 use conduit_webdav::WebDavServer;
@@ -344,29 +344,8 @@ impl ConduitClient {
             if entry.size > limit {
                 return Err(ConduitError::InvalidArgument { reason: "file too large".into() });
             }
-            let mut out = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
-            let mut offset = 0u64;
-            loop {
-                let chunk = b.read(&remote_path, offset, u32::try_from(MAX_CHUNK).unwrap_or(u32::MAX)).await?;
-                if chunk.total_size != entry.size {
-                    return Err(ConduitError::Conflict);
-                }
-                out.extend_from_slice(&chunk.data);
-                if out.len() as u64 > limit {
-                    return Err(ConduitError::InvalidArgument { reason: "file too large".into() });
-                }
-                if chunk.eof {
-                    break;
-                }
-                if chunk.data.is_empty() {
-                    return Err(ConduitError::FileSystem { message: "short read".into() });
-                }
-                offset = offset.saturating_add(chunk.data.len() as u64);
-            }
-            if out.len() as u64 != entry.size {
-                return Err(ConduitError::Conflict);
-            }
-            Ok(out)
+            let bytes = conduit_vfs::read_file(&*b, &remote_path, entry.size, limit).await?;
+            bytes.ok_or_else(|| ConduitError::InvalidArgument { reason: "file too large".into() })
         })
         .await
     }

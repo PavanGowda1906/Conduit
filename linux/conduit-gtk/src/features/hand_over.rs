@@ -155,6 +155,16 @@ fn for_the_phone(bytes: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
     })
 }
 
+/// A picture of the phone as every program can paste it: a PNG, turned the way the photo was taken. The phone's own word
+/// for its kind doesn't count: older ones call a HEIC photo a PNG. `None`: this computer can't read it.
+pub(super) fn for_pasting(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if let [0x89, b'P', b'N', b'G', ..] = &bytes[..] {
+        return Some(bytes);
+    }
+    let picture = Pixbuf::from_read(Cursor::new(bytes)).ok()?;
+    picture.apply_embedded_orientation().unwrap_or(picture).save_to_bufferv("png", &[]).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,6 +181,23 @@ mod tests {
             .collect();
         let p = Pixbuf::from_bytes(&gtk::glib::Bytes::from_owned(noise), Colorspace::Rgb, false, 8, width, height, width * 3);
         p.save_to_bufferv(kind, &[]).expect("saved")
+    }
+
+    /// `jpeg` as a phone held sideways writes it: the pixels lie, a note says how to turn them.
+    fn turned(jpeg: &[u8]) -> Vec<u8> {
+        let note = b"\xFF\xE1\0\x22Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        [&jpeg[..2], &note[..], &jpeg[2..]].concat()
+    }
+
+    #[test]
+    fn a_photo_of_the_phone_becomes_a_png_the_right_way_up() {
+        let png = picture(40, 30, "png");
+        assert_eq!(for_pasting(png.clone()), Some(png), "a screenshot stays exact");
+        let size = |b: Vec<u8>| Pixbuf::from_read(Cursor::new(b)).map(|p| (p.width(), p.height())).expect("picture");
+        let jpeg = picture(40, 30, "jpeg");
+        assert_eq!(size(for_pasting(jpeg.clone()).expect("png")), (40, 30));
+        assert_eq!(size(for_pasting(turned(&jpeg)).expect("png")), (30, 40));
+        assert_eq!(for_pasting(b"no picture".to_vec()), None);
     }
 
     #[test]

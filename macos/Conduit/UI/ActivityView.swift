@@ -216,7 +216,8 @@ private struct ActivityEntryView: View {
                 title: title, detail: (names.isEmpty ? (t.receipt?.detail ?? "") : names) + size, failed: allFailed
             )
         case .screenshot(let s, _):
-            return Description(icon: "screenshot", title: "Screenshot from phone",
+            let photo = NewPicture.isPhoto(path: s.vfsPath)
+            return Description(icon: photo ? "image" : "screenshot", title: photo ? "Photo from phone" : "Screenshot from phone",
                                detail: "\(s.width) × \(s.height) · \(FormatHelpers.formatBytes(s.sizeBytes))",
                                detailIsPrivate: false)
         case .screenCopy(let width, let height, let bytes):

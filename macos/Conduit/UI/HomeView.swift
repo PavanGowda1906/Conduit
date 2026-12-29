@@ -329,9 +329,9 @@ struct HomeView: View {
 
     private var handoffCard: some View {
         let on = env.screenshotHandoff.enabled
-        return HomeCard(icon: "screenshot", isHighlighted: on, title: "Phone screenshots",
+        return HomeCard(icon: "screenshot", isHighlighted: on, title: "Photos and screenshots",
                         subtitle: on && !env.screenshotHandoff.autoCopyEnabled ? "Appear here as a preview" : "Appear here, ready to paste") {
-            PixelSwitch("Phone screenshots", isOn: Binding(
+            PixelSwitch("Photos and screenshots", isOn: Binding(
                 get: { env.screenshotHandoff.enabled },
                 set: { env.screenshotHandoff.setEnabled($0) }
             ))

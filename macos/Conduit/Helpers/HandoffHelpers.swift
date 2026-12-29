@@ -75,7 +75,7 @@ extension HandoffFileNames {
         let ext = mime.lowercased() == "image/jpeg" ? "jpg" : "png"
         let safe = sanitize(raw, fallback: "Screenshot.\(ext)")
         let current = (safe as NSString).pathExtension.lowercased()
-        if ["png", "jpg", "jpeg"].contains(current) { return safe }
+        if ["png", "jpg", "jpeg", "heic", "heif", "webp", "avif"].contains(current) { return safe }
         let base = (safe as NSString).deletingPathExtension
         return (base.isEmpty ? "Screenshot" : base) + "." + ext
     }

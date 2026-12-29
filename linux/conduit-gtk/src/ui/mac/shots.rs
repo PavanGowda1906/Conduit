@@ -162,8 +162,19 @@ fn mac_parts() {
                 pump(200);
             }
             if want("messages") {
-                for (name, otp) in [("alert", None), ("alert-code", Some("482913".to_owned()))] {
-                    let text = if otp.is_some() { "Your code is 482913" } else { "Are we still on for seven?" };
+                for (name, otp) in [("alert", None), ("alert-code", Some("482913".to_owned())), ("alert-plain", None)] {
+                    let text = if otp.is_some() { "Your code is 482913" } else { "Are we still on for lunch at one? I can book the table by the window, or we take the one in the garden." };
+                    let has_picture = name == "alert";
+                    ctx.toasts.set_alert_painter(std::rc::Rc::new(move |_, done| {
+                        let fill = |c: [u8; 4], side: i32| -> gtk::gdk::Texture {
+                            let pixels = gtk::glib::Bytes::from_owned(c.repeat((side * side) as usize));
+                            gtk::gdk::MemoryTexture::new(side, side, gtk::gdk::MemoryFormat::R8g8b8a8, &pixels, side as usize * 4).upcast()
+                        };
+                        done(crate::toasts::AlertLooks {
+                            app: has_picture.then(|| fill([0x2b, 0xb7, 0x41, 0xff], 96)),
+                            picture: has_picture.then(|| fill([0xe8, 0x8c, 0x6a, 0xff], 112)),
+                        })
+                    }));
                     ctx.toasts.alert(&conduit_ffi::NotificationItem {
                         key: name.into(),
                         package: "com.example.chat".into(),
@@ -176,7 +187,14 @@ fn mac_parts() {
                         title: "Asha".into(),
                         text: text.into(),
                         otp,
-                        actions: Vec::new(),
+                        actions: if has_picture {
+                            vec![
+                                conduit_ffi::NotificationActionItem { index: 0, title: "Reply".into(), has_reply: true },
+                                conduit_ffi::NotificationActionItem { index: 1, title: "Mark as read".into(), has_reply: false },
+                            ]
+                        } else {
+                            Vec::new()
+                        },
                     });
                     pump(500);
                     save(&win, &dir, &format!("message-{name}-{tag}"));

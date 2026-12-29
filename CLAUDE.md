@@ -82,14 +82,14 @@ code pairing turn Wireless Mode on; zero-click USB pairing turns it on only if t
     checkout is a **git worktree** (branch `ui/pixelos-expressive`); sibling worktrees (`conduit-v2` = `master`,
     `conduit-v2-backend`, `conduit-v2-liquid`) must not be touched.
 
-## Build, test, run (counts verified 2026-12-28 on `opt/audit-sweep`)
+## Build, test, run (counts verified 2026-12-29 on `opt/audit-sweep`)
 
 Gates before reporting any code change as done: Rust tests, Android tests, Swift tests, and an unsigned Xcode
 build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assembleDebug`) + FFI + xcodebuild +
 the Python script tests, but **not** `swift test`.
 
 ```sh
-# Rust (521 tests)
+# Rust (529 tests)
 cargo test --workspace
 cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (6), not part of --workspace
 
@@ -98,14 +98,14 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 1080 tests: 987 Swift Testing + 93 XCTest
+swift test --package-path macos                         # 1094 tests: 1001 Swift Testing + 93 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 666 debug unit tests (testDebugUnitTest)
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 671 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk

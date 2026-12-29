@@ -134,7 +134,8 @@ final class AppEnvironment: ObservableObject {
         self.activity = activity
         self.autoConnect = autoConnect
         firstSteps = FirstStepsController(autoConnect: autoConnect, pairing: pairing)
-        FloatingToastController.appIcon = { [weak appCatalog] in appCatalog?.icons[$0] }
+        FloatingToastController.appIcon = { [weak appCatalog] in appCatalog?.icon(of: $0) }
+        FloatingToastController.fetchAppIcon = { [weak appCatalog] in await appCatalog?.fetchIcon(of: $0) }
         // There is no route yet: `AdbTarget` holds the one phone that is plugged in.
         firstSteps.showScreen = { [weak self] in
             guard let self, let serial = AdbTarget.shared.serial else { return }
@@ -297,6 +298,22 @@ final class AppEnvironment: ObservableObject {
         case .usbScrcpy, .bridgeScrcpy: startMirror(config)
         case .unavailable: break
         }
+    }
+
+    private var mirrorWhenAppOpens = MirrorWhenAppOpens()
+
+    func appOpened() {
+        mirrorWhenAppOpens.appOpened(at: Date())
+        mirrorIfJustOpened()
+    }
+
+    /// After every change of the app's state: "Turn on Mirror when app opens".
+    func mirrorIfJustOpened() {
+        guard mirrorWhenAppOpens.shouldStart(
+            isWanted: UserDefaults.standard.bool(forKey: DefaultsKey.mirrorWhenAppOpens.rawValue),
+            isIdle: !isMirroring && !isMirrorOpening && !pcMode.isActive && !isCameraRunning && !screenRecording.isActive,
+            scrcpyReachesPhone: streamRoute.isScrcpy, now: Date()) else { return }
+        startMirror(ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
     }
 
     private var isStartingMirror = false { didSet { objectWillChange.send() } }

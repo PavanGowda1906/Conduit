@@ -12,7 +12,7 @@ test-util = []
 conduit-protocol.workspace = true
 conduit-transport.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "time"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["fs", "test-util"] }

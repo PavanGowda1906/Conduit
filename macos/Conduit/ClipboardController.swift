@@ -218,7 +218,7 @@ final class ClipboardController {
     func copy(_ clip: Clip) {
         switch clip.payload {
         case .text(let text): writeHandoffText(text, status: "Copied again")
-        case .image(let mime, let data): copyImageToPasteboard(mime: mime, bytes: data)
+        case .image(_, let data): Task { await copyImageToPasteboard(data) }
         }
     }
 
@@ -340,20 +340,10 @@ final class ClipboardController {
     /// Puts a full-resolution photo or screenshot on the Mac pasteboard and records the write in the echo
     /// guard, so clipboard Auto-Sync never sends the same screenshot back to the phone.
     @discardableResult
-    func copyImageToPasteboard(mime: String, bytes: Data) -> Bool {
+    func copyImageToPasteboard(_ bytes: Data) async -> Bool {
         guard bytes.count <= Self.maxScreenshotBytes else { return false }
-        let png: Data
-        if mime == "image/png" {
-            png = bytes
-        } else {
-            guard let image = NSImage(data: bytes),
-                  let tiff = image.tiffRepresentation,
-                  let rep = NSBitmapImageRep(data: tiff),
-                  let converted = rep.representation(using: .png, properties: [:]) else {
-                return false
-            }
-            png = converted
-        }
+        // A large photo takes a second.
+        guard let png = await Task.detached(priority: .userInitiated, operation: { PastablePicture.png(from: bytes) }).value else { return false }
         pasteboard.clearContents()
         pasteboard.setData(png, forType: .png)
         // Records both the pasteboard generation and the PNG digest in the echo guard. The

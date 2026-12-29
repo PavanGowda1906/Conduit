@@ -87,4 +87,33 @@ import Testing
         #expect(!MirrorAutostart.shouldStart(isWanted: true, isIdle: false, scrcpyReachesPhone: true))
         #expect(!MirrorAutostart.shouldStart(isWanted: true, isIdle: true, scrcpyReachesPhone: false))
     }
+
+    @Test func theMirrorComesOnceForEveryOpeningOfTheApp() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        func ask(_ rule: inout MirrorWhenAppOpens, after s: TimeInterval, wanted: Bool = true, idle: Bool = true, reaches: Bool = true) -> Bool {
+            rule.shouldStart(isWanted: wanted, isIdle: idle, scrcpyReachesPhone: reaches, now: start + s)
+        }
+        var rule = MirrorWhenAppOpens()
+        #expect(!ask(&rule, after: 0), "the app has not opened yet")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 1, reaches: false), "waits for the phone")
+        #expect(ask(&rule, after: 20))
+        #expect(!ask(&rule, after: 21), "closed by the user or dropped by the link: it stays closed")
+
+        rule.appOpened(at: start + 30)
+        #expect(ask(&rule, after: 31), "opened again")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 5, idle: false), "something is on already")
+        #expect(!ask(&rule, after: 9), "and closing that does not open the Mirror")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 5, wanted: false))
+        #expect(!ask(&rule, after: 6), "switching it on counts from the next opening")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 100, reaches: false))
+        #expect(!ask(&rule, after: MirrorWhenAppOpens.patience), "nobody expects a window minutes later")
+    }
 }

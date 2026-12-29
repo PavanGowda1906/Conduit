@@ -725,6 +725,21 @@ impl ConduitClient {
         Ok(self.handle.notif_dismiss(&key).await?)
     }
 
+    /// Opens on the phone what the alert is about, as a tap on it there. `Conflict`: it opens nothing.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn open_notification(&self, key: String) -> Result<(), ConduitError> {
+        check_key(&key)?;
+        Ok(self.handle.notif_open(&key).await?)
+    }
+
+    /// The alert's own picture as PNG, such as the sender's; none for many. Private like its text: for the
+    /// screen only, never for one that is hidden.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn notification_picture(&self, key: String) -> Result<Vec<u8>, ConduitError> {
+        check_key(&key)?;
+        Ok(self.handle.notif_picture(&key).await?)
+    }
+
     #[uniffi::method(async_runtime = "tokio")]
     pub async fn get_permissions(&self) -> Result<PermissionsState, ConduitError> {
         let p = self.handle.sys_permissions().await?;

@@ -42,6 +42,8 @@ Columns:
 | Clipboard Auto-Sync both ways, echo guard | yes | yes: `wl-paste --watch` / `wl-copy` on Wayland, `xclip` poll on X11 | `features/clipboard.rs`, `conduit-platform::clipboard` | yes (echo guard, backend choice) | Galaxy J6 on Fedora, 2026-12-26: both ways, Push, Pull | |
 | Password-manager items skipped | concealed pasteboard types | yes (`x-kde-passwordManagerHint`) | `features/clipboard.rs` | | not yet (L-4.6) | Only managers that set that hint are detected |
 | Screenshot handoff (popup, auto-copy) | yes | yes: a card in the window while that is in front, else a notification, both with Copy and Save to Desktop | `features/handoff.rs`, `ui/screenshot_card.rs` | yes (times, places, words) | not yet | Not in TESTING.md yet |
+| Photos taken on the phone arrive like screenshots, are named as photos and paste as PNG | yes | yes | `features/hand_over.rs` (`for_pasting`), `features/policy.rs` | yes (turned photo, names) | the phone's side on simulated Android 9 to 17, 2026-12-29 | |
+| Turn on Mirror when app opens (off by default) | yes | yes | `mirror/at_open.rs` | yes (the rule) | not yet | |
 | Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/send_sheet.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
 | Files and pictures into the open app: Ctrl+V and drops on Mirror and PC Mode | yes, also on App Windows | yes; App Windows are scrcpy's own window, where dropped files are only saved | `conduit-scrcpy::shell::hand_over`, `features/hand_over.rs`, `embed/input.rs` | yes (command, answers, words, picture sizes; the script is compared with the Mac's) | not yet | HANDOFF 10.7r |
 | Recent Clips: what went over the clipboard in the last hour, in memory only | yes | yes (Home, command bar) | `features/clips.rs`, `ui/recent_clips.rs` | yes | not yet | |
@@ -106,7 +108,7 @@ Columns:
 
 | Item | Status | Gap |
 |---|---|---|
-| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-29 on Fedora 44 (ARM): 1696 pass | 39 need a display or a phone and are ignored |
+| Linux workspace tests (`cargo test --manifest-path linux/Cargo.toml --workspace`) | 2026-12-29 on Fedora 44 (ARM): 1703 pass | 39 need a display or a phone and are ignored |
 | Phone-free end-to-end harness (`linux/crates/conduit-e2e`, mock v3 companion) | 3 pass | |
 | The release app against that companion (`linux/scripts/pretend-phone/run.sh`) | 2026-12-29 on Fedora 44 (ARM), debug build: all 54 checks | Alerts with reply, a call, music, ringing, clipboard, downloads and uploads, new folder, rename, delete, a download cut off half way, reconnecting, a phone that forgot the pairing, unpairing. Not the mirror, PC Mode, camera, a mount or anything over adb |
 | The guide for a new user, with a pretend adb (`linux/scripts/pretend-phone/guide.py`) | 2026-12-29 on Fedora 44 (ARM): all 25 checks | Cable, missing udev rules, USB debugging question, two phones, install, a refusal, pairing that gets no answer, both looks. Not a real phone, and not a pairing that succeeds |

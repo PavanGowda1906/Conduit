@@ -1,7 +1,7 @@
 //! Screenshot and share handoff with the phone (ports of `ScreenshotHandoffController.swift` and
 //! `HandoffController.swift`).
 //!
-//! * **Screenshots**: with "Screenshot popups" or "Auto-copy screenshots" on, the phone pushes
+//! * **Screenshots**: with "Screenshot popups" or "Auto-copy photos and screenshots" on, the phone pushes
 //!   each new screenshot (`subscribe_screenshots`, a <= 64 KiB JPEG preview). It is shown as a card
 //!   in Conduit's window while that is in front (`ui/screenshot_card.rs`), else as a desktop
 //!   notification with Copy / Save to Desktop (an in-window toast without a daemon); auto-copy
@@ -89,7 +89,7 @@ type ShotCard = Rc<dyn Fn(&ScreenshotInfo, bool) -> bool>;
 /// What a screenshot's Copy or Save says, in the Mac's words.
 pub mod said {
     pub const NO_PHONE: &str = "Phone not connected";
-    pub const TOO_LARGE: &str = "Image is too large to copy";
+    pub const TOO_LARGE: &str = "Too large to copy. Save it instead.";
     pub const COPYING: &str = "Copying…";
     pub const COPIED: &str = "Copied";
     pub const NOT_COPIED: &str = "Could not copy image";
@@ -466,10 +466,14 @@ impl Handoff {
         }
         self.record(Activity::Screenshot(screenshot.clone(), None));
         if !popups {
-            let weak = Rc::downgrade(self);
+            let (weak, photo) = (Rc::downgrade(self), policy::is_photo(&screenshot.vfs_path));
             return self.copy_screenshot(&screenshot, move |words| {
                 if let Some(this) = weak.upgrade() {
-                    this.set_status(if words == said::COPIED { "Screenshot copied" } else { words });
+                    this.set_status(match words {
+                        said::COPIED if photo => "Photo copied",
+                        said::COPIED => "Screenshot copied",
+                        other => other,
+                    });
                 }
             });
         }
@@ -497,7 +501,8 @@ impl Handoff {
         let icon = png_from_preview(&shot.preview_jpeg);
         let body = shot_line(&shot, copied);
         let weak = Rc::downgrade(self);
-        self.notice("Screenshot from phone", &body, icon, SHOT_ACTIONS.to_vec(), move |key| {
+        let title = policy::new_picture(&shot.vfs_path);
+        self.notice(title, &body, icon, SHOT_ACTIONS.to_vec(), move |key| {
             let Some(this) = weak.upgrade() else { return };
             if !phone.is_current() {
                 return this.ctx.toast(SWITCHED);
@@ -506,7 +511,7 @@ impl Handoff {
             let weak = weak.clone();
             let tell = move |words: &'static str| {
                 if let Some(this) = weak.upgrade().filter(|_| words != said::SAVED) {
-                    this.notice("Screenshot from phone", words, None, Vec::new(), |_| {});
+                    this.notice(title, words, None, Vec::new(), |_| {});
                 }
             };
             match key {
@@ -526,15 +531,19 @@ impl Handoff {
             return done(said::TOO_LARGE);
         }
         let path = s.vfs_path.clone();
-        let mime = s.mime.clone();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
-            move |c| async move { c.vfs_read_file(path, policy::MAX_SCREENSHOT_BYTES).await },
-            move |r: Result<Vec<u8>, ConduitError>| {
+            move |c| async move {
+                let bytes = c.vfs_read_file(path, policy::MAX_SCREENSHOT_BYTES).await?;
+                // A large photo takes a second.
+                Ok(tokio::task::spawn_blocking(move || super::hand_over::for_pasting(bytes)).await.ok().flatten())
+            },
+            move |r: Result<Option<Vec<u8>>, ConduitError>| {
                 let Some(this) = weak.upgrade() else { return };
                 match r {
-                    Ok(bytes) => {
-                        this.clipboard.copy_image_then(&mime, bytes, |there| done(if there { said::COPIED } else { said::NOT_COPIED }));
+                    Ok(None) => done(said::NOT_COPIED),
+                    Ok(Some(png)) => {
+                        this.clipboard.copy_image_then("image/png", png, |there| done(if there { said::COPIED } else { said::NOT_COPIED }));
                     }
                     Err(e) => {
                         log::info!("handoff: screenshot not copied: {}", kind(&e));

@@ -480,7 +480,21 @@ extension NotificationStore: ToastActionHandler {
         return await perform(key) { try await $0.dismissNotification(key: key) }
     }
 
-    func toastOpenOnPhone(package: String) async -> String? {
+    /// As a tap on the alert there: the very chat, not only the app. Without that, or on an older phone app, the
+    /// app is opened.
+    func toastOpenOnPhone(_ item: NotificationItem) async -> String? {
+        if let client, !item.isTest, (try? await client.openNotification(key: item.key)) != nil { return nil }
+        return await openOnPhone(package: item.package)
+    }
+
+    func toastMute(package: String) { setMuted(package, true) }
+
+    func toastPicture(key: String) async -> NSImage? {
+        guard let client, let png = try? await client.notificationPicture(key: key) else { return nil }
+        return await AppCatalogStore.decode([(key, png)])[key]?.nsImage
+    }
+
+    private func openOnPhone(package: String) async -> String? {
         do {
             try await PhoneAppLauncher.launch(package: package, adbPath: TunnelModel.locateADB())
             return nil

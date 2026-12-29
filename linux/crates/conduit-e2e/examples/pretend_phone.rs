@@ -84,11 +84,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "state" => p.with_state(|s| {
                 println!(
-                    "sessions {} wrong keys {} notifications {} dismissed {} replies {:?} actions {} clipboard {} playing {} ringing {} rating {:?}",
+                    "sessions {} wrong keys {} notifications {} dismissed {} opened {} replies {:?} actions {} clipboard {} playing {} ringing {} rating {:?}",
                     p.authenticated_sessions(),
                     p.auth_failures(),
                     s.notifications.len(),
                     s.dismissed.len(),
+                    s.opened.len(),
                     s.replies.iter().map(|(_, t)| t.len()).collect::<Vec<_>>(),
                     s.actions.len(),
                     s.clipboard.len(),
@@ -141,6 +142,8 @@ fn start(address: &str, secret: &[u8]) -> Result<MockPhone, Box<dyn std::error::
     phone.with_state(|s| {
         s.clipboard = "Sample clipboard".into();
         s.battery = Some(battery(64, false));
+        // Every alert has a picture, as a chat has its sender's.
+        s.alert_picture = Some(include_bytes!("../../../packaging/icons/hicolor/64x64/apps/io.conduit.Conduit.png").to_vec());
         s.notifications =
             vec![chat_notification(1, "Sample sender", "First sample"), chat_notification(2, "Another", "Second sample")];
         s.media = MediaState {

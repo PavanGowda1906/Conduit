@@ -30,7 +30,11 @@ pub fn brief(what: &Activity) -> Brief {
     let b = |symbol, title: &str, detail: String| Brief { symbol, title: title.to_owned(), detail, failed: false };
     match what {
         Activity::Screenshot(s, _) => {
-            b("screenshot", "Screenshot from phone", format!("{} × {} · {}", s.width, s.height, policy::format_bytes(s.size_bytes)))
+            let (symbol, title) = match policy::is_photo(&s.vfs_path) {
+                true => ("photo_library", "Photo from phone"),
+                false => ("screenshot", "Screenshot from phone"),
+            };
+            b(symbol, title, format!("{} × {} · {}", s.width, s.height, policy::format_bytes(s.size_bytes)))
         }
         Activity::LinkIn(url) => b(sym::LINK, "Link from phone", policy::url_host(url)),
         Activity::LinkOut(url) => b(sym::LINK, "Link sent to phone", policy::url_host(url)),
@@ -421,7 +425,7 @@ fn sample_shot() -> conduit_ffi::ScreenshotInfo {
     let picture = crate::design::backdrop::procedural_scene(180, 400, 0.58, true, 11).texture();
     conduit_ffi::ScreenshotInfo {
         media_id: 0,
-        vfs_path: String::new(),
+        vfs_path: "/Pictures/Screenshots/sample.png".into(),
         name: "Sample_screenshot_20261225_101500.png".into(),
         mime: "image/png".into(),
         size_bytes: 1_800_000,

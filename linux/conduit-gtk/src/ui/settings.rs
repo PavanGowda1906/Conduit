@@ -98,10 +98,11 @@ pub const INDEX: &[Entry] = &[
     entry(ALERTS, "calls", "Call alerts", "incoming answer decline ringing awareness"),
     entry(ALERTS, "test_alert", "Test alert", "try notification sample"),
     entry(SHARING, "clipboard_autosync", "Shared clipboard", "copy paste auto-sync"),
-    entry(SHARING, "screenshot_popups", "Phone screenshots", "screenshot handoff photo preview picture popup"),
-    entry(SHARING, "auto_copy_screenshots", "Copy screenshots by itself", "auto-copy clipboard photo picture image"),
+    entry(SHARING, "screenshot_popups", "Photos and screenshots", "phone screenshots handoff camera photo preview picture popup"),
+    entry(SHARING, "auto_copy_screenshots", "Copy photos and screenshots by itself", "auto-copy clipboard photo picture image"),
     entry(MIRROR, "wireless", "Screen over Wi-Fi", "wireless scrcpy adb arm disarm bridge wi-fi wifi"),
     entry(MIRROR, "idle_disarm", "Turn off when unused", "idle auto-disarm timer bridge"),
+    entry(MIRROR, "mirror_when_app_opens", "Turn on Mirror when app opens", "automatic start launch login by itself screen phone"),
     entry(MIRROR, "mirror_quality", "Picture quality", "mirror preset resolution sharp data saver balanced"),
     entry(MIRROR, "mirror_fps", "Frame rate", "fps hz smooth 120 60"),
     entry(MIRROR, "mirror_bit_rate", "Bit rate (Mbit/s)", "mbps bandwidth"),
@@ -1567,11 +1568,11 @@ pub(crate) fn sensitive_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
 }
 
 pub(crate) fn screenshot_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "screenshot_popups", "screenshot", "Phone screenshots", "Appear here as a preview", on, |s, v| s.screenshot_popups = v, |_, _| {})
+    switch_row(ctx, "screenshot_popups", "screenshot", "Photos and screenshots", "New ones of the phone appear here as a preview", on, |s, v| s.screenshot_popups = v, |_, _| {})
 }
 
 pub(crate) fn copy_screenshots_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "auto_copy_screenshots", sym::COPY, "Copy screenshots by itself", "Each one is in this computer's clipboard at once, in full size", on, |s, v| s.auto_copy_screenshots = v, |_, _| {})
+    switch_row(ctx, "auto_copy_screenshots", sym::COPY, "Copy photos and screenshots by itself", "Each one is in this computer's clipboard at once, in full size", on, |s, v| s.auto_copy_screenshots = v, |_, _| {})
 }
 
 /// An empty group of rows in the look that runs.
@@ -2079,6 +2080,7 @@ fn mirror_group(ctx: &Ctx) -> gtk::Widget {
     let s = ctx.settings.borrow().clone();
     let list = switch_list();
     let says = note("");
+    list.append(&mirror_part::when_app_opens_row(ctx));
     mirror_rows(ctx, &list, says.clone());
     list.append(&stay_awake_row(ctx, s.stay_awake));
     list.append(&screen_off_row(ctx, s.turn_screen_off));

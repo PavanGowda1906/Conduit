@@ -35,7 +35,7 @@ final class CallToastController {
         hide()
         let panel = HandoffToastPanel(icon: "call", title: popup.title, detail: popup.detail)
         panel.staysUntilClosed = true
-        panel.place = .topCentre
+        panel.corner = .topCentre
         panel.onDidDismiss = { [weak self] in
             self?.keeper.close()
             self?.panel = nil
@@ -43,13 +43,13 @@ final class CallToastController {
         if popup.canControl {
             let telemetry = environment.telemetry
             panel.setButtons([
-                .init(title: "Answer", style: .primary) { [weak panel] in
-                    panel?.setBusy(true)
-                    telemetry.answerCall { panel?.finished($0) }
-                },
-                .init(title: "Decline", style: .tonal) { [weak panel] in
+                .init(title: "Decline", style: .decline) { [weak panel] in
                     panel?.setBusy(true)
                     telemetry.endCall { panel?.finished($0) }
+                },
+                .init(title: "Answer", style: .answer) { [weak panel] in
+                    panel?.setBusy(true)
+                    telemetry.answerCall { panel?.finished($0) }
                 },
             ])
         }
@@ -62,7 +62,7 @@ private extension HandoffToastPanel {
     /// The call's state on the phone takes the panel away, not the answer to the button.
     func finished(_ error: String?) {
         setBusy(false)
-        showStatus(error.map { "Call control failed: \($0)" } ?? "")
+        showStatus(error.map { .problem("Call control failed: \($0)") })
     }
 }
 

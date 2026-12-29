@@ -817,8 +817,8 @@ struct SettingsView: View {
                 )
             )
             preferenceRow(
-                "Phone screenshots",
-                subtitle: "Appear here as a preview",
+                "Photos and screenshots",
+                subtitle: "New ones of the phone appear here as a preview",
                 icon: "screenshot",
                 position: .middle,
                 isOn: Binding(
@@ -827,7 +827,7 @@ struct SettingsView: View {
                 )
             )
             preferenceRow(
-                "Copy screenshots by itself",
+                "Copy photos and screenshots by itself",
                 subtitle: "Each one is in this Mac's clipboard at once, in full size",
                 icon: "content_copy",
                 position: .last,

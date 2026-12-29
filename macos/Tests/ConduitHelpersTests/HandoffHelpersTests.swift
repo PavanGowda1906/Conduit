@@ -80,6 +80,8 @@ struct HandoffHelpersTests {
     @Test func screenshotNamesAlwaysEndInAnImageExtension() {
         #expect(HandoffFileNames.screenshotName("Screenshot_2026.png", mime: "image/png") == "Screenshot_2026.png")
         #expect(HandoffFileNames.screenshotName("shot.jpeg", mime: "image/jpeg") == "shot.jpeg")
+        #expect(HandoffFileNames.screenshotName("IMG_1.heic", mime: "image/jpeg") == "IMG_1.heic", "a photo keeps its kind")
+        #expect(HandoffFileNames.screenshotName("IMG_1.HEIC", mime: "image/png") == "IMG_1.HEIC", "whatever the phone calls it")
         #expect(HandoffFileNames.screenshotName("evil.app", mime: "image/png") == "evil.png")
         #expect(HandoffFileNames.screenshotName("../../x.command", mime: "image/jpeg") == "x.jpg")
         #expect(HandoffFileNames.screenshotName(".hidden", mime: "image/png") == "hidden.png")

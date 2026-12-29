@@ -2,6 +2,21 @@
 
 use super::*;
 use crate::embed::host;
+use crate::mirror::at_open;
+
+pub(crate) fn when_app_opens_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    let on = at_open::wanted(&ctx.settings.borrow().extra);
+    switch_row(
+        ctx,
+        "mirror_when_app_opens",
+        sym::SCREEN,
+        "Turn on Mirror when app opens",
+        "Open Conduit, and the phone's screen comes by itself once the phone is connected. Also after you log in, if Conduit opens then",
+        on,
+        |s, v| at_open::set_wanted(&mut s.extra, v),
+        |_, _| {},
+    )
+}
 
 pub(super) fn rows(ctx: &Ctx, list: &gtk::ListBox) {
     let on = host::passes_gamepads(&ctx.settings.borrow().extra);

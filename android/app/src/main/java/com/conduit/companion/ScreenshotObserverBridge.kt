@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +15,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -324,6 +327,7 @@ class AndroidScreenshotWatchPlatform(
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
+            MediaStore.Images.Media.ORIENTATION,
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATA,
@@ -356,6 +360,7 @@ class AndroidScreenshotWatchPlatform(
         val size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
         val width = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
         val height = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
+        val orientation = cursor.getColumnIndex(MediaStore.Images.Media.ORIENTATION)
         val taken = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
         val added = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
         val data = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
@@ -370,15 +375,15 @@ class AndroidScreenshotWatchPlatform(
             val vfsPath = vfsFromData
                 ?: relativePath?.let { ScreenshotClassifier.canonicalVirtualPath(it, displayName) }
                 ?: continue
-            val mimeType = normalizedMime(cursor.getString(mime), displayName)
-            var imageWidth = cursor.getInt(width)
-            var imageHeight = cursor.getInt(height)
+            val mimeType = ScreenshotClassifier.mimeForTheComputer(cursor.getString(mime), displayName)
+            val degrees = if (orientation >= 0) cursor.getInt(orientation) else 0
+            var (seenWidth, seenHeight) = ScreenshotClassifier.sizeAsSeen(cursor.getInt(width), cursor.getInt(height), degrees)
             val isPending = pending >= 0 && cursor.getInt(pending) != 0
-            if ((imageWidth <= 0 || imageHeight <= 0) && absolute != null && !isPending) {
-                val bounds = boundsOf(absolute)
+            if ((seenWidth <= 0 || seenHeight <= 0) && absolute != null && !isPending) {
+                val bounds = sizeInFile(absolute)
                 if (bounds != null) {
-                    imageWidth = bounds.first
-                    imageHeight = bounds.second
+                    seenWidth = bounds.first
+                    seenHeight = bounds.second
                 }
             }
             val takenMs = cursor.getLong(taken).takeIf { it > 0 }
@@ -393,8 +398,8 @@ class AndroidScreenshotWatchPlatform(
                 name = displayName,
                 mime = mimeType,
                 sizeBytes = bytes,
-                width = imageWidth,
-                height = imageHeight,
+                width = seenWidth,
+                height = seenHeight,
                 takenMs = takenMs,
                 isPending = isPending,
             )
@@ -402,16 +407,18 @@ class AndroidScreenshotWatchPlatform(
         return rows
     }
 
-    private fun normalizedMime(mime: String?, name: String): String = when {
-        mime == "image/jpeg" || mime == "image/png" -> mime
-        name.endsWith(".jpg", ignoreCase = true) || name.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
-        else -> "image/png"
-    }
-
-    private fun boundsOf(path: String): Pair<Int, Int>? {
+    /** For a row Android has not filled in yet. */
+    private fun sizeInFile(path: String): Pair<Int, Int>? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, options)
-        return if (options.outWidth > 0 && options.outHeight > 0) options.outWidth to options.outHeight else null
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
+        val turn = try {
+            ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (_: IOException) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val lies = turn in ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
+        return ScreenshotClassifier.sizeAsSeen(options.outWidth, options.outHeight, if (lies) 90 else 0)
     }
 
     override fun preview(candidate: ScreenshotCandidate): ByteArray? {
@@ -425,18 +432,19 @@ class AndroidScreenshotWatchPlatform(
                 null
             }
         } ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= HandoffCodec.PREVIEW_MAX_EDGE * 2) {
-            sample *= 2
-        }
+        // Unlike BitmapFactory it turns a photo the way the phone was held.
         val bitmap = try {
-            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
+                var sample = 1
+                while (maxOf(info.size.width, info.size.height) / (sample * 2) >= HandoffCodec.PREVIEW_MAX_EDGE * 2) sample *= 2
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (_: IOException) {
+            return null // Not written to the end yet, or no picture.
         } catch (_: RuntimeException) {
-            null
-        } ?: return null
+            return null
+        }
         return try {
             JpegFit.encode(bitmap, HandoffCodec.PREVIEW_MAX_EDGE, HandoffCodec.MAX_PREVIEW_JPEG_BYTES, HandoffCodec::isJpeg)
         } finally {

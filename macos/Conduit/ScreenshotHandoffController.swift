@@ -109,7 +109,7 @@ final class ScreenshotHandoffController {
             do {
                 try await client.setScreenshotHandoff(enabled: on)
             } catch {
-                self?.panel?.showStatus(on ? "Could not enable handoff" : "Could not disable handoff")
+                self?.panel?.showStatus(.problem(on ? "Could not enable handoff" : "Could not disable handoff"))
             }
         }
     }
@@ -163,15 +163,15 @@ final class ScreenshotHandoffController {
     private func copy(_ screenshot: ScreenshotInfo, from preview: ScreenshotPreviewPanel) {
         guard preview === panel else { return }
         guard let client else {
-            preview.showStatus("Phone not connected")
+            preview.showStatus(.problem("Phone not connected"))
             return
         }
         guard screenshot.sizeBytes <= UInt64(Self.maxImageBytes) else {
-            preview.showStatus("Image is too large to copy")
+            preview.showStatus(.problem("Too large to copy. Save it instead."))
             return
         }
         preview.setBusy(true)
-        preview.showStatus("Copying…")
+        preview.showStatus(.working("Copying…"))
         let limit = Self.maxImageBytes
         Task { [weak self, weak preview] in
             do {
@@ -180,15 +180,18 @@ final class ScreenshotHandoffController {
                     try await client.vfsReadFile(remotePath: screenshot.vfsPath, maxBytes: limit)
                 }.value
                 guard let self, let preview, preview === self.panel else { return }
-                if self.clipboard.copyImageToPasteboard(mime: screenshot.mime, bytes: data) {
-                    preview.showStatus("Copied")
+                let isCopied = await self.clipboard.copyImageToPasteboard(data)
+                guard preview === self.panel else { return }
+                if isCopied {
+                    preview.showStatus(.done("Copied"))
                 } else {
-                    preview.showStatus("Could not copy image")
+                    preview.showStatus(.problem("Could not copy image"))
                 }
                 preview.setBusy(false)
             } catch {
                 guard let preview, preview === self?.panel else { return }
-                preview.showStatus("Could not copy image")
+                let isAway = (error as? ConduitError) == .NotConnected
+                preview.showStatus(.problem(isAway ? "Phone not connected" : "Could not copy image"))
                 preview.setBusy(false)
             }
         }
@@ -197,15 +200,15 @@ final class ScreenshotHandoffController {
     private func save(_ screenshot: ScreenshotInfo, from preview: ScreenshotPreviewPanel) {
         guard preview === panel else { return }
         guard let client else {
-            preview.showStatus("Phone not connected")
+            preview.showStatus(.problem("Phone not connected"))
             return
         }
         guard let destination = Self.desktopDestination(for: screenshot.name, mime: screenshot.mime) else {
-            preview.showStatus("Desktop folder unavailable")
+            preview.showStatus(.problem("Desktop folder unavailable"))
             return
         }
         preview.setBusy(true)
-        preview.showStatus("Saving…")
+        preview.showStatus(.working("Saving…"))
         Task { [weak self, weak preview] in
             do {
                 // Streams to the final file (via a hidden sibling partial file) so no temp folder is used.
@@ -214,12 +217,12 @@ final class ScreenshotHandoffController {
                 }.value
                 HandoffController.markDownloaded(destination)
                 guard let preview, preview === self?.panel else { return }
-                preview.showStatus("Saved to Desktop")
+                preview.showStatus(.done("Saved to Desktop"))
                 preview.setBusy(false)
                 NSWorkspace.shared.activateFileViewerSelecting([destination])
             } catch {
                 guard let preview, preview === self?.panel else { return }
-                preview.showStatus("Could not save image")
+                preview.showStatus(.problem("Could not save image"))
                 preview.setBusy(false)
             }
         }
@@ -230,13 +233,13 @@ final class ScreenshotHandoffController {
     /// Copies a screenshot that may no longer be previewed. Returns a short status line.
     func copyFromHistory(_ screenshot: ScreenshotInfo) async -> String {
         guard let client else { return "Phone not connected" }
-        guard screenshot.sizeBytes <= UInt64(Self.maxImageBytes) else { return "Image is too large to copy" }
+        guard screenshot.sizeBytes <= UInt64(Self.maxImageBytes) else { return "Too large to copy. Save it instead." }
         let limit = Self.maxImageBytes
         do {
             let data = try await Task.detached(priority: .userInitiated) {
                 try await client.vfsReadFile(remotePath: screenshot.vfsPath, maxBytes: limit)
             }.value
-            return clipboard.copyImageToPasteboard(mime: screenshot.mime, bytes: data) ? "Copied" : "Could not copy image"
+            return await clipboard.copyImageToPasteboard(data) ? "Copied" : "Could not copy image"
         } catch {
             return "Could not copy image"
         }

@@ -1303,13 +1303,13 @@ impl Page {
         if look.live && look.place != Place::Earlier && self.opens(item) {
             root.set_cursor_from_name(Some("pointer"));
             let click = gtk::GestureClick::new();
-            let (weak, pkg) = (Rc::downgrade(self), item.package.clone());
+            let (weak, key, pkg) = (Rc::downgrade(self), item.key.clone(), item.package.clone());
             click.connect_released(move |g, n, x, y| {
                 // A button that can't be pressed now lets the click through.
                 let on = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::INSENSITIVE));
                 let on_button = on.is_some_and(|w| w.is::<gtk::Button>() || w.ancestor(gtk::Button::static_type()).is_some());
                 if let Some(p) = weak.upgrade().filter(|_| n == 1 && !on_button) {
-                    p.open(&pkg);
+                    p.open(&key, &pkg);
                 }
             });
             root.add_controller(click);
@@ -1324,12 +1324,13 @@ impl Page {
         self.demo || !notifications::is_local_key(&item.key)
     }
 
-    /// Opens the alert's app on the phone's own screen.
-    fn open(&self, package: &str) {
+    /// Opens on the phone's own screen what the alert is about.
+    fn open(&self, key: &str, package: &str) {
         if self.demo {
             return self.ctx.toast("Sample alert: nothing to open");
         }
-        self.f.app_windows.open_on_phone(package);
+        let ctx = self.ctx.clone();
+        crate::features::open_alert(&self.ctx.hub, &self.f, key.to_owned(), package.to_owned(), move |why| ctx.toast(&why));
     }
 
     /// What can be done about the alert's app: banners on this computer, clear them all.
@@ -1419,12 +1420,12 @@ impl Page {
             }
             if self.opens(item) {
                 let open = PillButton::new("open_in_new", if look.narrow { "Open" } else { "Open on the phone" }, Role::Surface).button;
-                set_accessible_label(&open, "Open the app on the phone", true);
+                set_accessible_label(&open, "Open this on the phone", true);
                 open.set_sensitive(look.live);
-                let (weak, pkg) = (Rc::downgrade(self), item.package.clone());
+                let (weak, key, pkg) = (Rc::downgrade(self), item.key.clone(), item.package.clone());
                 open.connect_clicked(move |_| {
                     if let Some(p) = weak.upgrade() {
-                        p.open(&pkg);
+                        p.open(&key, &pkg);
                     }
                 });
                 ends.push(open);

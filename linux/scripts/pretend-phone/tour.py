@@ -1,6 +1,8 @@
 """Every page and the things that go between the app and a phone."""
 import json
 from desk import *
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
 
 CONFIG, DATA, HOME = (os.environ[k] for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "HOME"))
 def state(key):
@@ -40,6 +42,12 @@ say("connects", becomes("sessions", "1", 25)); wait(1.5); click("Got it"); wait(
 say("the phone's battery, song and alerts", all(has(t) for t in ("64%", "Sample Song", "First sample"))); picture("home")
 
 phone("notify 7 New sender|Something new"); say("a new alert reaches the desktop", bool(until(lambda: notes, 6)))
+def drawn():
+    w, h, stride, alpha, bits, _, pixels = notes[max(notes)]["image"] or (0, 0, 0, False, 8, 0, b"")
+    if w: GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(bytes(pixels)), GdkPixbuf.Colorspace.RGB, alpha, bits, w, h, stride).savev(f"{OUT}/alert-picture.png", "png", [], [])
+    return w
+say("with the sender's picture", drawn() == 128)
+emit("ActionInvoked", GLib.Variant("(us)", (max(notes), "default"))); say("a click on it opens it on the phone", becomes("opened", "1"))
 emit("NotificationReplied", GLib.Variant("(us)", (max(notes, default=0), "hello")))
 say("the reply reaches the phone", until(lambda: "replies [5]" in phone("state"), 6))
 n = len(notes); phone("call"); say("a call shows, with its buttons", until(lambda: "Answer" in texts() and len(notes) > n, 6)); picture("call")
@@ -85,8 +93,10 @@ fill("half.bin")
 click("Save"); say("a slow download shows how far it is", until(lambda: has("s left"), 5)); picture("transfer")
 with open(f"{BOX}/orders", "w") as f: f.write("gone 9\n")
 say("a copy that is cut off waits", until(lambda: has("Waiting for the phone"), 6)); picture("transfer-waits")
-upload = lambda: place(next(n for n, _ in walk(app()) if name(n) == "Upload files"))
-was = upload(); click("Waiting for the phone"); say("each copy with Cancel", until(lambda: any(t.startswith("Cancel ") for t in texts()), 4)); picture("transfer-list"); say("and nothing moved", was == upload())
+upload = lambda: next((place(n) for n, _ in walk(app()) if name(n) == "Upload files"), None)
+# Measured before the picture is taken: a little later the page says that the phone doesn't answer, without the button.
+was = upload(); click("Waiting for the phone"); listed = until(lambda: any(t.startswith("Cancel ") for t in texts()), 4); now = upload()
+say("each copy with Cancel", listed); picture("transfer-list"); say("and nothing moved", was is not None and was == now)
 say("it has not failed", not has("Transfer failed"))
 keys.key("esc"); wait(0.4); click("Home"); say("says that the phone is away", until(lambda: has("Looking for Pretend Phone"), 8)); picture("away")
 say("back once it is there", until(lambda: "sessions 1" in phone("state"), 60)); wait(1)

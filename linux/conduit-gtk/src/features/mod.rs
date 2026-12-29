@@ -104,18 +104,34 @@ pub fn existing() -> Option<Rc<Features>> {
 /// The buttons of an alert pop-up whose work is done by a feature.
 fn answer_alerts(ctx: &Ctx, f: &Rc<Features>) {
     use crate::toasts::{problem, AlertCommand};
+    let (notifications, hub) = (Rc::clone(&f.notifications), Rc::downgrade(&ctx.hub));
     let (f, toasts) = (Rc::downgrade(f), Rc::downgrade(&ctx.toasts));
     ctx.toasts.set_alert_handler(Rc::new(move |c| {
         let Some(f) = f.upgrade() else { return };
         match c {
             AlertCommand::CopyCode(code) => f.notifications.copy_code(&code),
             AlertCommand::DropLocal(key) => f.notifications.dismiss(&key),
-            AlertCommand::OpenOnPhone(package) => {
-                let toasts = toasts.clone();
-                f.app_windows.open_on_phone_or(&package, move |why| problem(&toasts, why));
+            AlertCommand::OpenOnPhone { key, package } => {
+                let (Some(hub), toasts) = (hub.upgrade(), toasts.clone()) else { return };
+                open_alert(&hub, &f, key, package, move |why| problem(&toasts, why));
             }
         }
     }));
+    let f = Rc::downgrade(&notifications);
+    ctx.toasts.set_alert_painter(Rc::new(move |item, done| match f.upgrade() {
+        Some(n) => n.looks(item, done),
+        None => done(Default::default()),
+    }));
+}
+
+/// Opens on the phone what an alert is about, as a tap on it there; only its app where that is all there is.
+pub fn open_alert(hub: &crate::client::ClientHub, f: &Rc<Features>, key: String, package: String, refused: impl Fn(String) + 'static) {
+    let f = Rc::clone(f);
+    hub.call(move |c| async move { c.open_notification(key).await }, move |r| {
+        if r.is_err() {
+            f.app_windows.open_on_phone_or(&package, refused);
+        }
+    });
 }
 
 /// The app ends: what the clipboard page remembers is overwritten.
