@@ -105,7 +105,7 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 1094 tests: 1001 Swift Testing + 93 XCTest
+swift test --package-path macos                         # 1102 tests: 1009 Swift Testing + 93 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched

@@ -842,6 +842,16 @@ struct SettingsView: View {
     private var lookSection: some View {
         PixelSegmentedGroup {
             playerStyleRow.settingsRow("Now playing on Home")
+            preferenceRow(
+                "Phone's music on this Mac",
+                subtitle: "Control Center, the play key and island apps show and control the phone's song. Other apps on this Mac can see its title",
+                icon: "laptop_mac",
+                position: .middle,
+                isOn: Binding(
+                    get: { env.macNowPlaying.isOn },
+                    set: { env.macNowPlaying.isOn = $0 }
+                )
+            )
             InterfaceFontRow(position: .last)
         }
     }

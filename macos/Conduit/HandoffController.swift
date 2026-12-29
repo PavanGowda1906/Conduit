@@ -133,12 +133,17 @@ final class HandoffController: ObservableObject {
         let sizes = infos.map(\.sizeBytes)
         let link = ShareLink(client: client, isConnected: { [weak self] in self?.connected ?? false })
         Task { [weak self] in
-            let outcome = await PhoneFileCopier.receive(names, into: root, over: link, destinations: Self.destinations) { index, dest in
+            let progress = BatchProgress()
+            let notice = CopyNotice(progress, client: client)
+            notice.begin(at: root)
+            let outcome = await PhoneFileCopier.receive(names, into: root, over: link, destinations: Self.destinations,
+                                                        progress: progress) { index, dest in
                 _ = try await client.handoffDownloadShared(
                     shareId: shareId, index: UInt16(index), localPath: dest.path, expectedSize: sizes[index]
                 )
                 Self.markDownloaded(dest)
             }
+            notice.end(arrived: !outcome.saved.isEmpty)
             // Always let the phone drop its staged copy, and only now: a file may be asked for twice.
             Task.detached(priority: .utility) { try? await client.handoffReleaseShared(shareId: shareId) }
             guard let self else { return }

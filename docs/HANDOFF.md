@@ -1870,6 +1870,20 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
   Tried on simulated Android 9, 10, 11, 12, 13, 14, 15, 16 and 17 (button, both lenses, recording, Stop), on 14 with a back camera only, and with
   scrcpy's camera on 12, 15, 16 and 17. The encrypted screen on 11 and 17; the images of 9 and 10 can't show a screen at all. Real phone: the
   V2437 before this step.
+- **The phone's song and copies in macOS's own places** (user wish, 2026-12-29: to see them in the Vorssaint island). Conduit tells macOS, and
+  whatever reads macOS shows it: Control Center, media keys, any island app. Nothing is made for one of them.
+  - *Song* (`MacNowPlaying.swift`, rule in `Helpers/MacSong.swift`): on by default, switch "Phone's music on this Mac" (Settings › Look). The last player
+    that started gets the play key and keeps it while paused, also when a Mac player still plays; it goes back when the song
+    leaves. Writing the song again does not take it from another one (tried with two apps). A song nobody
+    started stays out, a paused one leaves after 10 minutes, an unreachable phone's at once. macOS hands title and picture to any app that asks.
+    macOS asks for the picture off the main thread, so its handler is `@Sendable`. Play/pause sent from the phone's "Control the computer" goes
+    to that last player too, which can be the phone's own song.
+  - *Copies to the Mac* (`CopyNotice.swift`): a published `Progress`, and `com.apple.DownloadFileFinished` at the end, as browsers do. The place is the
+    folder Downloads/Conduit, not the file in it: such apps watch Downloads and skip what lies deeper. A single file saved elsewhere is its own
+    place. URL and kind go in with `setUserInfoObject` before `publish()`. Photos and screenshots that come by themselves are left out.
+    Copies to the phone have no such place.
+  - Checked with the song reader of the installed Vorssaint 3.4.7 and with the download code of its current source, both fed by
+    test apps around the real classes. Linux has neither yet (MPRIS would be the song's way).
 - **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
   alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
   switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.

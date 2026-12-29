@@ -53,6 +53,8 @@ final class AppEnvironment: ObservableObject {
     /// Now Playing's pictures. Not forwarded into `objectWillChange`: the card and the windows'
     /// ambient background observe it.
     let nowPlayingArt = NowPlayingArtStore()
+    /// The phone's song in Control Center and island apps.
+    let macNowPlaying: MacNowPlaying
     /// The Activity tab's feed. Not forwarded into `objectWillChange`: only that tab observes it.
     let activity: ActivityStore
     let whatsNew = WhatsNewStore()
@@ -75,6 +77,7 @@ final class AppEnvironment: ObservableObject {
     private var wirelessCancellable: AnyCancellable?
     private var wirelessScrcpyCancellable: AnyCancellable?
     private var autoConnectCancellable: AnyCancellable?
+    private var macNowPlayingCancellable: AnyCancellable?
 
     init(tunnel: TunnelModel,
          pairing: PairingController,
@@ -134,6 +137,7 @@ final class AppEnvironment: ObservableObject {
         self.activity = activity
         self.autoConnect = autoConnect
         firstSteps = FirstStepsController(autoConnect: autoConnect, pairing: pairing)
+        macNowPlaying = MacNowPlaying(telemetry: telemetry, art: nowPlayingArt)
         FloatingToastController.appIcon = { [weak appCatalog] in appCatalog?.icon(of: $0) }
         FloatingToastController.fetchAppIcon = { [weak appCatalog] in await appCatalog?.fetchIcon(of: $0) }
         // There is no route yet: `AdbTarget` holds the one phone that is plugged in.
@@ -151,6 +155,9 @@ final class AppEnvironment: ObservableObject {
             self?.objectWillChange.send()
         }
         remotePcCancellable = remotePc.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        macNowPlayingCancellable = macNowPlaying.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
         themeCancellable = theme.objectWillChange.sink { [weak self] _ in

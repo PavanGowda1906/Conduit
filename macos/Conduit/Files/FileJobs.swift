@@ -124,8 +124,11 @@ final class FileJobs: ObservableObject {
                 self?.show(Note(text: "The Downloads folder can't be used", isError: true))
                 return
             }
+            let notice = CopyNotice(progress, client: link.client)
+            notice.begin(at: root)
             let outcome = await PhoneFileCopier.download(items, into: root, from: link, destinations: destinations,
                                                          progress: progress, onSaved: HandoffController.markDownloaded)
+            notice.end(arrived: outcome?.saved.isEmpty == false)
             guard let outcome else { return }
             self?.report(outcome, count: items.count)
         }
@@ -135,8 +138,11 @@ final class FileJobs: ObservableObject {
     func save(_ item: FileItem, to url: URL) {
         guard let link else { return }
         start(toPhone: false, title: item.name) { [weak self] progress in
+            let notice = CopyNotice(progress, client: link.client)
+            notice.begin(at: url)
             let outcome = await PhoneFileCopier.copy(item, to: url, replacing: true, from: link, progress: progress,
                                                      onSaved: HandoffController.markDownloaded)
+            notice.end(arrived: outcome?.failed == 0)
             if let outcome, outcome.failed > 0 { self?.show(Note(text: outcome.text("downloaded"), isError: true)) }
         }
     }
@@ -151,8 +157,11 @@ final class FileJobs: ObservableObject {
                 self?.show(Note(text: "The Downloads folder can't be used", isError: true))
                 return
             }
+            let notice = CopyNotice(progress, client: link.client)
+            notice.begin(at: root)
             let outcome = await PhoneFileCopier.download([item], into: root, from: link, destinations: destinations,
                                                          progress: progress, onSaved: HandoffController.markDownloaded)
+            notice.end(arrived: outcome?.saved.isEmpty == false)
             guard let outcome else { return }
             guard let url = outcome.saved.first else {
                 self?.show(Note(text: outcome.text("downloaded"), isError: true))
@@ -205,9 +214,13 @@ final class FileJobs: ObservableObject {
             var failed: BatchOutcome?
             while !drag.waiting.isEmpty {
                 let (item, url, done) = drag.waiting.removeFirst()
+                // Several go to places of their own: no one place to show them all at.
+                let notice = drag.count == 1 ? CopyNotice(progress, client: link.client) : nil
+                notice?.begin(at: url)
                 let outcome = Task.isCancelled ? nil
                     : await PhoneFileCopier.copy(item, to: url, replacing: false, from: link, progress: progress,
                                                  onSaved: HandoffController.markDownloaded)
+                notice?.end(arrived: outcome?.failed == 0)
                 if let outcome, outcome.failed == 0 {
                     done(nil)
                 } else {
@@ -325,9 +338,8 @@ final class FileJobs: ObservableObject {
     private func update(_ running: [ActiveTransferItem]) {
         for i in jobs.indices where !jobs[i].isStopping {
             let state = jobs[i].progress.state
-            let file = running.first { $0.name == state.current && ($0.direction == .toPhone) == jobs[i].toPhone }
-            let part = file.map { $0.totalBytes == 0 ? 0 : Double($0.doneBytes) / Double($0.totalBytes) } ?? 0
-            let fraction = state.fraction(part: part)
+            let file = state.file(in: running, toPhone: jobs[i].toPhone)
+            let fraction = state.fraction(part: file?.part ?? 0)
             let detail = state.detail(doneBytes: file?.doneBytes, totalBytes: file?.totalBytes)
             if jobs[i].fraction != fraction { jobs[i].fraction = fraction }
             if jobs[i].detail != detail { jobs[i].detail = detail }

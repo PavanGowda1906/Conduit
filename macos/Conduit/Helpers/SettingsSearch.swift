@@ -49,6 +49,7 @@ public enum SettingsSearch {
         entry(.mirror, "Right-click in PC Mode", "mouse button back context menu desktop dex"),
         entry(.look, "Wallpaper and style", "theme colour color accent dark mode light glass material you monet"),
         entry(.look, "Now playing on Home", "music player horizontal vertical layout"),
+        entry(.look, "Phone's music on this Mac", "song control center centre media keys play pause dynamic island notch now playing"),
         entry(.look, "Interface font", "typeface text letters jakarta san francisco system"),
         entry(.shortcuts, fold: .shortcuts, "Keyboard shortcuts", "hotkey keys rebind combination"),
         entry(.thisMac, "What this Mac needs", "health check missing local network accessibility screen recording permission"),

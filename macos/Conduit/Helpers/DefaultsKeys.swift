@@ -128,6 +128,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case lookGlassTint = "conduit.look.glassTint"
     /// Home's player: `PlayerStyle`.
     case homePlayerStyle = "conduit.home.playerStyle"
+    /// The phone's song in this Mac's own Now Playing. On until switched off (`MacNowPlaying`).
+    case macNowPlaying = "conduit.nowPlaying.onThisMac"
 }
 
 /// Recovery state written atomically to its own file (R-46): `Application Support/Conduit/<name>`,

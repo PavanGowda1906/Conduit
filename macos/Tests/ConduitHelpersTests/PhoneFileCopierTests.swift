@@ -387,9 +387,13 @@ private func write(_ text: String, to url: URL) throws {
         }
         phone.onLook = { [unowned phone] in phone.isOffline = false }
         let held = Destinations()
-        let o = await PhoneFileCopier.receive(["p.jpg", "gone.jpg", "p.jpg", "q.jpg"], into: down, over: phone, destinations: held) {
+        let progress = BatchProgress()
+        let o = await PhoneFileCopier.receive(["p.jpg", "gone.jpg", "p.jpg", "q.jpg"], into: down, over: phone, destinations: held,
+                                              progress: progress) {
             try await phone.download("/s/\($0)", to: $1)
         }
+        #expect(progress.state.total == 4 && progress.state.done == 4)
+        #expect(progress.state.current == "q.jpg", "the name it has on this Mac")
         #expect(o.saved.map(\.lastPathComponent) == ["p (2).jpg", "p (3).jpg", "q.jpg"], "one name twice, and none replaced")
         #expect(o.failed == 1 && o.error == "File or folder not found")
         #expect(copies.all.count == 5 && held.isEmpty)

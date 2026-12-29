@@ -461,13 +461,16 @@ public enum PhoneFileCopier {
     /// Takes the files of one share, `names` in their order, into `root` under free names. `take` gets a file by
     /// its place in the share, and leaves nothing half-written behind.
     public static func receive<L: CopyLink>(_ names: [String], into root: URL, over link: L, destinations: Destinations,
+                                             progress: BatchProgress = BatchProgress(),
                                              take: @Sendable (_ index: Int, _ url: URL) async throws -> Void) async -> BatchOutcome {
         var saved: [URL] = []
-        let progress = BatchProgress()
+        progress.update { $0.total = names.count }
         let result = await each(Array(names.indices), toPhone: false, name: { names[$0] }, outcome: BatchOutcome(), phone: link,
                                 progress: progress) { index, _ in
             guard let url = destinations.reserve(in: root, name: names[index]) else { throw NoFreeName() }
             defer { destinations.release([url]) }
+            // The core lists it under the name it gets here.
+            progress.update { $0.current = url.lastPathComponent }
             try await take(index, url)
             saved.append(url)
         }

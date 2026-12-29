@@ -525,6 +525,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         shortcuts.tearDown()
         pcModeTaskbar.tearDown()
         callToast.hide()
+        environment.macNowPlaying.shutdown()
         // Needs adb, so before scrcpy and Wireless scrcpy shut down.
         phoneActions.restoreScreenBlocking()
         phoneActions.doubleTap.restoreBlocking()
