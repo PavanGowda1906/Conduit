@@ -1878,10 +1878,13 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
     started stays out, a paused one leaves after 10 minutes, an unreachable phone's at once. macOS hands title and picture to any app that asks.
     macOS asks for the picture off the main thread, so its handler is `@Sendable`. Play/pause sent from the phone's "Control the computer" goes
     to that last player too, which can be the phone's own song.
-  - *Copies to the Mac* (`CopyNotice.swift`): a published `Progress`, and `com.apple.DownloadFileFinished` at the end, as browsers do. The place is the
-    folder Downloads/Conduit, not the file in it: such apps watch Downloads and skip what lies deeper. A single file saved elsewhere is its own
-    place. URL and kind go in with `setUserInfoObject` before `publish()`. Photos and screenshots that come by themselves are left out.
-    Copies to the phone have no such place.
+  - *Copies to the Mac* (`CopyNotice.swift`): a published `Progress` for the file being copied, in bytes, or for the folder it is part of, and
+    `com.apple.DownloadFileFinished` once at the end, as browsers do. Such apps name only what lies directly in the folder they watch, normally
+    Downloads, and skip what is deeper: a file in Downloads/Conduit shows as "Conduit". Hence the switch "Save straight into Downloads"
+    (Settings › Clipboard and files, off by default, `PhoneDownloads.swift`; user decision, 2026-12-29). URL and kind go in with
+    `setUserInfoObject` before `publish()`; the units are bytes only with `kind = .file`. Photos and screenshots that come by themselves are
+    left out. Copies to the phone have no such place. The phone says "Downloads folder" now, which is true either way.
+    While Privacy Blur is on, no file name is told.
   - Checked with the song reader of the installed Vorssaint 3.4.7 and with the download code of its current source, both fed by
     test apps around the real classes. Linux has neither yet (MPRIS would be the song's way).
 - **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an

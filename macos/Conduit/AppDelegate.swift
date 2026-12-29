@@ -269,6 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         transferBlurCancellable = fileBrowser.$privacyBlurEnabled.sink { [weak self] blur in
             self?.transferMonitor.privacyBlur = blur
+            CopyNotice.hidesNames = blur
         }
         registerClientAttachments()
         model.onClientCreated = { [weak self] client in

@@ -82,6 +82,15 @@ extension HandoffFileNames {
 }
 
 public enum HandoffDestination {
+    /// Conduit's own folder in Downloads.
+    public static let folderName = "Conduit"
+
+    /// Where a file from the phone is, in words: `Downloads/Conduit`, or `Downloads`.
+    public static func place(of file: URL) -> String {
+        let folder = file.deletingLastPathComponent().lastPathComponent
+        return folder == folderName ? "Downloads/\(folderName)" : folder
+    }
+
     /// A not-yet-existing file below `root`, adding " (2)", " (3)"… instead of overwriting.
     /// Returns nil if the resolved path would leave `root`.
     public static func unique(in root: URL, name: String, exists: (URL) -> Bool) -> URL? {

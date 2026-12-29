@@ -457,7 +457,7 @@ final class WirelessMediaController: ObservableObject {
         }
     }
 
-    /// Copies the current frame (upright) to the pasteboard and saves it to ~/Downloads/Conduit.
+    /// Copies the current frame (upright) to the pasteboard and saves it where the phone's files go.
     func snapshot() {
         guard let picture = lastPicture else { return setStatus("No frame yet") }
         Task { [weak self] in
@@ -487,9 +487,7 @@ final class WirelessMediaController: ObservableObject {
     }
 
     private static func saveSnapshot(_ png: Data) -> URL? {
-        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return nil }
-        let root = downloads.appendingPathComponent("Conduit", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)) != nil else { return nil }
+        guard let root = PhoneDownloads.root() else { return nil }
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
             .replacingOccurrences(of: ":", with: "")
         guard let url = HandoffDestination.unique(in: root, name: "Camera \(stamp).png", exists: {

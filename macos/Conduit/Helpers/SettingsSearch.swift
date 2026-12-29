@@ -36,6 +36,7 @@ public enum SettingsSearch {
         entry(.files, "Shared clipboard", "auto-sync clipboard copy paste clips duplex"),
         entry(.files, "Photos and screenshots", "phone screenshots handoff camera pictures captures preview pop-up popup"),
         entry(.files, "Copy photos and screenshots by itself", "auto-copy photos clipboard captures"),
+        entry(.files, "Save straight into Downloads", "folder place location conduit received files download where dynamic island notch name"),
         entry(.mirror, "Screen over Wi-Fi", "wireless scrcpy wifi arm disarm adb 5555 shizuku mirror without cable"),
         entry(.mirror, "Turn off when unused", "idle auto-disarm timeout bridge stop"),
         entry(.mirror, "Turn on Mirror when app opens", "automatic start launch login by itself screen phone"),

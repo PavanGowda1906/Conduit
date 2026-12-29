@@ -109,6 +109,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Folders as a list or as tiles, and the same for the media tabs: `FilesLayout`.
     case filesLayout = "conduit.files.layout"
     case filesMediaLayout = "conduit.files.mediaLayout"
+    /// Bool, off by default: files from the phone go into Downloads itself (`PhoneDownloads`).
+    case saveIntoDownloads = "conduit.files.saveIntoDownloads"
     // Paths the user typed for tools on this Mac (`ToolPath`)
     case toolAdbPath = "conduit.tools.adbPath"
     case toolScrcpyPath = "conduit.tools.scrcpyPath"

@@ -30,6 +30,11 @@ struct HandoffHelpersTests {
         #expect(long.utf8.count <= HandoffFileNames.maxNameBytes && long.hasSuffix(".jpg"))
     }
 
+    @Test func aFilesPlaceIsSaidInWords() {
+        #expect(HandoffDestination.place(of: URL(fileURLWithPath: "/Users/me/Downloads/Conduit/a.png")) == "Downloads/Conduit")
+        #expect(HandoffDestination.place(of: URL(fileURLWithPath: "/Users/me/Downloads/a.png")) == "Downloads")
+    }
+
     @Test func destinationStaysInsideRootAndNeverOverwrites() {
         let root = URL(fileURLWithPath: "/Users/me/Downloads/Conduit", isDirectory: true)
         let first = HandoffDestination.unique(in: root, name: "a.png") { _ in false }

@@ -310,6 +310,7 @@
 		FAD84CBA5CBB09EB69708A31 /* PhoneFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5132F8A39446BA8D8389D4B2 /* PhoneFiles.swift */; };
 		FBE065F1A0E060458639A281 /* LineProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9FAF17D508B856D079CFF64 /* LineProcess.swift */; };
 		FD5C6F8F76C80BA876C124BC /* PcModeTrayCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D84FA216BFAED7E4E8402C0C /* PcModeTrayCore.swift */; };
+		FEA96641CA658ABD9012E0EA /* PhoneDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F7FB34A42032D6D30CBFB1B /* PhoneDownloads.swift */; };
 		FFECCC0AF5662F6F6ED8DD2D /* HomeNotices.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9A19C2B6576307E275CE16A /* HomeNotices.swift */; };
 		FFF41BCB3C6BF36AC39424D2 /* HomeLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073707620E77D61CA7521B6C /* HomeLayout.swift */; };
 /* End PBXBuildFile section */
@@ -486,6 +487,7 @@
 		7C44509B8AEC58EB9FB5F510 /* FileMouse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMouse.swift; sourceTree = "<group>"; };
 		7CFEE16A0B1C0C215F20A81E /* FloatingPanelPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPanelPlacement.swift; sourceTree = "<group>"; };
 		7E7DD42B8563C31A46A7F79D /* AppLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLibrary.swift; sourceTree = "<group>"; };
+		7F7FB34A42032D6D30CBFB1B /* PhoneDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDownloads.swift; sourceTree = "<group>"; };
 		82586AAB2A30D3225A0D42CF /* PhonePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePlayer.swift; sourceTree = "<group>"; };
 		839D89C75A612B17E0B1DF38 /* WirelessScrcpyHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WirelessScrcpyHelpers.swift; sourceTree = "<group>"; };
 		83A34FE9654AEED432CC0411 /* SettingsGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsGroups.swift; sourceTree = "<group>"; };
@@ -1103,6 +1105,7 @@
 				5404CAB9E2ADBCE4434352CA /* PhoneAppActions.swift */,
 				893FE2D34235B96F2DF887E5 /* PhoneAppInspector.swift */,
 				71C2AD3D35C13FED92C12512 /* PhoneAppLauncher.swift */,
+				7F7FB34A42032D6D30CBFB1B /* PhoneDownloads.swift */,
 				C57BBDCCC3A3E766E01D0E27 /* PhoneFlashlightController.swift */,
 				3F27EF3D9049DDB499472946 /* PhoneLinks.swift */,
 				82586AAB2A30D3225A0D42CF /* PhonePlayer.swift */,
@@ -1395,6 +1398,7 @@
 				C7CADC64A9CD4EE7B873C732 /* PhoneAppLauncher.swift in Sources */,
 				4D1565575AE06FFDB14FBD63 /* PhoneAway.swift in Sources */,
 				B427838CF971646A6FFA49F0 /* PhoneAwayView.swift in Sources */,
+				FEA96641CA658ABD9012E0EA /* PhoneDownloads.swift in Sources */,
 				429D85AED707DC7549318B36 /* PhoneFilesLink.swift in Sources */,
 				806BA66077CBF0D3858B0D4F /* PhoneFlashlightController.swift in Sources */,
 				1AFFF96EAB1E22059032185E /* PhoneLinks.swift in Sources */,

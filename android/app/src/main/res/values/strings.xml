@@ -85,7 +85,7 @@
     <string name="tile_clipboard_offline">Computer not connected</string>
     <string name="tile_files_label">Files to computer</string>
     <string name="tile_files_ready">Tap to pick files</string>
-    <string name="send_files_sent">Sent to Downloads/Conduit on your computer</string>
+    <string name="send_files_sent">Sent to the Downloads folder on your computer</string>
     <string name="send_files_no_picker">No file picker is available on this phone</string>
     <plurals name="send_files_sending">
         <item quantity="one">Sending %d file to your computer\u2026</item>

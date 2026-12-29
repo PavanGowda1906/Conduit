@@ -113,6 +113,15 @@ public struct BatchOutcome: Equatable, Sendable {
     }
 }
 
+/// One thing on its way to this Mac, as other apps are told of it.
+public struct CopyPart: Equatable, Sendable {
+    public let place: URL
+    public let done: Int64
+    public let total: Int64
+    /// `done` and `total` are bytes; otherwise a share of 1000.
+    public let isBytes: Bool
+}
+
 /// How far a batch is. Written by the batch, read by the page.
 public final class BatchProgress: @unchecked Sendable {
     public struct State: Equatable, Sendable {
@@ -121,6 +130,10 @@ public final class BatchProgress: @unchecked Sendable {
         public var done = 0
         /// The file being copied now.
         public var current = ""
+        /// What that file is on this Mac, or the whole folder it is part of; nil on the way to the phone.
+        public var place: URL?
+        /// `place` is that folder: how much is in it is not known.
+        public var isInFolder = false
         /// The link is away; the batch goes on when it is back.
         public var isWaiting = false
         /// Waited in vain. Until something works again, nothing more is waited for.
@@ -144,6 +157,18 @@ public final class BatchProgress: @unchecked Sendable {
             if total > 1 { return "\(PhoneFiles.grouped(min(done + 1, total))) of \(PhoneFiles.filesText(total))" }
             guard let doneBytes, let totalBytes else { return "" }
             return "\(FormatHelpers.formatBytes(doneBytes)) of \(FormatHelpers.formatBytes(totalBytes))"
+        }
+
+        /// What other apps are told about the copy to this Mac. `folder`: all of it counts as that one folder.
+        public func part(folder: URL?, doneBytes: UInt64?, totalBytes: UInt64?) -> CopyPart? {
+            guard total > 0, let place = folder ?? place else { return nil }
+            let size = Int64(clamping: totalBytes ?? 0), done = Int64(clamping: doneBytes ?? 0)
+            // Never complete before the file has its name.
+            if total == 1 || (folder == nil && !isInFolder) {
+                return size == 0 ? nil : CopyPart(place: place, done: min(done, size - 1), total: size, isBytes: true)
+            }
+            let share = fraction(part: size == 0 ? 0 : Double(done) / Double(size))
+            return CopyPart(place: place, done: min(Int64(share * 1000), 999), total: 1000, isBytes: false)
         }
     }
 
@@ -397,8 +422,9 @@ public enum PhoneFileCopier {
                                                  outcome: BatchOutcome, progress: BatchProgress,
                                                  onSaved: @escaping @Sendable (URL) -> Void) async -> BatchOutcome? {
         var out = outcome
-        var files: [(remote: String, url: URL)] = []
-        var todo: [(remote: String, url: URL)] = []
+        // `top` is the folder that was asked for, when the file is in one.
+        var files: [(remote: String, url: URL, top: URL?)] = []
+        var todo: [(remote: String, url: URL, top: URL)] = []
         var held: [URL] = []
         defer { destinations.release(held) }
         // Parents first. Cancelled: those that only just began are not left behind empty.
@@ -408,9 +434,9 @@ public enum PhoneFileCopier {
             return nil
         }
         for (item, url) in top {
-            if item.isDir { todo.append((item.path, url)) } else { files.append((item.path, url)) }
+            if item.isDir { todo.append((item.path, url, url)) } else { files.append((item.path, url, nil)) }
         }
-        while let (remote, folder) = todo.popLast() {
+        while let (remote, folder, top) = todo.popLast() {
             if Task.isCancelled { return cancelled() }
             do {
                 let isNew = !FileManager.default.fileExists(atPath: folder.path)
@@ -430,7 +456,7 @@ public enum PhoneFileCopier {
                             continue
                         }
                         held.append(url)
-                        if entry.isDir { todo.append((entry.path, url)) } else { files.append((entry.path, url)) }
+                        if entry.isDir { todo.append((entry.path, url, top)) } else { files.append((entry.path, url, top)) }
                     }
                     offset += UInt32(clamping: page.entries.count)
                     if held.count >= maxEntries {
@@ -447,6 +473,10 @@ public enum PhoneFileCopier {
         }
         progress.update { $0.total += files.count }
         let result = await each(files, toPhone: false, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) { file, _ in
+            progress.update {
+                $0.place = file.top ?? file.url
+                $0.isInFolder = file.top != nil
+            }
             try await phone.download(file.remote, to: file.url)
             onSaved(file.url)
         }
@@ -470,7 +500,10 @@ public enum PhoneFileCopier {
             guard let url = destinations.reserve(in: root, name: names[index]) else { throw NoFreeName() }
             defer { destinations.release([url]) }
             // The core lists it under the name it gets here.
-            progress.update { $0.current = url.lastPathComponent }
+            progress.update {
+                $0.current = url.lastPathComponent
+                $0.place = url
+            }
             try await take(index, url)
             saved.append(url)
         }
@@ -526,7 +559,10 @@ public enum PhoneFileCopier {
         for (index, file) in files.enumerated() {
             if Task.isCancelled { return nil }
             let current = name(file)
-            progress.update { $0.current = current }
+            progress.update {
+                $0.current = current
+                $0.place = nil
+            }
             do {
                 try await patiently(phone, progress, file: CopiedFile(name: current, toPhone: toPhone)) { try await copy(file, $0) }
                 out.done += 1

@@ -37,7 +37,7 @@ final class FileJobs: ObservableObject {
     var onChanged: () -> Void = {}
     /// A job ended, whichever way: the history has a new line.
     var onEnded: () -> Void = {}
-    /// Something was saved to Downloads/Conduit (the transfer pill shows it).
+    /// Something was saved to this Mac (the transfer pill shows it).
     var onSaved: ((TransferReceipt) -> Void)?
     /// One question for all names that are taken; nil calls the upload off.
     var askAboutConflict: @MainActor (_ names: [String], _ folder: String) async -> UploadConflict? = FileJobs.ask
@@ -115,7 +115,7 @@ final class FileJobs: ObservableObject {
 
     // MARK: - To this Mac
 
-    /// Copies files and whole folders into Downloads/Conduit.
+    /// Copies files and whole folders to where files from the phone go (`PhoneDownloads`).
     func download(_ items: [FileItem]) {
         guard let link, !items.isEmpty else { return }
         start(toPhone: false, title: PhoneFiles.title(count: items.count, first: items.first?.name)) { [weak self] progress in
@@ -124,11 +124,10 @@ final class FileJobs: ObservableObject {
                 self?.show(Note(text: "The Downloads folder can't be used", isError: true))
                 return
             }
-            let notice = CopyNotice(progress, client: link.client)
-            notice.begin(at: root)
+            let notice = CopyNotice(progress, client: link.client, folder: PhoneDownloads.ownFolder(root))
             let outcome = await PhoneFileCopier.download(items, into: root, from: link, destinations: destinations,
                                                          progress: progress, onSaved: HandoffController.markDownloaded)
-            notice.end(arrived: outcome?.saved.isEmpty == false)
+            notice.end(saved: outcome?.saved ?? [])
             guard let outcome else { return }
             self?.report(outcome, count: items.count)
         }
@@ -139,7 +138,6 @@ final class FileJobs: ObservableObject {
         guard let link else { return }
         start(toPhone: false, title: item.name) { [weak self] progress in
             let notice = CopyNotice(progress, client: link.client)
-            notice.begin(at: url)
             let outcome = await PhoneFileCopier.copy(item, to: url, replacing: true, from: link, progress: progress,
                                                      onSaved: HandoffController.markDownloaded)
             notice.end(arrived: outcome?.failed == 0)
@@ -147,7 +145,7 @@ final class FileJobs: ObservableObject {
         }
     }
 
-    /// Copies one file to Downloads/Conduit and opens it with its app; one that could run
+    /// Copies one file there too and opens it with its app; one that could run
     /// something is only shown in Finder.
     func open(_ item: FileItem) {
         guard let link else { return }
@@ -157,11 +155,10 @@ final class FileJobs: ObservableObject {
                 self?.show(Note(text: "The Downloads folder can't be used", isError: true))
                 return
             }
-            let notice = CopyNotice(progress, client: link.client)
-            notice.begin(at: root)
+            let notice = CopyNotice(progress, client: link.client, folder: PhoneDownloads.ownFolder(root))
             let outcome = await PhoneFileCopier.download([item], into: root, from: link, destinations: destinations,
                                                          progress: progress, onSaved: HandoffController.markDownloaded)
-            notice.end(arrived: outcome?.saved.isEmpty == false)
+            notice.end(saved: outcome?.saved ?? [])
             guard let outcome else { return }
             guard let url = outcome.saved.first else {
                 self?.show(Note(text: outcome.text("downloaded"), isError: true))
@@ -183,7 +180,7 @@ final class FileJobs: ObservableObject {
         }
     }
 
-    private nonisolated static func downloads() async -> URL? { HandoffController.downloadsRoot() }
+    private nonisolated static func downloads() async -> URL? { PhoneDownloads.root() }
 
     private func report(_ outcome: BatchOutcome, count: Int) {
         let why = outcome.error.map { ": \($0)" } ?? ""
@@ -216,7 +213,6 @@ final class FileJobs: ObservableObject {
                 let (item, url, done) = drag.waiting.removeFirst()
                 // Several go to places of their own: no one place to show them all at.
                 let notice = drag.count == 1 ? CopyNotice(progress, client: link.client) : nil
-                notice?.begin(at: url)
                 let outcome = Task.isCancelled ? nil
                     : await PhoneFileCopier.copy(item, to: url, replacing: false, from: link, progress: progress,
                                                  onSaved: HandoffController.markDownloaded)

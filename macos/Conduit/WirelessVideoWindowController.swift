@@ -625,7 +625,7 @@ private struct WirelessToolbar: View {
             controller.torch.toggle()
         }
         .disabled(!controller.torchAvailable || controller.lens == .front)
-        iconButton("photo_camera", help: "Snapshot to clipboard and Downloads/Conduit") {
+        iconButton("photo_camera", help: "Snapshot to clipboard and Downloads") {
             controller.snapshot()
         }
     }

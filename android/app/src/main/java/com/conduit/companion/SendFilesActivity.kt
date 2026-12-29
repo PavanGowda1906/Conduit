@@ -9,7 +9,7 @@ import androidx.appcompat.app.AppCompatActivity
 /**
  * One tap to the Mac: opens the system file picker (no storage permission needed), then stages the
  * picked files and announces them to the Mac exactly like the Share Sheet does. The Mac pulls them
- * into Downloads/Conduit and shows their progress. Used by the Home screen's "Send files" button
+ * into its Downloads folder and shows their progress. Used by the Home screen's "Send files" button
  * and the "Files to Mac" Quick Settings tile. Unlike [ShareHandoffActivity] this one is not
  * `noHistory`: it has to survive while the picker is in front of it.
  */

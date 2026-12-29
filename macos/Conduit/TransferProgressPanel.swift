@@ -14,8 +14,10 @@ struct TransferReceipt: Equatable {
 
     var title: String {
         if files.isEmpty { return "Couldn't receive from phone" }
-        return failure == nil ? "Saved to Downloads/Conduit" : "Partly saved to Downloads/Conduit"
+        return (failure == nil ? "Saved to " : "Partly saved to ") + place
     }
+
+    var place: String { files.first.map(HandoffDestination.place(of:)) ?? "" }
 
     var detail: String {
         if files.isEmpty { return failure ?? "Transfer failed" }

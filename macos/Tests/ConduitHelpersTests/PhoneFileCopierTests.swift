@@ -208,9 +208,12 @@ private func write(_ text: String, to url: URL) throws {
         let progress = BatchProgress()
         let saved = Destinations()
         let items = [TestFile("gone.txt", path: "/Download/gone.txt"), phone.item("/Download/a.txt"), phone.item("/Download/trip")]
+        let places = Texts()
         let o = try #require(await PhoneFileCopier.download(items, into: down, from: phone, destinations: held, progress: progress) {
             _ = saved.reserve(in: down, name: $0.lastPathComponent)
+            places.add("\(progress.state.place?.lastPathComponent ?? "-") \(progress.state.isInFolder)")
         })
+        #expect(places.all == ["a (2).txt false", "trip true", "trip true", "trip true"], "a file by its name here, the rest by their folder")
         #expect(o.failed == 1 && o.error == "File or folder not found", "the missing file is reported")
         #expect(o.done == 4)
         #expect(o.saved.map(\.lastPathComponent) == ["a (2).txt", "trip"])
@@ -394,6 +397,7 @@ private func write(_ text: String, to url: URL) throws {
         }
         #expect(progress.state.total == 4 && progress.state.done == 4)
         #expect(progress.state.current == "q.jpg", "the name it has on this Mac")
+        #expect(progress.state.place?.lastPathComponent == "q.jpg")
         #expect(o.saved.map(\.lastPathComponent) == ["p (2).jpg", "p (3).jpg", "q.jpg"], "one name twice, and none replaced")
         #expect(o.failed == 1 && o.error == "File or folder not found")
         #expect(copies.all.count == 5 && held.isEmpty)
@@ -529,6 +533,29 @@ private func write(_ text: String, to url: URL) throws {
         #expect(refused != nil && phone.calls == 0)
         let done = await PhoneFileCopier.delete([phone.item("/a.txt"), phone.item("/trip")], on: phone)
         #expect(done == nil && phone.text("/a.txt") == nil && phone.text("/trip/b.txt") == nil)
+    }
+
+    @Test func otherAppsAreToldTheFileOrItsFolder() {
+        let film = URL(fileURLWithPath: "/d/film.mp4"), trip = URL(fileURLWithPath: "/d/trip"), own = URL(fileURLWithPath: "/d/Conduit")
+        var s = BatchProgress.State(total: 3, done: 1, current: "film.mp4")
+        #expect(s.part(folder: nil, doneBytes: 5, totalBytes: 10) == nil, "no place yet")
+        s.place = film
+        #expect(s.part(folder: nil, doneBytes: 5, totalBytes: 10) == CopyPart(place: film, done: 5, total: 10, isBytes: true))
+        #expect(s.part(folder: nil, doneBytes: 10, totalBytes: 10)?.done == 9, "never complete before it has its name")
+        #expect(s.part(folder: nil, doneBytes: nil, totalBytes: nil) == nil)
+        #expect(s.part(folder: nil, doneBytes: 0, totalBytes: 0) == nil)
+        // How much is in a folder is not known: files are counted.
+        #expect(s.part(folder: own, doneBytes: 5, totalBytes: 10) == CopyPart(place: own, done: 500, total: 1000, isBytes: false))
+        s.place = trip
+        s.isInFolder = true
+        #expect(s.part(folder: nil, doneBytes: nil, totalBytes: nil) == CopyPart(place: trip, done: 333, total: 1000, isBytes: false))
+        s.done = 3
+        #expect(s.part(folder: nil, doneBytes: nil, totalBytes: nil)?.done == 999)
+        // One file is told in bytes, also when it is the only one in its folder.
+        s.total = 1
+        s.done = 0
+        #expect(s.part(folder: own, doneBytes: 5, totalBytes: 10) == CopyPart(place: own, done: 5, total: 10, isBytes: true))
+        #expect(s.part(folder: own, doneBytes: nil, totalBytes: nil) == nil)
     }
 
     @Test func progressReadsPlainly() {

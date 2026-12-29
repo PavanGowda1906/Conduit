@@ -465,7 +465,7 @@ final class FileBrowserStore: ObservableObject {
 
     // MARK: - Download
 
-    /// One file goes where the save panel says, several and whole folders to Downloads/Conduit.
+    /// One file goes where the save panel says, several and whole folders to `PhoneDownloads`.
     func download(_ items: [FileItem]) {
         guard client != nil, connected else { return fail("Phone not connected") }
         guard items.count == 1, let item = items.first, !item.isDir else { return jobs.download(items) }

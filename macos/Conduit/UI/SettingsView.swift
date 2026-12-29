@@ -9,6 +9,7 @@ struct SettingsView: View {
     /// The phone in use when the question was asked.
     @State private var unpairingInUse: String?
     @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
+    @AppStorage(DefaultsKey.saveIntoDownloads.rawValue) private var savesIntoDownloads = false
     @State private var searchQuery = ""
     @FocusState private var searchFocused: Bool
     @State private var showsWhatsNew = false
@@ -830,11 +831,20 @@ struct SettingsView: View {
                 "Copy photos and screenshots by itself",
                 subtitle: "Each one is in this Mac's clipboard at once, in full size",
                 icon: "content_copy",
-                position: .last,
+                position: .middle,
                 isOn: Binding(
                     get: { env.screenshotHandoff.autoCopyEnabled },
                     set: { env.screenshotHandoff.autoCopyEnabled = $0 }
                 )
+            )
+            preferenceRow(
+                "Save straight into Downloads",
+                subtitle: savesIntoDownloads
+                    ? "Files from the phone go into Downloads itself. Island apps that watch it show their names"
+                    : "Files from the phone go into the folder Conduit in Downloads",
+                icon: "download",
+                position: .last,
+                isOn: $savesIntoDownloads
             )
         }
     }

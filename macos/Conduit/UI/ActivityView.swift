@@ -368,7 +368,7 @@ private struct ActivityEntryView: View {
             let seconds = max(1, Int(end.timeIntervalSince(t.startedAt).rounded()))
             parts.append(seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(seconds % 60) s")
         }
-        if let receipt = t.receipt, !receipt.files.isEmpty { parts.append("Downloads/Conduit") }
+        if let receipt = t.receipt, !receipt.files.isEmpty { parts.append(receipt.place) }
         return parts.joined(separator: " · ")
     }
 

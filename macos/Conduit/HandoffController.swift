@@ -123,7 +123,7 @@ final class HandoffController: ObservableObject {
 
     private func receiveFiles(shareId: UInt64, infos: [SharedFileInfo], presentation p: HandoffPresentation) {
         guard let client else { return }
-        guard let root = Self.downloadsRoot() else {
+        guard let root = PhoneDownloads.root() else {
             let t = makeToast(icon: "error", title: "Can't receive files", detail: "Downloads folder unavailable")
             t.show(autoDismiss: 6)
             return
@@ -134,8 +134,7 @@ final class HandoffController: ObservableObject {
         let link = ShareLink(client: client, isConnected: { [weak self] in self?.connected ?? false })
         Task { [weak self] in
             let progress = BatchProgress()
-            let notice = CopyNotice(progress, client: client)
-            notice.begin(at: root)
+            let notice = CopyNotice(progress, client: client, folder: PhoneDownloads.ownFolder(root))
             let outcome = await PhoneFileCopier.receive(names, into: root, over: link, destinations: Self.destinations,
                                                         progress: progress) { index, dest in
                 _ = try await client.handoffDownloadShared(
@@ -143,7 +142,7 @@ final class HandoffController: ObservableObject {
                 )
                 Self.markDownloaded(dest)
             }
-            notice.end(arrived: !outcome.saved.isEmpty)
+            notice.end(saved: outcome.saved)
             // Always let the phone drop its staged copy, and only now: a file may be asked for twice.
             Task.detached(priority: .utility) { try? await client.handoffReleaseShared(shareId: shareId) }
             guard let self else { return }
@@ -320,22 +319,8 @@ final class HandoffController: ObservableObject {
         panel.take()?.hidePanel()
     }
 
-    /// Names in Downloads/Conduit that a copy or a share is about to take.
+    /// Names in the folder for the phone's files that a copy or a share is about to take.
     nonisolated static let destinations = Destinations()
-
-    /// `~/Downloads/Conduit`, created on demand.
-    nonisolated static func downloadsRoot() -> URL? {
-        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let root = downloads.appendingPathComponent("Conduit", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        } catch {
-            return nil
-        }
-        return root
-    }
 
     /// Marks a received file as downloaded so Gatekeeper treats it like a browser download.
     nonisolated static func markDownloaded(_ url: URL) {
@@ -361,7 +346,7 @@ final class HandoffController: ObservableObject {
     }
 
     nonisolated private static func message(for error: Error) -> String {
-        if error is PhoneFileCopier.NoFreeName { return "No free file name in Downloads/Conduit" }
+        if error is PhoneFileCopier.NoFreeName { return "No free file name in the Downloads folder" }
         guard let e = error as? ConduitError else { return "Could not complete the handoff" }
         switch e {
         case .NotConnected: return "Phone not connected"
