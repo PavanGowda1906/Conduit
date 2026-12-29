@@ -155,8 +155,13 @@ impl Camera {
         self.emit();
     }
 
+    /// The chosen lens, or the only one the phone has.
     pub fn facing(&self) -> CameraFacing {
-        prefs::camera_facing(&self.ctx.settings.borrow().extra)
+        match crate::mirror::only_lens() {
+            Some(true) => CameraFacing::Front,
+            Some(false) => CameraFacing::Back,
+            None => prefs::camera_facing(&self.ctx.settings.borrow().extra),
+        }
     }
 
     pub fn recording_settings(&self) -> CameraRecordingSettings {
@@ -169,7 +174,7 @@ impl Camera {
 
     fn plan(&self, record: Option<RecordOptions>) -> CameraPlan {
         let s = self.ctx.settings.borrow();
-        let (facing, sink) = (prefs::camera_facing(&s.extra), prefs::webcam_sink(&s));
+        let (facing, sink) = (self.facing(), prefs::webcam_sink(&s));
         CameraPlan {
             // A webcam's picture is wide, as the lens gives it.
             upright: if sink.is_some() { 0 } else { crate::mirror::camera_angle(facing == CameraFacing::Front) },
@@ -187,6 +192,11 @@ impl Camera {
     /// A lens change applies at once when the camera runs (and no recording is in progress).
     pub fn set_facing(&self, f: CameraFacing) {
         if self.facing() == f {
+            return;
+        }
+        if crate::mirror::only_lens().is_some() {
+            self.ctx.toast(if f == CameraFacing::Front { "This phone has no front camera" } else { "This phone has no back camera" });
+            self.emit();
             return;
         }
         self.ctx.update_settings(move |s| prefs::write_camera_facing(&mut s.extra, f));

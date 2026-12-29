@@ -4,9 +4,32 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Test
+import java.nio.ByteBuffer
 
 class EncoderSettingsTest {
     private fun s(w: Int, h: Int) = EncoderSettings.Size(w, h)
+
+    @Test
+    fun aPictureIsCopiedBetweenAnyTwoLayouts() {
+        // 4 x 2 samples, rows of 6 bytes, one after the other: into every second byte of rows of 9.
+        val from = ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4, 0, 0, 5, 6, 7, 8))
+        val into = ByteBuffer.wrap(ByteArray(16) { 99 })
+        CopiedPictures.copyPlane(from, 6, 1, into, 9, 2, 4, 2)
+        assertArrayEquals(byteArrayOf(1, 99, 2, 99, 3, 99, 4, 99, 99, 5, 99, 6, 99, 7, 99, 8), into.array())
+        // And back, the other plane between them stays out.
+        into.position(0)
+        val back = ByteBuffer.wrap(ByteArray(8))
+        CopiedPictures.copyPlane(into, 9, 2, back, 4, 1, 4, 2)
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), back.array())
+    }
+
+    @Test
+    fun anEncoderThatBrokeIsNotTriedAgain() {
+        val all = listOf("OMX.chip.avc", "c2.android.avc", "c2.android.avc")
+        assertEquals(listOf("OMX.chip.avc", "c2.android.avc"), EncoderSettings.encodersLeft(all, emptySet()))
+        assertEquals(listOf("c2.android.avc"), EncoderSettings.encodersLeft(all, setOf("OMX.chip.avc")))
+        assertEquals(emptyList<String>(), EncoderSettings.encodersLeft(all, all.toSet()))
+    }
 
     @Test
     fun everyKeyPictureBringsTheHeader() {

@@ -232,6 +232,11 @@ pub fn camera_angle(front: bool) -> u16 {
     physical::capture_angle(front, sensors, held)
 }
 
+/// The phone's lens when it has just one: `true` is the front one.
+pub fn only_lens() -> Option<bool> {
+    existing()?.tunnel?.only_lens()
+}
+
 /// Why a shape can't be had in the app now.
 fn why_no_shape() -> Option<String> {
     existing()?.tunnel?.why_no_shape()

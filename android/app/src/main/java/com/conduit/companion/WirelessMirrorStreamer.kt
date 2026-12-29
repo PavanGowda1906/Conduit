@@ -55,6 +55,8 @@ class WirelessMirrorStreamer(
     private var display: VirtualDisplay? = null
     @Volatile
     private var encoder: H264SurfaceEncoder? = null
+    /** Encoders that broke before their first picture since the consent. */
+    private var broken = emptySet<String>()
     private var displayListener: DisplayManager.DisplayListener? = null
     private var densityDpi = 320
     @Volatile
@@ -225,7 +227,8 @@ class WirelessMirrorStreamer(
                 sink = { flags, pts, size, data ->
                     if (gen == generation) callbacks?.frame(flags, pts, size.width, size.height, 0, data)
                 },
-                onError = { handler.post { if (gen == generation) finish(StopReason.EncoderFailed) } },
+                onError = { handler.post { if (gen == generation) encoderBroke() } },
+                skip = broken,
             )
         } catch (_: IllegalStateException) {
             finish(StopReason.EncoderFailed)
@@ -233,15 +236,29 @@ class WirelessMirrorStreamer(
         }
     }
 
+    /** Before its first picture: goes on with the phone's next encoder. */
+    private fun encoderBroke() {
+        val old = encoder
+        val screen = content
+        if (old == null || screen == null || old.gavePicture || !H264SurfaceEncoder.hasAnother(broken + old.name)) {
+            return finish(StopReason.EncoderFailed)
+        }
+        broken = broken + old.name
+        swapEncoder(old, screen)
+    }
+
     /** Swaps the encoder when the captured content changes shape (rotation, single-app resize). */
     private fun resize(screen: EncoderSettings.Size) {
         if (screen.width <= 0 || screen.height <= 0) return
         content = screen
-        val vd = display ?: return
         val cfg = config ?: return
         val old = encoder ?: return
-        val target = EncoderSettings.fit(screen, cfg.maxEdge)
-        if (target == old.size) return
+        if (EncoderSettings.fit(screen, cfg.maxEdge) != old.size) swapEncoder(old, screen)
+    }
+
+    private fun swapEncoder(old: H264SurfaceEncoder, screen: EncoderSettings.Size) {
+        val vd = display ?: return
+        val cfg = config ?: return
         val next = newEncoder(screen, cfg) ?: return
         encoder = next
         vd.surface = next.inputSurface
@@ -305,6 +322,7 @@ class WirelessMirrorStreamer(
         suspended = false
         handler.removeCallbacks(suspendExpired)
         content = null
+        broken = emptySet()
         consentWait.done()
         displayListener?.let { l -> app.getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(l) }
         displayListener = null

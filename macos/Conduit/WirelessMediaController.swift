@@ -58,6 +58,8 @@ final class WirelessMediaController: ObservableObject {
     @Published var orientation: Orientation = .auto { didSet { if orientation != oldValue { scheduleUpdate() } } }
 
     var onChange: (() -> Void)?
+    /// The phone has a front and a back camera (`CameraController`).
+    var hasBothLenses: () -> Bool = { true }
     /// ⌘V with a picture or file on the clipboard (`HandOverController`).
     var onHandOver: ((HandOverSource) -> Void)?
 

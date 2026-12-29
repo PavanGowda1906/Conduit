@@ -112,7 +112,7 @@ bash scripts/run-macos.sh                               # Debug app + --dev FFI,
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 673 debug unit tests (testDebugUnitTest)
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 675 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk

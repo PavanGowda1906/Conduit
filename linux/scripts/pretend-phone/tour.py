@@ -92,7 +92,8 @@ click("Files"); wait(1); phone("slow 40"); click("Download big.bin"); wait(1.2)
 fill("half.bin")
 click("Save"); say("a slow download shows how far it is", until(lambda: has("s left"), 5)); picture("transfer")
 with open(f"{BOX}/orders", "w") as f: f.write("gone 9\n")
-say("a copy that is cut off waits", until(lambda: has("Waiting for the phone"), 6)); picture("transfer-waits")
+# The button above the list, word for word: the small card at the bottom says it with "…", and a moment earlier.
+say("a copy that is cut off waits", until(lambda: "Waiting for the phone" in texts(), 6)); picture("transfer-waits")
 upload = lambda: next((place(n) for n, _ in walk(app()) if name(n) == "Upload files"), None)
 # Measured before the picture is taken: a little later the page says that the phone doesn't answer, without the button.
 was = upload(); click("Waiting for the phone"); listed = until(lambda: any(t.startswith("Cancel ") for t in texts()), 4); now = upload()

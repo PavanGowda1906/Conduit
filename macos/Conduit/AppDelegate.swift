@@ -336,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         screenshotHandoff.onChange = { [weak self] in self?.storeDidChange() }
         handoff.onChange = { [weak self] in self?.storeDidChange() }
         wireless.onChange = { [weak self] in self?.storeDidChange() }
+        wireless.hasBothLenses = { [weak self] in self?.camera.hasBothLenses ?? true }
         wirelessScrcpy.onChange = { [weak self] in
             self?.pcMode.recoverIfNeeded()
             self?.phoneActions.mirrorPanel.recoverIfNeeded()

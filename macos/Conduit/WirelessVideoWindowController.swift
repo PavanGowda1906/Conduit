@@ -598,9 +598,11 @@ private struct WirelessToolbar: View {
 
     @ViewBuilder
     private var cameraControls: some View {
-        iconButton(controller.lens == .back ? "camera_front" : "camera_rear",
-                   help: controller.lens == .back ? "Switch to front camera" : "Switch to back camera") {
-            controller.flipLens()
+        if controller.hasBothLenses() {
+            iconButton(controller.lens == .back ? "camera_front" : "camera_rear",
+                       help: controller.lens == .back ? "Switch to front camera" : "Switch to back camera") {
+                controller.flipLens()
+            }
         }
         Menu {
             ForEach(WirelessMediaController.Orientation.allCases, id: \.self) { o in

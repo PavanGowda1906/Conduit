@@ -74,7 +74,10 @@ final class CameraController {
     var isRecordingLocked: Bool { recording != nil || activeRecording != nil }
 
     /// The phone has both cameras, and none is being recorded.
-    var canSwitchLens: Bool { !isRecordingLocked && sensors.map { $0.hasFront && $0.hasBack } ?? true }
+    var canSwitchLens: Bool { !isRecordingLocked && hasBothLenses }
+
+    /// False only when the phone said so.
+    var hasBothLenses: Bool { sensors.map { $0.hasFront && $0.hasBack } ?? true }
 
     private let manager: ScrcpySessionManager
     private var client: ConduitClient?
@@ -151,11 +154,24 @@ final class CameraController {
             watching = false
             return
         }
-        guard isRunning else { return }
         Task {
+            await learnSensors()
+            guard isRunning else { return }
             await prepare()
             scheduleReconcile()
         }
+    }
+
+    /// Which cameras this phone has, and how they are built in.
+    private func learnSensors() async {
+        guard sensors == nil, tunnelActive, let client else { return }
+        let told = try? await client.getCameraSensors()
+        // Another phone may be here by now.
+        guard let told, client === self.client else { return }
+        sensors = told
+        // The lens was chosen on another phone.
+        if facing == .front ? !told.hasFront && told.hasBack : !told.hasBack && told.hasFront { facing = facing.toggled }
+        onChange?()
     }
 
     // MARK: Actions
@@ -309,11 +325,7 @@ final class CameraController {
     /// Fetches sensor facts and starts watching (Auto only). Without a tunnel the preview still
     /// starts, using the typical mounting and the last known orientation.
     private func prepare() async {
-        if sensors == nil, tunnelActive, let client {
-            sensors = try? await client.getCameraSensors()
-            // The lens was chosen on another phone.
-            if let s = sensors, facing == .front ? !s.hasFront && s.hasBack : !s.hasBack && s.hasFront { facing = facing.toggled }
-        }
+        await learnSensors()
         if orientationMode == .auto { await enableWatch() }
         // stop() may have run while we were waiting on the phone.
         if !isRunning { await disableWatch() }

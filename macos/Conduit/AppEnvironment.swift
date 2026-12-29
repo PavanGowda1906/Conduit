@@ -388,7 +388,7 @@ final class AppEnvironment: ObservableObject {
 
     /// The running camera's lens, while the other one can be had.
     var switchableLens: WirelessLens? {
-        if wireless.isActive(.camera) { return wireless.lens }
+        if wireless.isActive(.camera) { return camera.hasBothLenses ? wireless.lens : nil }
         guard camera.isRunning, camera.canSwitchLens, !cameraRecording.isActive else { return nil }
         return camera.facing == .back ? .back : .front
     }

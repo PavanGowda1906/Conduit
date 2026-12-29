@@ -1636,7 +1636,7 @@ pub fn camera_on() -> bool {
 
 /// Whether the running camera shows the front lens; `None` when it can't be switched now.
 pub fn switchable_lens() -> Option<bool> {
-    let s = scrcpy_ui::existing().filter(|_| camera_on())?;
+    let s = scrcpy_ui::existing().filter(|_| camera_on() && crate::mirror::only_lens().is_none())?;
     (!s.camera.is_recording()).then(|| s.camera.facing() == CameraFacing::Front)
 }
 

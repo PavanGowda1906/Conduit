@@ -36,6 +36,12 @@ Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / Ori
 
 ## Invariants (must hold in every change)
 
+- **Main rule: every feature works on every Android phone (user decision, 2026-12-29).** Android 9 and newer, every
+  brand, stock or custom ROM. Nothing is hard-coded for one phone, brand, screen size, camera set or computer (ports are
+  excused): ask the phone what it is and what it can do, and decide by the answer. A brand's name only chooses words and
+  the settings page to open. Where Android or a phone can't do something, use the next best way, or hide the button and
+  say why in plain words. A feature is done when it was tried on simulated phones from Android 9 to the newest and on one
+  real phone; say which versions and brands were not tried.
 - **Privacy:** no telemetry, no runtime network calls except to the paired phone. Never log or persist
   notification text, OTPs, clipboard data, file contents, session keys or Keychain payloads. Wipe secret buffers.
 - **Network binding:** Mac listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1`. The phone binds
@@ -76,7 +82,7 @@ Run all four before reporting a code change as complete (counts verified 2026-12
 | Gate | Command | Expected |
 |---|---|---|
 | Rust | `cargo test --workspace` | 530 passed |
-| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 673 debug unit tests (`testDebugUnitTest`) |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 675 debug unit tests (`testDebugUnitTest`) |
 | Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1094 passed (1001 Swift Testing + 93 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 

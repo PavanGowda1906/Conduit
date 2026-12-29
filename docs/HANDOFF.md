@@ -1863,7 +1863,13 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
 - **The encrypted camera and mirror on phones with Android's own encoder** (`c2.android.avc.encoder`): it refuses to start with
   `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`, so neither ever began. An encoder that refuses is now tried without it, and `StreamHeader`
   (`H264SurfaceEncoder.kt`) puts SPS/PPS before each key picture. Others are set up as before. Seen on simulated Android 11 and 15; both now stream and switch the lens.
-  On a simulated Android 10 the encoder starts and breaks at the first picture (`C2SoftAvcEnc: setEncodeArgs failed`); not seen on a real one.
+  An encoder that breaks before its first picture, or never starts, is followed by the phone's next one (camera and screen). Simulated Android 9
+  and 10 have only `c2.android.avc.encoder`, which tells the camera a size of 0 x 0 there, gets pictures of 1 x 1 and breaks: after the last
+  encoder the camera's pictures are copied into it (`CopiedPictures.kt`, 720p at most). Real phones record with their video chip.
+  A phone with one camera shows that one whatever lens was asked for, and no Switch button appears (`camera.sensors`).
+  Tried on simulated Android 9, 10, 11, 12, 13, 14, 15, 16 and 17 (button, both lenses, recording, Stop), on 14 with a back camera only, and with
+  scrcpy's camera on 12, 15, 16 and 17. The encrypted screen on 11 and 17; the images of 9 and 10 can't show a screen at all. Real phone: the
+  V2437 before this step.
 - **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
   alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
   switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.

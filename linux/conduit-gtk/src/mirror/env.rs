@@ -754,6 +754,10 @@ impl AppTunnel {
         (self.physical.sensors(), self.physical.degrees())
     }
 
+    pub(super) fn only_lens(&self) -> Option<bool> {
+        self.physical.only_lens()
+    }
+
     /// Why a shape can't be had in the app now.
     pub(super) fn why_no_shape(&self) -> Option<String> {
         keeps_its_shape(&self.reach()?)
