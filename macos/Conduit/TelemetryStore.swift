@@ -43,7 +43,16 @@ final class TelemetryStore {
     let player = PhonePlayer()
     var battery: BatteryInfo? { batteryModel.battery }
     var media: MediaInfo? { mediaModel.media }
-    private(set) var call: CallInfo?
+    private(set) var call: CallInfo? {
+        didSet {
+            guard call?.phase == .offHook else { return (callStarted, callControls) = (nil, nil) }
+            guard callStarted == nil || call?.sinceMs != oldValue?.sinceMs else { return }
+            callStarted = CallClock.start(phoneMs: call?.sinceMs ?? 0, seen: Date(), now: Date())
+        }
+    }
+    /// While a call is up: since when, and what the phone lets this Mac do with it. nil from an older phone app.
+    private(set) var callStarted: Date?
+    private(set) var callControls: CallControlsInfo?
     private(set) var isRinging = false
     /// Material You palette reported by the phone (Android 12+ companions); nil while offline.
     private(set) var phoneTheme: PhoneThemeInfo?
@@ -106,6 +115,10 @@ final class TelemetryStore {
         case .call(let c):
             kind = .call
             call = c
+        case .callControls(let c):
+            kind = .callControls
+            // Also a moment before the phone says that the call was answered.
+            callControls = c
         case .ring(let r):
             kind = .ring
             isRinging = r
@@ -239,6 +252,12 @@ final class TelemetryStore {
 
     func endCall(done: ((String?) -> Void)? = nil) { controlCall(.end, done) }
 
+    /// Mute, hold, a key or where it is heard. The phone tells what came of it.
+    func callCommand(_ command: CallCommand, done: ((String?) -> Void)? = nil) {
+        send({ try await $0.callCommand(command: command) }, refused: "Call control is off in Conduit on the phone",
+             impossible: "The phone can't do that with this call", done: done)
+    }
+
     private func controlCall(_ action: CallAction, _ done: ((String?) -> Void)?) {
         send({ try await $0.callControl(action: action) }, refused: "Call control is off in Conduit on the phone", done: done)
     }
@@ -268,7 +287,7 @@ final class TelemetryStore {
         }
     }
 
-    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void, refused: String? = nil,
+    private func send(_ op: @escaping @Sendable (ConduitClient) async throws -> Void, refused: String? = nil, impossible: String? = nil,
                       done: ((String?) -> Void)? = nil) {
         guard let client else {
             done?("Phone not connected")
@@ -282,6 +301,7 @@ final class TelemetryStore {
             } catch {
                 var message = Self.message(for: error)
                 if let refused, case .Remote(status: 403)? = error as? ConduitError { message = refused }
+                if let impossible, case .Remote(status: 409)? = error as? ConduitError { message = impossible }
                 self?.setError(message)
                 done?(message)
             }

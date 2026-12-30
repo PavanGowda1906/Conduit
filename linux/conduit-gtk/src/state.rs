@@ -702,8 +702,8 @@ pub fn apply_telemetry(current: &mut Option<TelemetryInfo>, stale: &mut bool, up
                 t.is_ringing_phone = is_ringing;
             }
         }
-        // The player's own buttons, position and volume: Home doesn't show them yet.
-        TelemetryUpdate::Theme { .. } | TelemetryUpdate::Player { .. } => {}
+        // `theme`, `features::player` and `features::calls` keep these.
+        TelemetryUpdate::Theme { .. } | TelemetryUpdate::Player { .. } | TelemetryUpdate::CallControls { .. } => {}
         TelemetryUpdate::Offline => *stale = true,
     }
 }

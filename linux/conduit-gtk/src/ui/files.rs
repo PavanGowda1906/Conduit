@@ -145,6 +145,7 @@ fn search_line(a: &Asked) -> Option<String> {
 /// One recycled row or tile.
 struct FileCell {
     root: gtk::Box,
+    tick: gtk::CheckButton,
     thumb: gtk::Picture,
     glyph: gtk::Box,
     shown_glyph: Cell<&'static str>,
@@ -192,6 +193,12 @@ impl FileCell {
         thumb.set_content_fit(gtk::ContentFit::Cover);
         thumb.set_can_shrink(true);
         frame.add_overlay(&thumb);
+        let tick = if grid { tick::on_picture() } else { tick::new() };
+        if grid {
+            frame.add_overlay(&tick);
+        } else {
+            root.append(&tick);
+        }
         root.append(&frame);
 
         let name = text("", &["fl-name", "fl-secret"]);
@@ -223,6 +230,7 @@ impl FileCell {
         }
         Rc::new(FileCell {
             root,
+            tick,
             thumb,
             glyph,
             shown_glyph: Cell::new(""),
@@ -239,6 +247,7 @@ impl FileCell {
 
     fn bind(self: &Rc<Self>, item: &FileItem, now: i64, thumbs: &Rc<Thumbs>) {
         self.name.set_text(&item.name);
+        tick::name(&self.tick, &item.name);
         self.info.set_text(&match (self.grid, item.is_dir) {
             (false, _) => info_line(item, now),
             (true, true) => "Folder".to_owned(),
@@ -385,6 +394,8 @@ struct Page {
     line: gtk::Label,
     busy: gtk::Spinner,
     picked_actions: gtk::Box,
+    /// Selects the rest, and its words.
+    all_btn: (gtk::Button, gtk::Label),
     rename_btn: gtk::Button,
     body: gtk::Stack,
     list: gtk::ListView,
@@ -647,6 +658,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         picked_actions.append(&b);
         b
     };
+    let all_btn = act(sym::CHECK, "Select all", "Select all (Ctrl+A)", "files.select-all");
+    // It goes once all are selected, and must not take the keyboard with it.
+    all_btn.set_focus_on_click(false);
+    let all_says = all_btn.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>().unwrap_or_default();
     act("open_in_new", "Open", "Open with this computer's app", "files.open");
     act(sym::DOWNLOAD, "Download", "One file goes where you say, more to Downloads/Conduit", "files.save");
     let rename_btn = act("edit", "Rename", "Rename (F2)", "files.rename");
@@ -759,6 +774,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         line,
         busy,
         picked_actions,
+        all_btn: (all_btn, all_says),
         rename_btn,
         body: body.clone(),
         list: list.clone(),
@@ -1470,6 +1486,14 @@ impl Page {
         // A single selected file is named.
         pixel::toggle_class(&self.line, "fl-secret", picked.len() == 1);
         self.picked_actions.set_visible(!picked.is_empty());
+        tick::show_all(&self.grid, !picked.is_empty());
+        let (all, says) = &self.all_btn;
+        let rest = select_all_text(picked.len(), n, self.has_more());
+        all.set_visible(rest.is_some());
+        if let Some(s) = rest.filter(|s| says.text() != *s) {
+            says.set_text(s);
+            set_accessible_label(all, s, false);
+        }
         self.rename_btn.set_visible(picked.len() == 1);
         let busy = (self.loading.get() && self.slow.get() && n > 0) || self.more.get();
         self.busy.set_visible(busy);
@@ -1625,7 +1649,13 @@ impl Page {
 
     fn add_actions(self: &Rc<Self>, body: &gtk::Stack) {
         type Act = fn(&Rc<Page>);
-        let all: [(&str, Act); 23] = [
+        let all: [(&str, Act); 24] = [
+            ("select-all", |p| {
+                if p.all_btn.0.has_focus() {
+                    p.focus_items();
+                }
+                p.selection.select_all();
+            }),
             ("open", |p| {
                 let picked = p.selected();
                 match picked.as_slice() {
@@ -1857,8 +1887,9 @@ impl Page {
         w.add_controller(click);
     }
 
-    /// The buttons, the menu, drag out and drop on folders for one recycled cell.
+    /// The circle, the buttons, the menu, drag out and drop on folders for one recycled cell.
     fn wire_cell(self: &Rc<Self>, cell: &Rc<FileCell>, li: &gtk::ListItem) {
+        tick::follow(&cell.tick, li, &self.selection);
         let item = li.downgrade();
         self.on_secondary(&cell.root, move |p, w, x, y| {
             let Some(li) = item.upgrade() else { return };
@@ -2005,6 +2036,22 @@ listview.fl-list > row:focus-visible, gridview.fl-grid > child:focus-visible {
 .fl-tile .fl-frame { border-radius: 20px; }
 .fl-folder .fl-frame { background-color: alpha(@cg_lens_accent, 0.2); color: @cg_accent_ink; }
 .fl-target { background-color: alpha(@cg_lens_accent, 0.28); border-radius: 12px; }
+
+/* The circle that selects. The room around it is its own: a miss doesn't land on the file. */
+.fl-row checkbutton.fl-tick, .fl-tile checkbutton.fl-tick { padding: 7px; border-spacing: 0; border-radius: 999px; }
+.fl-row checkbutton.fl-tick { margin: 0 -8px 0 -7px; }
+.fl-tile checkbutton.fl-tick { margin: 2px; opacity: 0; transition: opacity 120ms ease; }
+gridview.fl-grid > child:hover checkbutton.fl-tick, gridview.fl-grid.fl-picking checkbutton.fl-tick,
+.fl-tile checkbutton.fl-tick:focus-visible { opacity: 1; }
+.fl-row checkbutton.fl-tick:focus-visible, .fl-tile checkbutton.fl-tick:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: -4px; }
+.fl-row .fl-tick check, .fl-tile .fl-tick check {
+  min-width: 16px; min-height: 16px; padding: 3px; border: none; border-radius: 999px;
+  background: none; box-shadow: inset 0 0 0 1.5px @cg_ink_muted; color: @cg_on_accent;
+}
+.fl-row .fl-tick:hover check { box-shadow: inset 0 0 0 1.5px @cg_ink; }
+/* On any picture. */
+.fl-tile .fl-tick check { background-color: alpha(@cg_solid, 0.72); box-shadow: inset 0 0 0 1.5px @cg_ink; }
+.fl-row .fl-tick check:checked, .fl-tile .fl-tick check:checked { background-color: @cg_lens_accent; box-shadow: none; }
 
 /* Privacy Blur. */
 .fl-private .fl-secret { filter: blur(6px); }

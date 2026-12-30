@@ -89,7 +89,7 @@ pub const INDEX: &[Entry] = &[
     entry(PHONE, "connection", "Connect over", "connection mode usb cable wi-fi wifi only automatic transport route"),
     entry(PHONE, "auto_pair_over_usb", "Pair by itself over the cable", "automatically usb plug in zero click trust"),
     entry(PHONE, "find_phone_behind_router", "Find the phone behind a router", "tether ethernet network extender hop"),
-    entry(PHONE, "phone_setup", "Set up your phone", "permissions grant automatic accessibility notification access keep allowed"),
+    entry(PHONE, "phone_setup", "Set up your phone", "permissions grant automatic accessibility notification access keep allowed call hold keypad speaker"),
     entry(PHONE, "permissions", "What the phone reports", "phone permissions notification access all files restricted settings grant"),
     entry(PHONE, "remote", "Let this phone control this computer", "remote touchpad keyboard mouse input allow"),
     entry(PHONE, "link_facts", "Details", "link encryption keys pairing keyring latency address lan wi-fi wifi android version model peer"),

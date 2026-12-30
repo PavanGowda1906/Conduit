@@ -282,6 +282,15 @@ fn the_footer_sums_files_only() {
 }
 
 #[test]
+fn all_can_be_selected_once_something_is_and_until_all_are() {
+    assert_eq!(select_all_text(0, 9, false), None);
+    assert_eq!(select_all_text(1, 9, false), Some("Select all"));
+    assert_eq!(select_all_text(8, 9, true), Some("Select all shown"), "the phone has more than the list");
+    assert_eq!(select_all_text(9, 9, true), None);
+    assert_eq!(select_all_text(1, 1, false), None);
+}
+
+#[test]
 fn errors_read_plainly() {
     assert!(message(&ConduitError::Conflict).contains("already exists"));
     assert!(message(&ConduitError::Remote { status: 403 }).contains("permission"));

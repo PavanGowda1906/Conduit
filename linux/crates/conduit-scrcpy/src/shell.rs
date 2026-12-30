@@ -19,6 +19,7 @@ use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
 
 /// Apps page details sheet and App Windows: `dumpsys package`, sizes, force stop, clear cache.
 pub mod apps;
+pub mod call_handover;
 mod levels;
 mod double_tap;
 mod front;

@@ -12,7 +12,7 @@ mod places;
 pub(super) mod transfers;
 
 use crate::design::mac::{
-    self, button, empty, ic, icon, menu, menu_popover, search_field, tinted, Kind, MenuItem, Notice, NoticeKind, Page, Tint, ToolGroup,
+    self, button, empty, ic, icon, link, menu, menu_popover, search_field, tinted, Kind, MenuItem, Notice, NoticeKind, Page, Tint, ToolGroup,
 };
 use crate::design::widgets::{set_accessible_label, text};
 use crate::features::policy;
@@ -98,6 +98,10 @@ struct Files {
     status_box: gtk::Box,
     crumbs: gtk::Box,
     foot: gtk::Label,
+    /// Selects the rest.
+    all_btn: gtk::Button,
+    /// Copies what is selected.
+    save_btn: gtk::Button,
     busy: gtk::Spinner,
     drop_line: gtk::Label,
     look: Rc<Look>,
@@ -330,9 +334,21 @@ pub fn build(ctx: &Ctx) -> Rc<Page> {
     let busy = gtk::Spinner::new();
     busy.add_css_class("mac-spin");
     busy.set_visible(false);
+    let all_btn = link("Select all");
+    all_btn.set_tooltip_text(Some("Ctrl+A"));
+    all_btn.set_action_name(Some("files.select-all"));
+    // It goes once all are selected, and must not take the keyboard with it.
+    all_btn.set_focus_on_click(false);
+    all_btn.set_visible(false);
     path_bar.append(&crumbs);
     path_bar.append(&busy);
     path_bar.append(&foot);
+    path_bar.append(&all_btn);
+    let save_btn = link("Save to this computer");
+    save_btn.set_action_name(Some("files.download"));
+    save_btn.set_focus_on_click(false);
+    save_btn.set_visible(false);
+    path_bar.append(&save_btn);
 
     let main = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main.set_hexpand(true);
@@ -468,6 +484,8 @@ pub fn build(ctx: &Ctx) -> Rc<Page> {
         status_box,
         crumbs,
         foot,
+        all_btn,
+        save_btn,
         busy,
         drop_line: line,
         look: Rc::clone(&look),
@@ -1097,6 +1115,13 @@ impl Files {
             }
         };
         self.foot.set_text(&text);
+        tick::show_all(&self.grid, !picked.is_empty());
+        let rest = select_all_text(picked.len(), n, self.has_more());
+        self.all_btn.set_visible(rest.is_some());
+        self.save_btn.set_visible(!picked.is_empty());
+        if let Some(s) = rest.filter(|s| self.all_btn.label().as_deref() != Some(*s)) {
+            self.all_btn.set_label(s);
+        }
         let busy = (self.loading.get() && self.slow.get() && n > 0) || self.more.get();
         self.busy.set_visible(busy);
         self.busy.set_spinning(busy);
@@ -1109,7 +1134,13 @@ impl Files {
 
     fn add_actions(self: &Rc<Self>, body: &gtk::Stack, page: &Rc<Page>) {
         type Act = fn(&Rc<Files>);
-        let all: [(&str, Act); 16] = [
+        let all: [(&str, Act); 17] = [
+            ("select-all", |p| {
+                if p.all_btn.has_focus() {
+                    p.focus_items();
+                }
+                p.selection.select_all();
+            }),
             ("open", |p| {
                 let picked = p.selected();
                 match picked.as_slice() {
@@ -1178,9 +1209,14 @@ impl Files {
             }
             for (trigger, action) in map {
                 let (group, action, outer) = (self.actions.clone(), *action, self.root.downgrade());
+                let space = *trigger == "space";
                 c.add_shortcut(gtk::Shortcut::new(
                     gtk::ShortcutTrigger::parse_string(trigger),
-                    Some(gtk::CallbackAction::new(move |_, _| {
+                    Some(gtk::CallbackAction::new(move |w, _| {
+                        // A file's circle keeps its own space.
+                        if space && w.root().and_then(|r| r.focus()).is_some_and(|f| f.is::<gtk::CheckButton>()) {
+                            return glib::Propagation::Proceed;
+                        }
                         if !outer.upgrade().is_some_and(|o| o.is_mapped()) || !group.is_action_enabled(action) {
                             return glib::Propagation::Proceed;
                         }
@@ -1376,8 +1412,11 @@ impl Files {
         popup_at(on, x, y, &self.menu_items(false));
     }
 
-    /// Menu, drag out and drop on folders for one recycled cell.
+    /// The circle, the menu, drag out and drop on folders for one recycled cell.
     fn wire_cell(self: &Rc<Self>, cell: &Rc<FileCell>, li: &gtk::ListItem, view: View) {
+        if let Some(t) = &cell.tick {
+            tick::follow(t, li, &self.selection);
+        }
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_SECONDARY);
         let (weak, item) = (Rc::downgrade(self), li.downgrade());
@@ -1554,7 +1593,7 @@ button.mac-nav.fl-target, button.mf-crumb.fl-target { background-color: @mac_blu
 .mf-foot { padding: 10px 12px 4px 12px; }
 .mf-free { font-size: 12.5px; font-weight: 600; }
 button.mac-ib.mf-mini { min-width: 22px; min-height: 22px; }
-.mf-head { padding: 0 34px 0 26px; min-height: 30px; border-bottom: 1px solid @mac_line; }
+.mf-head { padding: 0 34px 0 56px; min-height: 30px; border-bottom: 1px solid @mac_line; }
 button.mf-col { min-height: 26px; padding: 0; border: none; border-radius: 5px; background: none; box-shadow: none; }
 button.mf-col, .mf-col-label { font-size: 12px; font-weight: 500; color: @mac_mut; }
 button.mf-col:hover, button.mf-col.on { color: @mac_ink; }
@@ -1578,6 +1617,21 @@ listview.mf-list > row:focus-visible, gridview.mf-grid > child:focus-visible, li
 listview.mf-list > rubberband, gridview.mf-grid > rubberband, listview.mf-column > rubberband {
   background-color: alpha(@mac_blue, 0.18); border: 1px solid @mac_blue; border-radius: 4px;
 }
+/* The circle that selects. The room around it is its own: a miss doesn't land on the file. */
+.mf-row checkbutton.fl-tick, .mf-tile checkbutton.fl-tick { padding: 8px; border-spacing: 0; border-radius: 99px; }
+.mf-row checkbutton.fl-tick { margin: 0 -8px; }
+.mf-tile checkbutton.fl-tick { opacity: 0; transition: opacity 120ms ease; }
+gridview.mf-grid > child:hover checkbutton.fl-tick, gridview.mf-grid.fl-picking checkbutton.fl-tick,
+.mf-tile checkbutton.fl-tick:focus-visible { opacity: 1; }
+.mf-row checkbutton.fl-tick:focus-visible, .mf-tile checkbutton.fl-tick:focus-visible { outline: 2px solid alpha(@mac_blue, 0.75); outline-offset: -5px; }
+.mf-row .fl-tick check, .mf-tile .fl-tick check {
+  min-width: 14px; min-height: 14px; padding: 3px; border: none; border-radius: 99px;
+  background: none; box-shadow: inset 0 0 0 1.5px @mac_mut; color: @mac_on_blue;
+}
+.mf-row .fl-tick:hover check { box-shadow: inset 0 0 0 1.5px @mac_ink; }
+/* On any picture. */
+.mf-tile .fl-tick check { background-color: alpha(@mac_bg, 0.72); box-shadow: inset 0 0 0 1.5px @mac_ink; }
+.mf-row .fl-tick check:checked, .mf-tile .fl-tick check:checked { background-color: @mac_blue; box-shadow: none; }
 .mf-row .mf-pic { border-radius: 8px; }
 .mf-line .mf-pic { border-radius: 6px; }
 .mf-tile .mf-pic { border-radius: 14px; }

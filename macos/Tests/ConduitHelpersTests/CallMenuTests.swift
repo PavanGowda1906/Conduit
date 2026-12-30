@@ -23,6 +23,16 @@ import Testing
         #expect(rows(.ringing, shared: false) == [nil, nil, nil])
     }
 
+    @Test func theMicrophoneGoesOffAndOn() {
+        func mute(_ phase: CallMenu.Phase, _ buttons: CallButtons?) -> String? {
+            CallMenu(phase: phase, isIncoming: true, canControl: true, isShared: true, buttons: buttons).mute
+        }
+        #expect(mute(.talking, CallButtons(canMute: true)) == "Mute Microphone")
+        #expect(mute(.talking, CallButtons(canMute: true, isMuted: true)) == "Unmute Microphone")
+        #expect(mute(.talking, nil) == nil && mute(.talking, CallButtons()) == nil, "an older phone app")
+        #expect(mute(.ringing, CallButtons(canMute: true)) == nil && mute(.idle, CallButtons(canMute: true)) == nil)
+    }
+
     /// Port of the Linux app's `call_alerts_on`.
     @Test func callsShowUntilTheUserTurnsThemOff() throws {
         let suite = "conduit.tests.\(UUID().uuidString)"
@@ -42,14 +52,27 @@ import Testing
         CallPopup(phase: phase, isIncoming: incoming, canControl: control, isShared: shared, phone: phone, caller: caller)
     }
 
-    @Test func onlyACallThatRingsHere() {
+    @Test func onlyACallThatRangHere() {
         #expect(popup()?.title == "Incoming call" && popup()?.detail == "Ringing on Pixel 8" && popup()?.canControl == true)
         #expect(popup(control: false)?.detail == "Ringing on Pixel 8. Answer it on the phone.")
         #expect(popup(phone: nil)?.detail == "Ringing on your phone" && popup(phone: "")?.detail == "Ringing on your phone")
         #expect(popup(caller: "Ana")?.title == "Ana" && popup(caller: "Ana")?.detail == "Incoming call on Pixel 8")
         #expect(popup(control: false, caller: "Ana")?.detail == "Incoming call on Pixel 8. Answer it on the phone.")
-        #expect(popup(.idle) == nil && popup(.talking) == nil)
-        #expect(popup(incoming: false) == nil && popup(shared: false) == nil)
+        #expect(popup(.idle) == nil && popup()?.isTalking == false)
+        #expect(popup(incoming: false) == nil && popup(shared: false) == nil && popup(.talking, incoming: false) == nil)
+    }
+
+    @Test func itStaysAfterTheAnswer() {
+        #expect(popup(.talking)?.isTalking == true && popup(.talking)?.title == "On a call" && popup(.talking)?.detail == "Pixel 8")
+        #expect(popup(.talking, caller: "Ana")?.title == "Ana")
+        #expect(popup(.talking, control: false)?.detail == "Pixel 8. End it on the phone.")
+        var k = CallPopupKeeper()
+        _ = k.update(popup(caller: "Ana"), isLive: true)
+        #expect(k.update(popup(.talking, caller: "Ana"), isLive: true) == popup(.talking, caller: "Ana").map(CallPopupKeeper.Step.change))
+        #expect(k.update(nil, isLive: true) == .hide, "it ended")
+        _ = k.update(popup(), isLive: true)
+        k.close()
+        #expect(k.update(popup(.talking), isLive: true) == .none, "closed while it rang")
     }
 
     @Test func itComesOnceAndGoesWithTheRinging() {
@@ -57,7 +80,7 @@ import Testing
         #expect(k.update(nil, isLive: true) == .none)
         #expect(k.update(popup(), isLive: true) == popup().map(CallPopupKeeper.Step.show))
         #expect(k.update(popup(), isLive: true) == .none, "the same call again")
-        #expect(k.update(popup(control: false), isLive: true) == popup(control: false).map(CallPopupKeeper.Step.show))
+        #expect(k.update(popup(control: false), isLive: true) == popup(control: false).map(CallPopupKeeper.Step.change))
         #expect(k.update(nil, isLive: true) == .hide && k.update(nil, isLive: true) == .none)
         #expect(k.update(popup(), isLive: true) != .none, "the next call")
         #expect(k.update(nil, isLive: false) == .hide, "the phone is gone")
@@ -81,5 +104,44 @@ import Testing
         #expect(k.update(nil, isLive: false) == .none && k.update(popup(), isLive: true) == .none, "the connection blinked")
         #expect(k.update(nil, isLive: true) == .none)
         #expect(k.update(popup(), isLive: true) != .none, "the next call")
+    }
+}
+
+@Suite struct CallButtonsTests {
+    @Test func theSpeakerIsAButtonOrAList() {
+        func to(_ places: [CallButtons.Place], _ now: CallButtons.Place?) -> CallButtons.Place? { CallButtons(place: now, places: places).speakerSwitchesTo }
+        #expect(to([.earpiece, .speaker], .earpiece) == .speaker && to([.earpiece, .speaker], .speaker) == .earpiece)
+        #expect(to([.headset, .speaker], nil) == .speaker)
+        #expect(to([.earpiece, .bluetooth, .speaker], .earpiece) == nil, "a list")
+        #expect(CallButtons(place: .speaker, places: [.speaker]).places.isEmpty, "a tablet: nowhere else to go")
+    }
+
+    @Test func theClockIsThePhonesUnlessThatIsFarOff() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), seen = now.addingTimeInterval(-3)
+        func ms(_ ago: Double) -> Int64 { Int64((now.timeIntervalSince1970 - ago) * 1000) }
+        #expect(CallClock.start(phoneMs: ms(90), seen: seen, now: now) == now.addingTimeInterval(-90))
+        #expect(CallClock.start(phoneMs: ms(-5), seen: seen, now: now) == now, "its clock is a little ahead")
+        #expect(CallClock.start(phoneMs: ms(-3 * 86_400), seen: seen, now: now) == seen && CallClock.start(phoneMs: 0, seen: seen, now: now) == seen)
+        #expect(CallClock.text(since: now.addingTimeInterval(-7), now: now) == "0:07")
+        #expect(CallClock.text(since: now.addingTimeInterval(-3_723), now: now) == "1:02:03")
+        #expect(CallClock.text(since: now.addingTimeInterval(5), now: now) == "0:00")
+        let both = CallButtons(isMuted: true, isOnHold: true)
+        #expect(CallClock.line(since: now.addingTimeInterval(-102), now: now, buttons: both, phone: "Pixel 8") == "1:42 · On hold · Muted · Pixel 8")
+        #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8") == "0:00 · Pixel 8")
+    }
+
+    @Test func onlyItsOwnClickAllowsIt() {
+        #expect(CallHandover.setArguments(true, serial: "S1") == ["-s", "S1", "shell", "appops", "set", "com.conduit.companion", "MANAGE_ONGOING_CALLS", "allow"])
+        #expect(CallHandover.setArguments(false, serial: "S1")?.last == "default")
+        for serial in ["", "192.0.2.1:5555", "127.0.0.1:50123"] { #expect(CallHandover.setArguments(true, serial: serial) == nil, "\(serial)") }
+        #expect(CallHandover.readArguments(serial: "127.0.0.1:50123", allowBridge: true) != nil)
+        #expect(!PhoneSetup.Grant.allCases.contains { $0.rawValue == CallHandover.title }, "a yes to the phone's setup is no yes to this")
+        #expect(CallHandover.question.contains("numbers") && CallHandover.question.contains("take it back"))
+        #expect(CallHandover.isOn(succeeded: true, output: "MANAGE_ONGOING_CALLS: allow\n", error: "") == true)
+        #expect(CallHandover.isOn(succeeded: true, output: "No operations.\nDefault mode: default\n", error: "") == false)
+        #expect(CallHandover.isOn(succeeded: true, output: "MANAGE_ONGOING_CALLS: ignore", error: "") == false)
+        #expect(CallHandover.isOn(succeeded: false, output: "", error: "Error: Unknown operation string: MANAGE_ONGOING_CALLS") == nil)
+        #expect(CallHandover.isOn(succeeded: true, output: "Error: Unknown operation string: MANAGE_ONGOING_CALLS", error: "") == nil, "Android 10 says it so")
+        #expect(CallHandover.isOn(succeeded: false, output: "", error: "error: closed") == nil)
     }
 }

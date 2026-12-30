@@ -29,6 +29,7 @@ public enum SettingsSearch {
         entry(.phone, fold: .allowed, PhoneSetup.Grant.notificationAccess.rawValue, "alerts codes otp listener restricted fix"),
         entry(.phone, fold: .allowed, PhoneSetup.Grant.allFilesAccess.rawValue, "storage finder files webdav"),
         entry(.phone, StaysAllowed.title, "usb debugging authorization timeout 7 days broken screen forget"),
+        entry(.phone, CallHandover.title, "hold keypad dtmf speaker loudspeaker mute call"),
         entry(.phone, fold: .details, "Details", "peer id key address lan ip adb protocol"),
         entry(.alerts, "Floating alerts", "notifications toasts pop-up popup banner"),
         entry(.alerts, "Call alerts", "calls ringing answer decline end phone awareness"),

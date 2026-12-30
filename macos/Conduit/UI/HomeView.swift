@@ -31,7 +31,7 @@ struct HomeView: View {
                 if let problem = problem(on: page) { statusBanner(problem) }
 
                 if page == .connected, showsCalls, let call = env.telemetry.call, call.enabled, call.phase != .idle {
-                    callCard(call)
+                    CallCard(call: call)
                 }
 
                 ForEach(HomeNotice.all(isConnected: page == .connected, cable: env.tunnel.cable,
@@ -570,49 +570,6 @@ struct HomeView: View {
             }
         }
         .accessibilityElement(children: .contain)
-    }
-
-    // MARK: - Conditional Call Card
-
-    @ViewBuilder
-    private func callCard(_ call: CallInfo) -> some View {
-        PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainerHigh) {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(palette.primaryContainer)
-                        .frame(width: 44, height: 44)
-                    PixelIcon(call.phase == .ringing ? "phone_in_talk" : "call", size: 22, isFilled: true)
-                        .foregroundStyle(palette.onPrimaryContainer)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    let caller = env.caller
-                    let state = call.phase == .ringing ? (call.isIncoming ? "Incoming call" : "Outgoing call") : "Call in progress"
-                    let todo = call.canControl ? (call.phase == .ringing && call.isIncoming ? "Answer or decline it here" : "End it here or on the phone") : "Take it on the phone"
-                    Text(caller ?? state)
-                        .font(PixelTypography.titleMedium)
-                        .foregroundStyle(palette.onSurface)
-                        .lineLimit(1)
-                    Text(caller == nil ? todo : "\(state) · \(todo)")
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                }
-
-                Spacer()
-
-                if call.canControl {
-                    if call.phase == .ringing && call.isIncoming {
-                        PixelPillButton("Answer", icon: "call", role: .primary, height: 36) {
-                            env.telemetry.answerCall()
-                        }
-                    }
-                    PixelPillButton(call.phase == .ringing && call.isIncoming ? "Decline" : "End", icon: "call_end", role: .destructive, height: 36) {
-                        env.telemetry.endCall()
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder

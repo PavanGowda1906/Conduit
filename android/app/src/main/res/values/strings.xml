@@ -16,7 +16,7 @@
     <string name="action_stop_ringing">Stop ringing</string>
     <string name="action_stop_camera">Stop camera</string>
 
-    <string name="call_description">Lets your computer show whether a call is ringing or active, and answer or end it. Never shared: the sound of a call, or your call history. Off by default.</string>
+    <string name="call_description">Lets your computer show whether a call is ringing or active, and answer, mute or end it. Never shared: the sound of a call, or your call history. Off by default.</string>
     <string name="caller_off">Off. Turn this on if your computer only says \u201cIncoming call\u201d. Android then asks for Call logs and Contacts.</string>
     <string name="caller_kept">Off. This phone doesn\'t tell Conduit who is calling, so it has to look it up. Android asks for Call logs and Contacts.</string>
     <string name="caller_on">On. The name or number of a call goes to your computer while it lasts, and is saved nowhere.</string>

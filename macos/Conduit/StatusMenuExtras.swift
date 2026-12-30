@@ -12,6 +12,7 @@ final class StatusMenuExtras: NSObject {
     private lazy var stopCameraRecordingItem = item("", #selector(stopCameraRecording))
     private let callItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private lazy var answerItem = item("Answer call", #selector(answerCall))
+    private lazy var muteItem = item("", #selector(muteCall))
     private lazy var endItem = item("End call", #selector(endCall))
     let phonesItem = NSMenuItem(title: StatusMenu.phones.title(), action: nil, keyEquivalent: "")
     /// What the submenu was built from: rebuilt only when that changes, also while it is open.
@@ -25,7 +26,7 @@ final class StatusMenuExtras: NSObject {
 
     /// Under the status line.
     var liveItems: [NSMenuItem] {
-        [controlledItem, stopControlItem, stopRecordingItem, stopCameraRecordingItem, callItem, answerItem, endItem]
+        [controlledItem, stopControlItem, stopRecordingItem, stopCameraRecordingItem, callItem, answerItem, muteItem, endItem]
     }
 
     func refresh() {
@@ -40,8 +41,9 @@ final class StatusMenuExtras: NSObject {
             + " · \(CameraRecordingPlanner.formatLiveSize(camera.liveBytes))"
         stopCameraRecordingItem.isHidden = camera.phase != .recording
 
-        let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil, caller: env.caller)
-        for (item, title) in [(callItem, call.title), (answerItem, call.answer), (endItem, call.end)] {
+        let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil, caller: env.caller,
+                            buttons: env.telemetry.callControls.map(CallButtons.init))
+        for (item, title) in [(callItem, call.title), (answerItem, call.answer), (muteItem, call.mute), (endItem, call.end)] {
             item.title = title ?? ""
             item.isHidden = title == nil
         }
@@ -74,6 +76,10 @@ final class StatusMenuExtras: NSObject {
     @objc private func stopRecording() { environment.screenRecording.stop() }
     @objc private func stopCameraRecording() { if environment.cameraRecording.phase == .recording { environment.cameraRecording.toggle() } }
     @objc private func answerCall() { environment.telemetry.answerCall() }
+    @objc private func muteCall() {
+        guard let controls = environment.telemetry.callControls else { return }
+        environment.telemetry.callCommand(.mute(on: !controls.isMuted))
+    }
     @objc private func endCall() { environment.telemetry.endCall() }
     @objc private func usePhone(_ sender: NSMenuItem) {
         guard let peerId = sender.representedObject as? String else { return }
@@ -82,14 +88,8 @@ final class StatusMenuExtras: NSObject {
 }
 
 extension CallMenu {
-    init(_ call: CallInfo?, caller: String?) {
-        let phase: Phase
-        switch call?.phase {
-        case .ringing?: phase = .ringing
-        case .offHook?: phase = .talking
-        case .idle?, nil: phase = .idle
-        }
-        self.init(phase: phase, isIncoming: call?.isIncoming ?? false, canControl: call?.canControl ?? false,
-                  isShared: call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false, caller: caller)
+    init(_ call: CallInfo?, caller: String?, buttons: CallButtons?) {
+        self.init(phase: .init(call?.phase), isIncoming: call?.isIncoming ?? false, canControl: call?.canControl ?? false,
+                  isShared: call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false, caller: caller, buttons: buttons)
     }
 }

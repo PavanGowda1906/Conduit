@@ -1,5 +1,6 @@
 //! Telemetry feed and clipboard / control RPCs against an in-process mock companion on 127.0.0.1.
 
+use conduit_protocol::calls::{METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
 use conduit_protocol::device::{
     decode_action_body, decode_bool_body, decode_clip_text, decode_ring_start,
     CallAction, CallPhase, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY, METHOD_CALL_CONTROL,
@@ -11,7 +12,7 @@ use conduit_protocol::player::{
     METHOD_PLAYER_COMMAND, METHOD_PLAYER_GET, METHOD_PLAYER_ICON,
 };
 use conduit_protocol::{
-    new_nonce, BatteryState, CallState, ChargeSource, ClipImage, Frame, FrameKind, Header, HelloInfo,
+    new_nonce, BatteryState, CallCommand, CallControls, CallState, ChargeSource, ClipImage, Frame, FrameKind, Header, HelloInfo,
     MacTheme, MediaState, PeerFeatures, PhoneTheme, PlayerAction, PlayerArtwork, PlayerButton, PlayerCommand, PlayerState,
     Push, RpcRequest, RpcResponse, ServerHandshake, SessionCipher, TelemetrySnapshot, CAP_PLAYER, HEADER_LEN,
 };
@@ -171,6 +172,12 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                                     seen.lock().expect("lock").push(format!("call:{a}"));
                                     (409, vec![])
                                 }
+                                METHOD_CALL_CONTROLS => (200, call_controls(true).encode()),
+                                METHOD_CALL_COMMAND => {
+                                    let c = CallCommand::decode(&req.body).expect("command");
+                                    seen.lock().expect("lock").push(format!("call:{c:?}"));
+                                    (200, vec![])
+                                }
                                 METHOD_RING_START => {
                                     let d = decode_ring_start(&req.body).expect("ring");
                                     seen.lock().expect("lock").push(format!("ring:{d}"));
@@ -208,6 +215,10 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
     }
 }
 
+fn call_controls(is_muted: bool) -> CallControls {
+    CallControls { can_mute: true, needs_allowing: true, is_muted, ..CallControls::default() }
+}
+
 async fn next(rx: &mut mpsc::UnboundedReceiver<TelemetryEvent>) -> TelemetryEvent {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("telemetry event").expect("open")
 }
@@ -218,7 +229,8 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     let port = listener.local_addr().expect("addr").port();
     let first = snapshot(80, media("Song A", true, true));
     let second = snapshot(79, media("Song B", true, true));
-    let third = snapshot(10, media("Song C", false, true));
+    let mut third = snapshot(10, media("Song C", false, true));
+    third.call.phase = CallPhase::OffHook;
     let new_battery = BatteryState { level_pct: 78, is_charging: true, charge_source: ChargeSource::Usb, temp_tenths_c: 310 };
     let scripts = vec![
         Script {
@@ -231,6 +243,7 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
                 // Track change: bare push, then the feed fetches artwork.
                 TelemetryPush::Media(media("Song B", true, false)),
                 TelemetryPush::Ring { is_ringing: true },
+                TelemetryPush::CallControls(call_controls(false)),
                 // Live theme change from a newer companion.
                 TelemetryPush::Theme(phone_theme(0x10_2030)),
             ],
@@ -258,6 +271,7 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert_eq!(next(&mut rx).await, TelemetryEvent::Media(media("Song B", true, false)));
     assert_eq!(next(&mut rx).await, TelemetryEvent::Media(second.media.clone()));
     assert_eq!(next(&mut rx).await, TelemetryEvent::Ring { is_ringing: true });
+    assert_eq!(next(&mut rx).await, TelemetryEvent::CallControls(call_controls(false)));
     assert_eq!(next(&mut rx).await, TelemetryEvent::Theme(phone_theme(0x10_2030)));
 
     // Typed RPC helpers.
@@ -269,6 +283,8 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert!(handle.clip_set_image(MIME_PNG, b"not an image".to_vec()).await.is_err());
     handle.media_control(MediaAction::Next).await.expect("media");
     assert_eq!(handle.call_control(CallAction::End).await, Err(TransportError::Remote(409)));
+    handle.call_command(CallCommand::Key('5')).await.expect("key");
+    assert!(handle.call_command(CallCommand::Key('x')).await.is_err(), "refused here");
     handle.ring_start(999_999).await.expect("ring");
     handle.ring_stop().await.expect("stop");
     let mac_theme = MacTheme { name: "Nord".into(), is_dark: true, colors: vec![0x2E3440; 20] };
@@ -276,13 +292,15 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert_eq!(handle.telemetry_get(false).await.expect("get").media.artwork_jpeg, None);
     assert_eq!(
         seen.lock().expect("lock").clone(),
-        vec!["set_text:6", "set_image:image/png:10", "media:2", "call:1", "ring:30000", "ring_stop", "theme_set:Nord:true"]
+        vec!["set_text:6", "set_image:image/png:10", "media:2", "call:1", "call:Key('5')", "ring:30000", "ring_stop", "theme_set:Nord:true"]
     );
 
     // Dropping the session goes Offline, then a fresh Active re-syncs.
     close_tx.send(()).expect("close");
     assert_eq!(next(&mut rx).await, TelemetryEvent::Offline);
     assert_eq!(next(&mut rx).await, TelemetryEvent::Snapshot(third));
+    // It came back in the middle of a call: how that stands is asked for.
+    assert_eq!(next(&mut rx).await, TelemetryEvent::CallControls(call_controls(true)));
     assert_eq!(next(&mut rx).await, TelemetryEvent::Theme(phone_theme(0x40_5060)));
     assert_eq!(handle.theme_get().await.expect("theme"), phone_theme(0x40_5060));
     handle.disconnect();

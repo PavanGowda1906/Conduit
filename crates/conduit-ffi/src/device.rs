@@ -4,7 +4,7 @@
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::device::{CallAction as WireCall, MediaAction as WireMedia};
 use conduit_protocol::{
-    BatteryState, CallState, ChargeSource as WireCharge, MacTheme, MediaState, PhoneTheme, PlayerAction, PlayerState,
+    BatteryState, CallCommand as WireCommand, CallControls, CallRoute as WireRoute, CallState, ChargeSource as WireCharge, MacTheme, MediaState, PhoneTheme, PlayerAction, PlayerState,
     Rating as WireRating, RatingKind as WireRatingKind, TelemetrySnapshot,
 };
 use conduit_protocol::device::CallPhase as WirePhase;
@@ -267,6 +267,96 @@ impl From<CallState> for CallInfo {
     }
 }
 
+/// Where a call is heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CallRoute {
+    Earpiece,
+    Bluetooth,
+    Headset,
+    Speaker,
+}
+
+impl From<WireRoute> for CallRoute {
+    fn from(r: WireRoute) -> Self {
+        match r {
+            WireRoute::Earpiece => Self::Earpiece,
+            WireRoute::Bluetooth => Self::Bluetooth,
+            WireRoute::Headset => Self::Headset,
+            WireRoute::Speaker => Self::Speaker,
+        }
+    }
+}
+
+impl From<CallRoute> for WireRoute {
+    fn from(r: CallRoute) -> Self {
+        match r {
+            CallRoute::Earpiece => Self::Earpiece,
+            CallRoute::Bluetooth => Self::Bluetooth,
+            CallRoute::Headset => Self::Headset,
+            CallRoute::Speaker => Self::Speaker,
+        }
+    }
+}
+
+/// What this phone lets the computer do with the call that is up, and how the call stands.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CallControlsInfo {
+    pub can_mute: bool,
+    pub can_hold: bool,
+    pub can_keypad: bool,
+    pub can_route: bool,
+    /// This Android offers more once the computer has allowed it over adb.
+    pub needs_allowing: bool,
+    pub is_muted: bool,
+    pub is_on_hold: bool,
+    pub route: Option<CallRoute>,
+    pub routes: Vec<CallRoute>,
+}
+
+impl From<CallControls> for CallControlsInfo {
+    fn from(c: CallControls) -> Self {
+        Self {
+            can_mute: c.can_mute,
+            can_hold: c.can_hold,
+            can_keypad: c.can_keypad,
+            can_route: c.can_route,
+            needs_allowing: c.needs_allowing,
+            is_muted: c.is_muted,
+            is_on_hold: c.is_on_hold,
+            route: c.route.map(Into::into),
+            routes: c.routes.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum CallCommand {
+    Mute { on: bool },
+    Hold { on: bool },
+    /// One of `0`-`9`, `*` and `#`.
+    Key { key: String },
+    Route { to: CallRoute },
+}
+
+impl TryFrom<CallCommand> for WireCommand {
+    type Error = ConduitError;
+
+    fn try_from(c: CallCommand) -> Result<Self, ConduitError> {
+        Ok(match c {
+            CallCommand::Mute { on } => Self::Mute(on),
+            CallCommand::Hold { on } => Self::Hold(on),
+            CallCommand::Key { key } => {
+                let mut keys = key.chars();
+                match (keys.next(), keys.next()) {
+                    (Some(one), None) => Self::Key(one),
+                    _ => return Err(ConduitError::InvalidArgument { reason: "one key at a time".into() }),
+                }
+            }
+            CallCommand::Route { to } => Self::Route(to.into()),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TelemetryInfo {
     pub battery: BatteryInfo,
@@ -328,6 +418,8 @@ pub enum TelemetryUpdate {
     /// The playing app's own controls. Never arrives from a phone without them.
     Player { player: PlayerInfo },
     Call { call: CallInfo },
+    /// While a call is up. Never arrives from an older phone app.
+    CallControls { controls: CallControlsInfo },
     Ring { is_ringing: bool },
     /// Phone Material You palette (after each sync and on live theme changes).
     Theme { theme: PhoneThemeInfo },
@@ -343,6 +435,7 @@ impl From<TelemetryEvent> for TelemetryUpdate {
             TelemetryEvent::Media(m) => Self::Media { media: m.into() },
             TelemetryEvent::Player(p) => Self::Player { player: p.into() },
             TelemetryEvent::Call(c) => Self::Call { call: c.into() },
+            TelemetryEvent::CallControls(c) => Self::CallControls { controls: c.into() },
             TelemetryEvent::Ring { is_ringing } => Self::Ring { is_ringing },
             TelemetryEvent::Theme(t) => Self::Theme { theme: t.into() },
             TelemetryEvent::Offline => Self::Offline,
@@ -469,6 +562,14 @@ impl ConduitClient {
             CallAction::End => WireCall::End,
         };
         Ok(self.handle().call_control(a).await?)
+    }
+
+    /// Mutes, holds, presses a key or moves the sound of the call that is up. `Remote(409)` when it is over or the
+    /// phone can't do that with it.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn call_command(&self, command: CallCommand) -> Result<(), ConduitError> {
+        let command = command.try_into()?;
+        Ok(self.handle().call_command(command).await?)
     }
 
     /// Rings the phone at alarm volume for `duration_ms` (clamped to 1 s ..= 30 s).

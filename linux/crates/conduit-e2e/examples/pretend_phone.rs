@@ -3,7 +3,7 @@
 //!
 //! `pretend_phone CONFIG_DIR DATA_DIR ADDRESS` pairs that throwaway profile of the app with itself (`CONFIG_DIR` and
 //! `DATA_DIR` are the app's own folders in it), listens on `ADDRESS:27777` and takes orders on stdin:
-//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `hang-up`, `copy TEXT`, `plain-player`,
+//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `answered`, `hang-up`, `copy TEXT`, `plain-player`,
 //! `slow MILLISECONDS`, `drop`, `gone SECONDS`, `forget` (the pairing), `calls`, `state`, `quit`.
 //! Everything it holds is made up here. It prints method names, counts and lengths.
 
@@ -14,6 +14,7 @@ use std::time::Duration;
 use conduit_e2e::{battery, call_notification, chat_notification, MockPhone, SECRET};
 use conduit_platform::secrets::{PairedDevice, SecretStore};
 use conduit_platform::settings::{PhoneEntry, Settings};
+use conduit_protocol::calls::{CallControls, CallRoute};
 use conduit_protocol::device::{CallPhase, TelemetryPush};
 use conduit_protocol::handoff::ScreenshotEvent;
 use conduit_protocol::{AppEntry, CallState, LanStatus, MediaState, PlayerButton, PlayerState, RatingKind};
@@ -63,8 +64,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .to_push()?,
                 );
                 if order == "hang-up" {
+                    p.with_state(|s| s.call_controls = None);
                     p.take_back_notification(&call_notification(""));
                 }
+            }
+            // answered [old|two|three]: the call is up, on a phone with nothing allowed yet, or with two or three places for it.
+            "answered" => {
+                let is_old = rest == "old";
+                let mut routes = vec![CallRoute::Earpiece, CallRoute::Speaker];
+                if rest == "three" {
+                    routes.insert(1, CallRoute::Bluetooth);
+                }
+                p.push_call(Some(CallControls {
+                    can_mute: true,
+                    can_hold: !is_old,
+                    can_keypad: !is_old,
+                    can_route: !is_old,
+                    needs_allowing: is_old,
+                    route: (!is_old).then_some(CallRoute::Earpiece),
+                    routes: if is_old { Vec::new() } else { routes },
+                    ..CallControls::default()
+                }));
             }
             // photo NAME BYTES: just taken with its camera. It tells of it only if it was asked to.
             "photo" => {
@@ -113,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "state" => p.with_state(|s| {
                 println!(
-                    "sessions {} wrong keys {} notifications {} dismissed {} opened {} replies {:?} actions {} clipboard {} playing {} ringing {} pictures {} rating {:?}",
+                    "sessions {} wrong keys {} notifications {} dismissed {} opened {} replies {:?} actions {} clipboard {} playing {} ringing {} pictures {} rating {:?} call {:?}",
                     p.authenticated_sessions(),
                     p.auth_failures(),
                     s.notifications.len(),
@@ -126,6 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     s.is_ringing,
                     s.tells_pictures,
                     s.player.as_ref().map(|p| p.rating).unwrap_or_default(),
+                    s.call_commands,
                 );
             }),
             "quit" => break,

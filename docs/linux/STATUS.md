@@ -61,7 +61,7 @@ Columns:
 | Phone's sound on this computer without a mirror, output picker beside the player | yes | yes | `features/phone_sound/`, `ui/now_playing/output.rs`, `conduit-platform::sound_output` | yes (all of the Mac's cases, and the service against a pretend phone) | not yet | |
 | Flashlight without the camera | yes | yes | `features/flashlight.rs` | yes | not yet | |
 | Ring phone | yes | yes | `ui/home.rs`, `session.rs` | | not yet | Not in TESTING.md yet |
-| Calls (ringing / off-hook, answer / end, who calls) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model, name) | with a pretend phone on Fedora, 2026-12-29 | |
+| Calls (ringing / off-hook, answer / end, who calls; mute, hold, keypad, speaker) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `features/calls/buttons.rs`, `toasts.rs`, `tray.rs` | yes (call model, name, buttons) | with a pretend phone on Fedora, 2026-12-30 | |
 
 ## 3. scrcpy features
 

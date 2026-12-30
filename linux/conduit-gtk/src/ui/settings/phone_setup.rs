@@ -6,7 +6,7 @@ use super::*;
 use conduit_adb::{Adb, Serial};
 use conduit_scrcpy::phone_maker::Kind;
 use conduit_scrcpy::shell::phone_setup::{self as rules, Answer, Grant, Granted, Wanted};
-use conduit_scrcpy::shell::{stays_allowed, ShellCommand};
+use conduit_scrcpy::shell::{call_handover, stays_allowed, ShellCommand};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -32,6 +32,8 @@ pub(crate) struct About {
     pub kind: Option<Kind>,
     /// [`stays_allowed::is_on`].
     pub stays_allowed: Option<bool>,
+    /// [`call_handover::is_on`].
+    pub hands_over_calls: Option<bool>,
 }
 
 /// After a pairing over the cable: allows what the phone would otherwise send the user into its settings
@@ -58,7 +60,11 @@ pub(crate) fn run_on(
                 Some(wanted) => rules::grant_all(&phone, wanted).await,
                 None => rules::check_all(&phone).await,
             };
-            let about = About { kind: rules::kind(&phone).await, stays_allowed: stays_allowed::ask(&phone).await };
+            let about = About {
+                kind: rules::kind(&phone).await,
+                stays_allowed: stays_allowed::ask(&phone).await,
+                hands_over_calls: call_handover::ask(&phone).await,
+            };
             (after, about)
         },
         move |(after, about)| {
@@ -74,8 +80,32 @@ pub(crate) fn run_on(
 pub(crate) fn keep_allowed(ctx: &Ctx, adb: Adb, serial: Serial, on: bool, done: impl FnOnce(About) + 'static) {
     let phone = OverAdb { adb, serial };
     ctx.hub.spawn(
-        async move { About { stays_allowed: stays_allowed::switch(&phone, on).await, kind: rules::kind(&phone).await } },
+        async move { About { stays_allowed: stays_allowed::switch(&phone, on).await, kind: rules::kind(&phone).await, ..About::default() } },
         done,
+    );
+}
+
+/// "More" on the card of a call: only ever the user's own click on it. What went wrong, or `None`.
+pub(crate) fn allow_call_handover(ctx: &Ctx, done: impl FnOnce(Option<String>) + 'static) {
+    match crate::scrcpy_ui::get(ctx).stream_target().zip(ctx.adb()) {
+        Some((serial, adb)) => hand_over_calls(ctx, adb, serial, true, |_, trouble| done(trouble)),
+        None => done(Some(call_handover::NO_WAY.to_owned())),
+    }
+}
+
+/// Says what the phone has then, and what went wrong.
+fn hand_over_calls(ctx: &Ctx, adb: Adb, serial: Serial, on: bool, done: impl FnOnce(Option<bool>, Option<String>) + 'static) {
+    let phone = OverAdb { adb, serial };
+    ctx.hub.spawn(
+        async move {
+            let now = call_handover::switch(&phone, on).await;
+            let trouble = match stays_allowed::trouble(on, now) {
+                Some(t) => Some(call_handover::words(t, rules::kind(&phone).await)),
+                None => None,
+            };
+            (now, trouble)
+        },
+        |(now, trouble)| done(now, trouble),
     );
 }
 
@@ -99,6 +129,7 @@ struct Facts {
     reachable: bool,
     /// `None`: nothing to switch on this phone.
     stays_allowed: Option<bool>,
+    hands_over_calls: Option<bool>,
     /// Also list what the phone allows already.
     all: bool,
 }
@@ -165,6 +196,8 @@ struct Setup {
     message: gtk::Label,
     stays: SettingRow,
     stays_switch: gtk::Switch,
+    calls: SettingRow,
+    calls_switch: gtk::Switch,
     /// The switch follows the phone; that is no click.
     following: Cell<bool>,
 }
@@ -192,6 +225,7 @@ impl Setup {
                     f.reachable = false;
                     f.granted.clear();
                     f.stays_allowed = None;
+                    f.hands_over_calls = None;
                 }
                 self.show();
             }
@@ -231,6 +265,7 @@ impl Setup {
                 f.reachable = !after.is_empty();
                 f.granted = after;
                 f.stays_allowed = about.stays_allowed;
+                f.hands_over_calls = about.hands_over_calls;
             }
             s.show();
         });
@@ -261,6 +296,31 @@ impl Setup {
         });
     }
 
+    fn hand_over_calls(self: &Rc<Self>, on: bool) {
+        let target = self.target().zip(self.ctx.adb()).filter(|_| !self.facts.borrow().busy);
+        let Some((serial, adb)) = target else { return self.show() };
+        {
+            let mut f = self.facts.borrow_mut();
+            f.busy = true;
+            f.message = None;
+        }
+        self.show();
+        let (weak, about) = (Rc::downgrade(self), serial.clone());
+        hand_over_calls(&self.ctx, adb, serial, on, move |now, trouble| {
+            let Some(s) = weak.upgrade() else { return };
+            s.facts.borrow_mut().busy = false;
+            if s.target().as_ref() != Some(&about) {
+                return s.refresh();
+            }
+            {
+                let mut f = s.facts.borrow_mut();
+                f.hands_over_calls = now.or(f.hands_over_calls);
+                f.message = trouble;
+            }
+            s.show();
+        });
+    }
+
     fn show(&self) {
         let f = self.facts.borrow();
         let (words, health) = f.chip();
@@ -282,7 +342,13 @@ impl Setup {
         self.stays.row.set_sensitive(!f.busy);
         self.following.set(true);
         self.stays_switch.set_active(stays);
+        let calls = f.hands_over_calls == Some(true);
+        self.calls_switch.set_active(calls);
         self.following.set(false);
+        self.calls.row.set_visible(f.hands_over_calls.is_some());
+        self.calls.set_subtitle(if calls { call_handover::WHEN_ON } else { call_handover::WHEN_OFF });
+        self.calls.light(calls);
+        self.calls.row.set_sensitive(!f.busy);
         self.set_up.set_sensitive(!f.busy && f.reachable && f.missing() > 0);
         self.again.set_sensitive(!f.busy);
         self.every.button.set_visible(!f.granted.is_empty());
@@ -318,6 +384,8 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
     // Not one of the permissions above: "Set up everything" leaves it alone.
     let (stays, stays_switch) = plain_switch_row("stays_allowed", "schedule", stays_allowed::TITLE, "", false);
     list.append(&stays.row);
+    let (calls, calls_switch) = plain_switch_row("call_handover", "dialpad", call_handover::TITLE, "", false);
+    list.append(&calls.row);
     let set_up = PillButton::new("auto_awesome", "Set up everything", Role::Primary).button;
     set_up.set_tooltip_text(Some(
         "Grants what is missing over the encrypted link and checks each one: notifications, files, background, \
@@ -349,6 +417,8 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         message,
         stays,
         stays_switch,
+        calls,
+        calls_switch,
         following: Cell::new(false),
     });
     let weak = Rc::downgrade(&s);
@@ -357,6 +427,13 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
             // Not in here: a switch that is set back while it still tells of its change ends up wrong.
             let on = sw.is_active();
             glib::idle_add_local_once(move || s.keep_allowed(on));
+        }
+    });
+    let weak = Rc::downgrade(&s);
+    s.calls_switch.connect_active_notify(move |sw| {
+        if let Some(s) = weak.upgrade().filter(|s| !s.following.get()) {
+            let on = sw.is_active();
+            glib::idle_add_local_once(move || s.hand_over_calls(on));
         }
     });
     let weak = Rc::downgrade(&s);
@@ -383,7 +460,7 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         let to_do = [Grant::BatteryUnrestricted, Grant::ScreenCaptureNoPrompt, Grant::ConduitInput];
         let here = Grant::ALL.into_iter().filter(|g| !matches!(g, Grant::Autostart | Grant::Storage));
         let granted = here.map(|g| (g, !to_do.contains(&g)));
-        s.facts.replace(Facts { granted: granted.collect(), reachable: true, stays_allowed: Some(false), ..Facts::default() });
+        s.facts.replace(Facts { granted: granted.collect(), reachable: true, stays_allowed: Some(false), hands_over_calls: Some(false), ..Facts::default() });
     }
     s.show();
     // While the page shows, another phone is asked at once.

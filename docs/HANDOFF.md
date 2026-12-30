@@ -1548,8 +1548,8 @@ New on the Mac:
   wallpaper and remembers one look for one display id, so a look for a display that does not exist brings its first
   picture back. The groups go by words in the app's name, the same list as in the Linux app (`desktop_model.rs`): change
   both. No icons on the desktop and no Game Mode there, see the plan's table for why.
-- **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. It stays until the ringing
-  ends or the user closes it (`CallToastController.swift`), and says who calls if the phone's own alert does (10.7u).
+- **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. After the answer it stays with the
+  clock and the call's buttons until the call ends or the user closes it (`CallToastController.swift`, 10.7v), and says who calls (10.7u).
 - **PC Mode's Quick Settings**: sliders for media volume and brightness (`PcModeLevelController.swift`, shared with the
   level bars). Wi-Fi and Airplane mode are refused while the Mac is on the phone's hotspot.
 - **Files**: the media tabs load on while scrolling, and the phone comes back in Finder after a dropped connection
@@ -1920,6 +1920,32 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
 - **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
   alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
   switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.
+
+### 10.7v Working a running call, selecting files with the mouse (2026-12-30)
+
+- **The panel stays after the answer** for a call that rang here, wherever it was answered; one the user closed stays closed for that call. Outgoing
+  calls show on Home and in the menu only. Clock: the phone's start time if it is within a day of the computer's.
+- **Core** (`conduit-protocol/src/calls.rs`, golden bytes shared with Kotlin in `testdata/calls.hex`): `call.controls`, `call.command`, push
+  `telemetry.call_controls`: what the phone can do with this call, and how it stands. An older phone app answers 404 and the panel shows only End.
+- **Phone, with nothing more allowed:** mute on every Android from 9 on (`AudioManager`), taken back after the call, also if the app was killed meanwhile;
+  the speaker on 9 to 11 where there is another place for the sound.
+- **"More call buttons": hold, keypad and speaker or Bluetooth on 12 and newer** (`CallControlService.kt`, an `InCallService` without a screen). Android hands
+  running calls to such an app only with the app-op `MANAGE_ONGOING_CALLS`, which only adb can set. That also hands over the number; Conduit never reads
+  it. So it is no `PhoneSetup.Grant`: only its own click allows it ("More" on the call, which says first what it means, or Settings › Set up your phone), and it goes back the same way
+  (`Helpers/CallButtons.swift`, `shell/call_handover.rs`). It works from the next call on (seen on 12 and 16), and the panel says so.
+- **Worked from a computer on simulated Android 9 to 17, before and after the click:** mute, hold, keypad, end, 0 crashes; the microphone was read back on 9, 10, 12 and 16
+  before, during and after, on 9 and 10 also with the app killed while muted. After the answer the phone still says that the call came in, also when
+  it was answered on the phone (9, 10, 12, 16): the panel depends on it.
+  **Not tried:** a real phone, moving the sound (simulated phones have one place for it), two calls at once.
+- **Linux:** the same buttons on Home. The notice stays on screen and has Mute, Speaker and End call (GNOME shows three buttons).
+- **Files, Mac: a click cleared what it had just selected** (since `40089cd`): the page's own tap gesture for "beside the files" also got every click on a file.
+  Only the rules had tests, never a click. Now `BesideFiles` (`FileMouse.swift`) lies behind the list. New on both computers: a circle on each file selects with
+  no key held, and **Select all**. Tried with real mouse events in a copy of the app, list and tiles.
+- **Dragging files out of the Files page ended the Mac app** (2026-12-30, onto a shelf app): macOS asks a file promise for its queue on a thread of its
+  own (`com.apple.FileCoordination`), and a method that satisfies a main-actor requirement is main-actor in Swift 6. `Helpers/FilePromise.swift` is
+  `nonisolated` throughout; `FilePromiseTests` asks it from another thread, and died on the old code in the same way.
+- **Open: recording a call.** The phone promises "Never shared: the sound of a call", and the other person is recorded too: the user has to decide. scrcpy's
+  `--audio-source=voice-call` was not tried on a real call. **Open: talking through the computer** would make it a Bluetooth hands-free set; not looked into.
 
 ### 10.8 Considered and rejected (do not re-propose)
 

@@ -879,7 +879,19 @@ class TelemetryBridge(
         onChange = { inBackground { media.pushChange(playback) } },
         onVolumeChange = { inBackground { playback.playerChanged(media::player) } },
     )
-    val call: CallStateMonitor = CallStateMonitor(app, prefs, ::inBackground) { emit(TelemetryPush.Call(call.state())) }
+    val call: CallStateMonitor = CallStateMonitor(app, prefs, ::inBackground) {
+        emit(TelemetryPush.Call(call.state()))
+        callAudio.set(call.state().phase == CallPhase.OffHook)
+        inBackground(callControls::changed)
+    }
+    val callControls: CallControlsBridge = CallControlsBridge(
+        PhoneAudioLine(AndroidPhoneAudio(app)),
+        state = { call.state() },
+        isAllowed = { CallControlsBridge.isAllowed(app) },
+        handedOver = { CallControlService.current },
+        push = { push(TelemetryPush.CallControls(it)) },
+    )
+    private val callAudio: PhoneAudioWatch = PhoneAudioWatch(app) { inBackground(callControls::changed) }
     val theme: PhoneThemeBridge = PhoneThemeBridge(app) { emit(TelemetryPush.Theme(it)) }
 
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -920,6 +932,7 @@ class TelemetryBridge(
             }
         }
         media.ensureStarted()
+        CallControlService.onChange = { inBackground(callControls::changed) }
         call.refresh()
         theme.start()
     }
@@ -937,7 +950,11 @@ class TelemetryBridge(
             receiverRegistered = false
         }
         media.stop()
+        CallControlService.onChange = null
         call.stop()
+        callAudio.set(false)
+        // Nobody is left to do it when the call ends.
+        inBackground { callControls.letGo() }
         theme.stop()
         ring.destroy()
         executor.shutdown()

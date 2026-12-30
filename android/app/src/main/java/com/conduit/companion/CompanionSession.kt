@@ -404,6 +404,14 @@ class CompanionSession(
                 device.callControl(DeviceCodec.decodeActionBody(b))
                 Reply(Rpc.STATUS_OK)
             }
+            CallCodec.METHOD_CONTROLS -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, CallCodec.encodeControls(device.callControls()))
+            }
+            CallCodec.METHOD_COMMAND -> {
+                device.callCommand(CallCodec.decodeCommand(b))
+                Reply(Rpc.STATUS_OK)
+            }
             DeviceCodec.METHOD_RING_START -> {
                 device.ringStart(DeviceCodec.decodeRingStart(b))
                 Reply(Rpc.STATUS_OK)

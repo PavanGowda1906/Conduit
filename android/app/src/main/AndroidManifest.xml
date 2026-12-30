@@ -48,6 +48,12 @@
          history itself is never read, and of the contacts only the one who is calling. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Mute, hold, keypad and speaker of a running call from the computer (CallControls.kt). Android 12 and newer hand
+         the call over only to an app a computer allowed over adb; muting alone needs just the second. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_ONGOING_CALLS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- File access for the Mac's Finder mount. All Files Access is the one that matters; the
@@ -333,6 +339,16 @@
             android:theme="@style/Theme.Conduit.Transparent" />
 
         <!-- Opt-in wireless touch control while mirroring. Off by default; only the system can bind. -->
+        <!-- Only Android itself can bind it, and only while Conduit may manage ongoing calls. -->
+        <service
+            android:name=".CallControlService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".ConduitInputAccessibilityService"
             android:exported="true"

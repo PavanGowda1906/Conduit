@@ -1,5 +1,6 @@
 //! The phone's files without a view: places, media types and wording here, copying in [`copy`],
-//! thumbnails in [`thumbs`], what can be done with files in [`ops`], browsing in [`browser`].
+//! thumbnails in [`thumbs`], what can be done with files in [`ops`], browsing in [`browser`], the circle
+//! that selects one in [`tick`].
 //! Files (both looks) and Photos are views on these.
 //!
 //! * Listings stay on screen until newer ones arrive; a folder seen before opens at once and is
@@ -18,6 +19,7 @@ pub(crate) mod ops;
 pub(crate) mod overview;
 pub(crate) mod preview;
 pub(crate) mod thumbs;
+pub(crate) mod tick;
 #[cfg(test)]
 mod tests;
 
@@ -362,6 +364,11 @@ pub(crate) fn selection_text(items: &[FileItem]) -> String {
         (n, 0) => format!("{} selected", group_digits(n)),
         (n, b) => format!("{} selected · {}", group_digits(n), policy::format_bytes(b)),
     }
+}
+
+/// The button that selects the rest, while there is a rest. `more`: the phone has files the list doesn't hold yet.
+pub(crate) fn select_all_text(picked: usize, shown: usize, more: bool) -> Option<&'static str> {
+    (picked > 0 && picked < shown).then_some(if more { "Select all shown" } else { "Select all" })
 }
 
 pub(crate) fn search_hint(kind: usize) -> &'static str {

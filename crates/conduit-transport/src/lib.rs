@@ -61,6 +61,7 @@ pub use conduit_protocol::{
     BatteryState, CallState, ChargeSource, ClipImage, MediaState, TelemetrySnapshot,
 };
 pub use conduit_protocol::device::{CallAction, CallPhase, MediaAction};
+pub use conduit_protocol::{CallCommand, CallControls, CallRoute};
 pub use conduit_protocol::{
     HelloInfo, NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
     NotificationSnapshot, PermissionsState, Push, RpcResponse,

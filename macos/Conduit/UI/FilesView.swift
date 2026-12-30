@@ -76,6 +76,7 @@ struct FilesView: View {
 
             FilesBottomBar(
                 selection: env.fileBrowser.selection, jobs: env.fileBrowser.jobs, files: shownFiles,
+                hasMore: !isBrowse && shownFiles.count < Int(env.fileBrowser.mediaTotalCount),
                 isBlurred: env.fileBrowser.privacyBlurEnabled,
                 download: { env.fileBrowser.download($0) }, delete: { deleteItems = $0 }
             )

@@ -12,6 +12,7 @@
 //! The mock keeps what the client sent in memory only so tests can compare it, and the test
 //! helpers compare without printing values.
 
+use conduit_protocol::calls::{CallCommand, CallControls, METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
 use conduit_protocol::device::{
     decode_clip_text, encode_clip_text, CallPhase, MediaAction, TelemetryPush, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_TEXT,
     METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET,
@@ -68,6 +69,10 @@ pub struct PhoneState {
     pub apps: Option<Vec<AppEntry>>,
     pub lan: Option<LanStatus>,
     pub is_ringing: bool,
+    /// While a call is up; without one the phone answers like one from before call buttons.
+    pub call_controls: Option<CallControls>,
+    /// Every `call.command`, in order.
+    pub call_commands: Vec<CallCommand>,
     /// Asked to tell of new photos and screenshots.
     pub tells_pictures: bool,
     /// How long the phone takes for each piece of a file.
@@ -223,6 +228,26 @@ impl MockPhone {
         lock(&self.shared.state).battery = Some(b);
         if let Ok(p) = TelemetryPush::Battery(b).to_push() {
             self.push(p);
+        }
+    }
+
+    /// A call came in here and was answered (`None`: it ended).
+    pub fn push_call(&self, controls: Option<CallControls>) {
+        lock(&self.shared.state).call_controls = controls.clone();
+        let phase = if controls.is_some() { CallPhase::OffHook } else { CallPhase::Idle };
+        let call = CallState {
+            supported: true,
+            permission_granted: true,
+            enabled: true,
+            can_control: true,
+            phase,
+            is_incoming: controls.is_some(),
+            since_ms: 0,
+        };
+        for p in std::iter::once(TelemetryPush::Call(call)).chain(controls.map(TelemetryPush::CallControls)) {
+            if let Ok(p) = p.to_push() {
+                self.push(p);
+            }
         }
     }
 
@@ -552,6 +577,22 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             }
             .encode()
             .map_err(bad)?
+        }
+        METHOD_CALL_CONTROLS => lock(&shared.state).call_controls.as_ref().ok_or(STATUS_NOT_FOUND)?.encode(),
+        METHOD_CALL_COMMAND => {
+            let command = CallCommand::decode(b).map_err(bad)?;
+            let mut st = lock(&shared.state);
+            let c = st.call_controls.as_mut().ok_or(STATUS_CONFLICT)?;
+            match command {
+                CallCommand::Mute(on) if c.can_mute => c.is_muted = on,
+                CallCommand::Hold(on) if c.can_hold => c.is_on_hold = on,
+                CallCommand::Key(_) if c.can_keypad => {}
+                CallCommand::Route(to) if c.can_route && c.routes.contains(&to) => c.route = Some(to),
+                _ => return Err(STATUS_CONFLICT),
+            }
+            pushes.extend(TelemetryPush::CallControls(c.clone()).to_push());
+            st.call_commands.push(command);
+            Vec::new()
         }
         METHOD_HANDOFF_SET_SCREENSHOT_WATCH => {
             lock(&shared.state).tells_pictures = decode_screenshot_watch(b).map_err(bad)?;

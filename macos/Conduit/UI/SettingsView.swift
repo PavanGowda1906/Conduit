@@ -493,6 +493,11 @@ struct SettingsView: View {
                                   position: .middle, isOn: Binding(get: { on }, set: { s.setStaysAllowed($0) }))
                         .disabled(s.busy)
                 }
+                if let on = s.handsOverCalls {
+                    preferenceRow(CallHandover.title, subtitle: on ? CallHandover.whenOn : CallHandover.whenOff, icon: "dialpad",
+                                  position: .middle, isOn: Binding(get: { on }, set: { s.setHandsOverCalls($0) }))
+                        .disabled(s.busy)
+                }
                 PixelGroupRow(position: .last) {
                     HStack(spacing: 10) {
                         if canSetUp {
@@ -797,13 +802,15 @@ struct SettingsView: View {
     /// What it does, or what on the phone is in its way.
     private var callsLine: String {
         guard let call = env.telemetry.call, showsCalls else {
-            return "A panel while a call rings, with Answer, Decline and End. It says who is calling when the phone tells"
+            return Self.callsDo
         }
         if !call.supported { return "This phone doesn't report its calls" }
         if !call.permissionGranted { return "The phone doesn't let Conduit see calls yet. On the phone, open Conduit › Setup" }
         if !call.enabled { return "Calls are switched off in Conduit on the phone" }
-        return "A panel while a call rings, with Answer, Decline and End. It says who is calling when the phone tells"
+        return Self.callsDo
     }
+
+    private static let callsDo = "A panel from the first ring to the end: who is calling when the phone tells, Answer, Mute and End"
 
     private var filesSection: some View {
         PixelSegmentedGroup {

@@ -67,3 +67,28 @@ fn telemetry_snapshot_then_battery_push() {
     sub.cancel();
     client.shutdown();
 }
+
+#[test]
+fn a_running_call_is_worked_from_here() {
+    use conduit_ffi::{CallCommand, CallPhase, CallRoute, ConduitError};
+    use conduit_protocol::calls::{CallCommand as Sent, CallControls, CallRoute as Place};
+    let phone = MockPhone::start().expect("mock phone");
+    let client = client_for(&phone);
+    let rec = Recorder::<TelemetryUpdate>::new();
+    let _sub = client.subscribe_telemetry(rec.clone());
+    connect_active(&client).expect("active");
+    rec.wait_for(T, |u| matches!(u, TelemetryUpdate::Snapshot { .. })).expect("snapshot");
+    let send = |c| block_on_timeout(10, client.call_command(c)).expect("in time");
+    assert!(matches!(send(CallCommand::Mute { on: true }), Err(ConduitError::Remote { status: 409 })), "no call");
+
+    phone.push_call(Some(CallControls { can_mute: true, can_route: true, routes: vec![Place::Earpiece, Place::Speaker], ..CallControls::default() }));
+    rec.wait_for(T, |u| matches!(u, TelemetryUpdate::Call { call } if call.phase == CallPhase::OffHook)).expect("answered");
+    rec.wait_for(T, |u| matches!(u, TelemetryUpdate::CallControls { controls } if controls.can_mute && !controls.is_muted)).expect("buttons");
+    send(CallCommand::Mute { on: true }).expect("mute");
+    send(CallCommand::Route { to: CallRoute::Speaker }).expect("speaker");
+    let is_so = |u: &TelemetryUpdate| matches!(u, TelemetryUpdate::CallControls { controls } if controls.is_muted && controls.route == Some(CallRoute::Speaker));
+    rec.wait_for(T, is_so).expect("the phone says so");
+    assert!(send(CallCommand::Hold { on: true }).is_err(), "this phone can't");
+    phone.with_state(|s| assert_eq!(s.call_commands, [Sent::Mute(true), Sent::Route(Place::Speaker)]));
+    client.shutdown();
+}

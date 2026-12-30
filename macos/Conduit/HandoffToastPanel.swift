@@ -2,27 +2,17 @@ import AppKit
 import Combine
 import ConduitHelpers
 
-/// A notice in a corner of the screen: handoff (links, text, files, clipboard), calls, the way back to a phone.
+/// A notice in a corner of the screen: handoff (links, text, files, clipboard), the way back to a phone.
 /// Lives in the bottom-left corner so it never overlaps a new picture. Hover pauses auto-dismiss; the shell
 /// (surface, timer, self-dismiss) is `ConduitToastPanel` (R-39), the look is `NoticeToastView`.
 @MainActor
 final class HandoffToastPanel: ConduitToastPanel {
     struct Button {
-        enum Style { case primary, tonal, answer, decline }
+        enum Style { case primary, tonal }
         let title: String
         let style: Style
         let handler: () -> Void
     }
-
-    enum Place {
-        case bottomLeft
-        /// Clear of every other toast.
-        case topCentre
-    }
-
-    var corner = Place.bottomLeft
-    /// No countdown: the owner takes it away, or the user closes it.
-    var staysUntilClosed = false
 
     private let model: NoticeToastModel
     private var themeCancellable: AnyCancellable?
@@ -48,7 +38,7 @@ final class HandoffToastPanel: ConduitToastPanel {
     override var canBecomeKey: Bool { false }
 
     /// A transfer in progress keeps the toast up.
-    override var canAutoDismiss: Bool { !model.isBusy && !staysUntilClosed }
+    override var canAutoDismiss: Bool { !model.isBusy }
 
     override func hoverChanged(_ inside: Bool) {
         model.isHovered = inside
@@ -83,13 +73,13 @@ final class HandoffToastPanel: ConduitToastPanel {
         fitCard()
         setFrame(target, display: true)
         orderFrontRegardless()
-        if isNew { PixelPanelMotion.springIn(self, offset: CGVector(dx: 0, dy: corner == .topCentre ? 14 : -14), scale: 0.95) }
+        if isNew { PixelPanelMotion.springIn(self, offset: CGVector(dx: 0, dy: -14), scale: 0.95) }
         restartTimer(seconds: seconds)
     }
 
     override func hideAnimated() {
         guard isVisible else { return }
-        PixelPanelMotion.springOut(self, offset: CGVector(dx: 0, dy: corner == .topCentre ? 14 : -14), scale: 0.96) {
+        PixelPanelMotion.springOut(self, offset: CGVector(dx: 0, dy: -14), scale: 0.96) {
             // Strong capture: the owner drops its reference right away; keep alive until hidden.
             self.orderOut(nil)
         }
@@ -97,12 +87,6 @@ final class HandoffToastPanel: ConduitToastPanel {
 
     private var target: NSRect {
         guard let visible = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return frame }
-        switch corner {
-        case .bottomLeft:
-            return NSRect(origin: NSPoint(x: visible.minX + Self.margin, y: visible.minY + Self.margin), size: cardSize)
-        case .topCentre:
-            return NSRect(origin: NSPoint(x: (visible.midX - cardSize.width / 2).rounded(), y: visible.maxY - Self.margin - cardSize.height),
-                          size: cardSize)
-        }
+        return NSRect(origin: NSPoint(x: visible.minX + Self.margin, y: visible.minY + Self.margin), size: cardSize)
     }
 }

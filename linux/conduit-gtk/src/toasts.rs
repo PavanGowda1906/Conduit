@@ -23,7 +23,7 @@ use crate::client::{error_text, ClientHub};
 use crate::design::{self, icon::sym, widgets::lens::centre_in_tile};
 use crate::features::notifications::{drawn_code, drawn_text, is_local_key};
 use crate::features::transfers::is_private;
-use conduit_ffi::NotificationItem;
+use conduit_ffi::{CallControlsInfo, CallRoute, NotificationItem};
 use conduit_platform::notify::{Alert, Notifier, NotifierEvent};
 use conduit_platform::settings::Settings;
 use adw::prelude::*;
@@ -806,6 +806,15 @@ pub fn first_line(s: &str, max: usize) -> String {
 pub const ACTION_CALL_ANSWER: &str = "call-answer";
 /// Action key: decline the ringing call, or end the current one.
 pub const ACTION_CALL_END: &str = "call-end";
+const ACTION_CALL_MUTE: &str = "call-mute";
+const ACTION_CALL_UNMUTE: &str = "call-unmute";
+/// Action keys: where the call is heard.
+const ACTION_CALL_ROUTES: [(CallRoute, &str); 4] = [
+    (CallRoute::Earpiece, "call-to-phone"),
+    (CallRoute::Bluetooth, "call-to-bluetooth"),
+    (CallRoute::Headset, "call-to-headset"),
+    (CallRoute::Speaker, "call-to-speaker"),
+];
 
 /// Seconds an in-window ongoing-call banner stays up.
 const CALL_BANNER_SECS: u32 = 10;
@@ -831,6 +840,10 @@ pub struct CallCard {
     /// Who is calling, if the phone's own alert says so and it may be shown.
     pub caller: Option<String>,
     pub started_ms: i64,
+    /// It rang here: then it stays on screen until it ends, as on the Mac.
+    pub rang_here: bool,
+    /// While it is up: what the phone lets this computer do with it. `None` from an older phone app.
+    pub controls: Option<CallControlsInfo>,
 }
 
 impl CallCard {
@@ -846,6 +859,27 @@ pub enum CallCommand {
     Answer,
     /// Decline while ringing, hang up otherwise (the phone's `endCall`).
     End,
+    Mute(bool),
+    Hold(bool),
+    Key(char),
+    Route(CallRoute),
+}
+
+/// Two places need one button only, which goes to the other one; more need a list.
+pub fn speaker_switches_to(c: &CallControlsInfo) -> Option<CallRoute> {
+    match c.routes[..] {
+        [a, b] if c.can_route && (a == CallRoute::Speaker || b == CallRoute::Speaker) => {
+            let other = if a == CallRoute::Speaker { b } else { a };
+            Some(if c.route == Some(CallRoute::Speaker) { other } else { CallRoute::Speaker })
+        }
+        _ => None,
+    }
+}
+
+/// `On hold · Muted`, or nothing.
+pub fn call_standing(c: Option<&CallControlsInfo>) -> Vec<&'static str> {
+    let on = |f: fn(&CallControlsInfo) -> bool, words| c.is_some_and(f).then_some(words);
+    [on(|c| c.is_on_hold, "On hold"), on(|c| c.is_muted, "Muted")].into_iter().flatten().collect()
 }
 
 /// Daemon text and actions for a call (pure, unit-tested).
@@ -855,6 +889,7 @@ pub struct CallPlan {
     pub body: String,
     /// `(key, label)` pairs; `default` first.
     pub actions: Vec<(String, String)>,
+    /// Stays on screen until it ends or is closed.
     pub critical: bool,
 }
 
@@ -878,6 +913,7 @@ pub fn plan_call(card: &CallCard, since: &str) -> CallPlan {
         (_, None) => format!("On {phone} since {since}"),
         (_, Some(_)) => format!("{headline} on {phone} since {since}"),
     };
+    let state = std::iter::once(state.as_str()).chain(call_standing(card.controls.as_ref())).collect::<Vec<_>>().join(" · ");
     let body = match (card.can_control, card.kind) {
         (true, _) => state,
         (false, CallKind::Incoming) => format!("{state}. Answer it on the phone."),
@@ -888,6 +924,16 @@ pub fn plan_call(card: &CallCard, since: &str) -> CallPlan {
             actions.push((ACTION_CALL_ANSWER.to_owned(), "Answer".to_owned()));
             actions.push((ACTION_CALL_END.to_owned(), "Decline".to_owned()));
         } else {
+            // GNOME shows three.
+            if let Some(c) = card.controls.as_ref() {
+                if c.can_mute {
+                    let (key, label) = if c.is_muted { (ACTION_CALL_UNMUTE, "Unmute") } else { (ACTION_CALL_MUTE, "Mute") };
+                    actions.push((key.to_owned(), label.to_owned()));
+                }
+                if let Some((to, key)) = speaker_switches_to(c).and_then(|to| ACTION_CALL_ROUTES.into_iter().find(|(r, _)| *r == to)) {
+                    actions.push((key.to_owned(), if to == CallRoute::Speaker { "Speaker" } else { "Speaker off" }.to_owned()));
+                }
+            }
             actions.push((ACTION_CALL_END.to_owned(), "End call".to_owned()));
         }
     }
@@ -895,7 +941,7 @@ pub fn plan_call(card: &CallCard, since: &str) -> CallPlan {
         summary: card.caller.clone().unwrap_or_else(|| headline.to_owned()),
         body,
         actions,
-        critical: card.kind == CallKind::Incoming,
+        critical: card.kind == CallKind::Incoming || card.kind == CallKind::Ongoing && card.rang_here,
     }
 }
 
@@ -904,7 +950,9 @@ pub fn parse_call_action(key: &str) -> Option<CallCommand> {
     match key {
         ACTION_CALL_ANSWER => Some(CallCommand::Answer),
         ACTION_CALL_END => Some(CallCommand::End),
-        _ => None,
+        ACTION_CALL_MUTE => Some(CallCommand::Mute(true)),
+        ACTION_CALL_UNMUTE => Some(CallCommand::Mute(false)),
+        _ => ACTION_CALL_ROUTES.into_iter().find(|(_, k)| *k == key).map(|(to, _)| CallCommand::Route(to)),
     }
 }
 
@@ -957,6 +1005,8 @@ pub struct CallPresenter {
     daemon_id: std::cell::Cell<Option<u32>>,
     /// The user closed it: it does not come back for this call.
     closed: std::cell::Cell<bool>,
+    /// One of its buttons was just pressed: servers that don't know `resident` close it then.
+    pressed: std::cell::Cell<bool>,
     listening: std::cell::Cell<bool>,
     toast: RefCell<Option<adw::Toast>>,
     tick: RefCell<Option<glib::SourceId>>,
@@ -971,6 +1021,7 @@ impl CallPresenter {
             gen: std::cell::Cell::new(0),
             daemon_id: std::cell::Cell::new(None),
             closed: std::cell::Cell::new(false),
+            pressed: std::cell::Cell::new(false),
             listening: std::cell::Cell::new(false),
             toast: RefCell::new(None),
             tick: RefCell::new(None),
@@ -985,6 +1036,7 @@ impl CallPresenter {
         }
         let is_news = !matches!((self.card.borrow().as_ref(), card.as_ref()), (Some(old), Some(new)) if new.is_same_call(old));
         *self.card.borrow_mut() = card.clone();
+        self.pressed.set(false);
         self.toasts.call_rings.set(card.as_ref().is_some_and(|c| c.kind == CallKind::Incoming));
         if is_news {
             self.closed.set(false);
@@ -1019,6 +1071,7 @@ impl CallPresenter {
                 conduit_platform::notify::Urgency::Low
             },
             persistent: true,
+            resident: true,
             replaces_id: self.daemon_id.get().unwrap_or(0),
             ..Default::default()
         };
@@ -1080,12 +1133,13 @@ impl CallPresenter {
                 if key == ACTION_DEFAULT {
                     self.toasts.app.activate();
                 } else if let Some(cmd) = parse_call_action(&key) {
+                    self.pressed.set(true);
                     (self.on_command)(cmd);
                 }
             }
             NotifierEvent::Closed { id } if self.daemon_id.get() == Some(id) => {
                 self.daemon_id.set(None);
-                self.closed.set(true);
+                self.closed.set(!self.pressed.take());
             }
             _ => {}
         }
@@ -1247,6 +1301,13 @@ fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) ->
             b.set_sensitive(false);
             s(CallCommand::End);
         });
+        if let Some(c) = card.controls.as_ref().filter(|c| c.can_mute && card.kind == CallKind::Ongoing) {
+            let (symbol, label, on) = if c.is_muted { ("mic_off", "Unmute", false) } else { ("mic", "Mute", true) };
+            let mute = call_pill(symbol, label, "cg-call-mute");
+            let s = send.clone();
+            mute.connect_clicked(move |_| s(CallCommand::Mute(on)));
+            buttons.append(&mute);
+        }
         if card.kind == CallKind::Incoming {
             let answer = call_pill("call", "Answer", "cg-call-answer");
             answer.connect_clicked(move |b| {
@@ -1327,7 +1388,7 @@ mod call_tests {
     use super::*;
 
     fn card(kind: CallKind, can_control: bool) -> CallCard {
-        CallCard { kind, can_control, phone: "Sample phone".into(), caller: None, started_ms: 0 }
+        CallCard { kind, can_control, phone: "Sample phone".into(), caller: None, started_ms: 0, rang_here: false, controls: None }
     }
 
     #[test]
@@ -1363,6 +1424,35 @@ mod call_tests {
         assert!(!p.critical);
         assert_eq!(p.body, "On Sample phone since 14:02");
         assert_eq!(p.actions.last().map(|(k, _)| k.as_str()), Some(ACTION_CALL_END));
+    }
+
+    #[test]
+    fn a_call_that_rang_here_stays_and_can_be_muted() {
+        use CallRoute::*;
+        let controls = |route, routes: &[CallRoute]| CallControlsInfo {
+            can_mute: true,
+            can_hold: true,
+            can_keypad: true,
+            can_route: true,
+            needs_allowing: false,
+            is_muted: false,
+            is_on_hold: false,
+            route: Some(route),
+            routes: routes.to_vec(),
+        };
+        let up = |c| CallCard { rang_here: true, controls: Some(c), ..card(CallKind::Ongoing, true) };
+        let labels = |c| plan_call(&up(c), "14:02").actions.into_iter().skip(1).map(|(_, l)| l).collect::<Vec<_>>();
+        assert!(plan_call(&up(controls(Earpiece, &[Earpiece])), "14:02").critical);
+        assert_eq!(labels(controls(Earpiece, &[Earpiece, Speaker])), ["Mute", "Speaker", "End call"]);
+        assert_eq!(labels(controls(Speaker, &[Earpiece, Speaker])), ["Mute", "Speaker off", "End call"]);
+        assert_eq!(labels(controls(Speaker, &[Earpiece, Bluetooth, Speaker])), ["Mute", "End call"], "that needs a list");
+        assert_eq!(speaker_switches_to(&CallControlsInfo { can_route: false, ..controls(Earpiece, &[Earpiece, Speaker]) }), None);
+        let still = CallControlsInfo { is_muted: true, is_on_hold: true, ..controls(Earpiece, &[]) };
+        assert_eq!(plan_call(&up(still), "14:02").body, "On Sample phone since 14:02 · On hold · Muted");
+        assert!(up(controls(Speaker, &[])).is_same_call(&card(CallKind::Ongoing, true)), "no new alert for a pressed button");
+        for (key, cmd) in [("call-mute", CallCommand::Mute(true)), ("call-unmute", CallCommand::Mute(false)), ("call-to-speaker", CallCommand::Route(Speaker))] {
+            assert_eq!(parse_call_action(key), Some(cmd));
+        }
     }
 
     #[test]
