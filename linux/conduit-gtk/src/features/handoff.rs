@@ -99,6 +99,10 @@ pub mod said {
     pub const NO_FOLDER: &str = "Desktop folder unavailable";
     /// Many Linux desktops have no such folder.
     pub const SAVED_ELSEWHERE: &str = "This computer has no Desktop folder: saved to Downloads/Conduit";
+    // Saved without asking.
+    pub const KEPT: &str = "Saved to Pictures";
+    pub const NOT_KEPT: &str = "Could not save it to Pictures";
+    pub const KEPT_LATER: &str = "Saved once the phone is back";
 }
 
 pub struct Handoff {
@@ -121,6 +125,10 @@ pub struct Handoff {
     /// Received files are shown by the transfer panel, which has their progress already.
     on_files: RefCell<Option<Rc<dyn Fn(Receipt)>>>,
     shot_card: RefCell<Option<ShotCard>>,
+    /// New pictures are saved one after the other.
+    keeping: Arc<tokio::sync::Mutex<()>>,
+    /// Pictures whose saving a lost connection cut off, and their entries: fetched once the phone is back.
+    kept_later: RefCell<Vec<(ScreenshotInfo, u64)>>,
     /// A transfer in the list went on (four times a second): only Activity follows it.
     pub progress: Observers,
     pub changed: Observers,
@@ -160,6 +168,8 @@ impl Handoff {
             sending: Cell::new(false),
             on_files: RefCell::new(None),
             shot_card: RefCell::new(None),
+            keeping: Arc::default(),
+            kept_later: RefCell::default(),
             progress: Observers::default(),
             changed: Observers::default(),
         });
@@ -196,6 +206,10 @@ impl Handoff {
                 if this.connected.replace(active) != active {
                     this.applied.set(None);
                     this.changed.notify();
+                    if active {
+                        let late = this.kept_later.take();
+                        late.into_iter().for_each(|(shot, id)| this.keep_picture(shot, id));
+                    }
                 }
             }
             if ch.contains(Changes::SESSION | Changes::SETTINGS) {
@@ -211,6 +225,7 @@ impl Handoff {
     /// A screenshot in the list is only a preview: Copy and Save read the file from the phone it
     /// was taken on. Everything else in the list is already on this computer.
     fn forget_phone(&self) {
+        self.kept_later.borrow_mut().clear();
         self.activity.borrow_mut().retain(|a| !matches!(a.what, Activity::Screenshot(..)));
         self.changed.notify();
     }
@@ -233,7 +248,7 @@ impl Handoff {
 
     fn screenshots_wanted(&self) -> bool {
         let s = self.ctx.settings.borrow();
-        s.screenshot_popups || s.auto_copy_screenshots
+        s.screenshot_popups || s.auto_copy_screenshots || s.save_new_pictures
     }
 
     /// Turns the phone's screenshot watcher on or off to match the settings (once per change).
@@ -457,14 +472,20 @@ impl Handoff {
 
     fn on_screenshot(self: &Rc<Self>, u: ScreenshotUpdate) {
         let ScreenshotUpdate::Screenshot { screenshot } = u else { return };
-        let (popups, auto_copy) = {
+        let (popups, auto_copy, keep) = {
             let s = self.ctx.settings.borrow();
-            (s.screenshot_popups, s.auto_copy_screenshots)
+            (s.screenshot_popups, s.auto_copy_screenshots, s.save_new_pictures)
         };
+        if !popups && !auto_copy && !keep {
+            return;
+        }
+        let entry = self.record(Activity::Screenshot(screenshot.clone(), None));
+        if keep {
+            self.keep_picture(screenshot.clone(), entry);
+        }
         if !popups && !auto_copy {
             return;
         }
-        self.record(Activity::Screenshot(screenshot.clone(), None));
         if !popups {
             let (weak, photo) = (Rc::downgrade(self), policy::is_photo(&screenshot.vfs_path));
             return self.copy_screenshot(&screenshot, move |words| {
@@ -550,6 +571,41 @@ impl Handoff {
                         done(said::NOT_COPIED);
                     }
                 }
+            },
+        );
+    }
+
+    /// Saves a new picture as it is into Pictures/Conduit, and says on its entry how that went. Nothing there is
+    /// replaced, and nothing is ever deleted, here or on the phone.
+    fn keep_picture(self: &Rc<Self>, shot: ScreenshotInfo, entry: u64) {
+        let (weak, turn, s) = (Rc::downgrade(self), Arc::clone(&self.keeping), shot.clone());
+        self.ctx.hub.call(
+            move |c| async move {
+                let _turn = turn.lock().await;
+                let root = conduit_platform::paths::pictures_dir()
+                    .map_err(|_| ConduitError::FileSystem { message: "there is no folder for pictures".into() })?;
+                let name = policy::screenshot_name(&s.name, &s.mime);
+                if policy::is_there(&root, &name, s.size_bytes, |p| std::fs::metadata(p).ok().map(|m| m.len())) {
+                    return Ok(());
+                }
+                let dest = prepare_destination(&root, &name).await?;
+                c.vfs_download_quietly(s.vfs_path, dest.to_string_lossy().into_owned()).await?;
+                Ok(())
+            },
+            move |r: Result<(), ConduitError>| {
+                let Some(this) = weak.upgrade() else { return };
+                let words = match r {
+                    Ok(()) => said::KEPT,
+                    Err(e) if matches!(e, ConduitError::NotConnected) || !this.connected.get() => {
+                        this.kept_later.borrow_mut().push((shot, entry));
+                        said::KEPT_LATER
+                    }
+                    Err(e) => {
+                        log::info!("handoff: picture not kept: {}", kind(&e));
+                        said::NOT_KEPT
+                    }
+                };
+                this.say_on_entry(entry, words);
             },
         );
     }
@@ -1049,13 +1105,13 @@ fn shot_folder(
     desktop.or_else(|| downloads.map(|d| (d, said::SAVED_ELSEWHERE)))
 }
 
-/// Creates `root` (normal permissions: it is the user's Downloads) and picks a free name in it.
+/// Creates `root` (normal permissions: it is in the user's own folders) and picks a free name in it.
 async fn prepare_destination(root: &Path, name: &str) -> Result<PathBuf, ConduitError> {
     tokio::fs::create_dir_all(root)
         .await
-        .map_err(|_| ConduitError::FileSystem { message: "Downloads/Conduit can't be created".into() })?;
+        .map_err(|_| ConduitError::FileSystem { message: "the folder for it can't be created".into() })?;
     policy::unique_destination(root, name, |p| p.exists())
-        .ok_or_else(|| ConduitError::FileSystem { message: "no free file name in Downloads/Conduit".into() })
+        .ok_or_else(|| ConduitError::FileSystem { message: "no free file name for it".into() })
 }
 
 /// The JPEG preview as PNG bytes for the notification icon (GDK decodes it; in memory only).

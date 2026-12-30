@@ -148,7 +148,7 @@ final class NotificationStore {
     var callIsShown = false {
         didSet {
             guard callIsShown, !oldValue else { return }
-            for item in active.values where CallPopup.isCallApp(item.package) { toasts.dismiss(key: item.key) }
+            for item in active.values where item.isCall { toasts.dismiss(key: item.key) }
         }
     }
     private var client: ConduitClient?
@@ -216,7 +216,7 @@ final class NotificationStore {
         switch event {
         case .toast(let item):
             shelf.keep(item, hiding: hideSensitiveApps)
-            let isShownAsCall = callIsShown && CallPopup.isCallApp(item.package)
+            let isShownAsCall = callIsShown && item.isCall
             let isShownAsPicture = screenshotsAreShown() && AlertsList.repeatsScreenshot(package: item.package)
             if floatingAlertsEnabled, !muted.contains(item.package), !isShownAsCall, !isShownAsPicture { toasts.show(item) }
         case .changed(let item):
@@ -321,6 +321,7 @@ final class NotificationStore {
             postTimeMs: Int64(Date().timeIntervalSince1970 * 1000),
             isOngoing: false,
             isSilent: false,
+            isCall: false,
             isSensitive: false,
             redacted: false,
             title: title,

@@ -403,6 +403,7 @@ fn clipboard(ctx: &Ctx, col: &gtk::Box) {
     let list = shared::switch_list();
     list.append(&shared::autosync_row(ctx, s.clipboard_autosync));
     list.append(&shared::copy_screenshots_row(ctx, s.auto_copy_screenshots));
+    list.append(&shared::save_pictures_row(ctx, s.save_new_pictures));
     p.add(&list);
     p.add(&note("What you copy goes only to your paired phone, encrypted, and is never written to logs or disk."));
     let p = part(col, "", "Needed on this computer");

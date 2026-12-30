@@ -109,6 +109,16 @@ class MainActivity : ComponentActivity(), CompanionActions {
             refresh()
         }
 
+    private val requestCallerPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            // The number is what it needs; without Contacts the computer shows that.
+            val granted = hasPermission(Manifest.permission.READ_CALL_LOG)
+            permissionRouter.afterResult(Manifest.permission.READ_CALL_LOG, granted, R.string.permission_settings_call_log)
+            callPrefs.lookUpCaller = granted
+            CompanionService.onCallAwarenessChanged()
+            refresh()
+        }
+
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             permissionRouter.afterResult(Manifest.permission.CAMERA, granted, R.string.permission_settings_camera)
@@ -361,6 +371,18 @@ class MainActivity : ComponentActivity(), CompanionActions {
         } else {
             callPrefs.enabled = false
             CompanionService.onCallAwarenessChanged()
+        }
+        refresh()
+    }
+
+    /** Nothing is looked up until Android has asked the user. */
+    override fun setCallerLookup(enabled: Boolean) {
+        val missing = listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS).filterNot(::hasPermission)
+        callPrefs.lookUpCaller = enabled && hasPermission(Manifest.permission.READ_CALL_LOG)
+        CompanionService.onCallAwarenessChanged()
+        if (enabled && missing.isNotEmpty()) {
+            permissionRouter.beforeLaunch(Manifest.permission.READ_CALL_LOG)
+            requestCallerPermissions.launch(missing.toTypedArray())
         }
         refresh()
     }

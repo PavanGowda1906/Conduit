@@ -419,6 +419,7 @@ impl Controller {
             CallView::Ringing { incoming, can_control } => TrayCall::Ringing { incoming, can_control },
             CallView::Ongoing { can_control, .. } => TrayCall::Ongoing { can_control },
         };
+        status.caller = f.calls.card().and_then(|c| c.caller);
         status.controlled = f.remote_pc.is_controlling();
         status.screen_recording = crate::mirror::is_recording_screen();
         t.update(status);

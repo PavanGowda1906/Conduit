@@ -54,6 +54,17 @@ class NotificationCodecTest {
         assertEquals(0x10, (plain[diff[0]].toInt() xor alerting[diff[0]].toInt()) and 0xFF)
     }
 
+    /** Bit 5 marks the phone's own call; matches Rust `FLAG_CALL`. */
+    @Test
+    fun callFlagIsBit5AndMovesNothingElse() {
+        val plain = NotificationCodec.encodeRecord(sample())
+        val call = NotificationCodec.encodeRecord(sample().copy(isCall = true))
+        assertEquals(plain.size, call.size)
+        val diff = plain.indices.filter { plain[it] != call[it] }
+        assertEquals(1, diff.size)
+        assertEquals(0x20, (plain[diff[0]].toInt() xor call[diff[0]].toInt()) and 0xFF)
+    }
+
     @Test
     fun refSnapshotPermissionsAndListenerEncodings() {
         val ref = NotificationCodec.encodeRef(NotificationRef("k", "a.b", -1, null))

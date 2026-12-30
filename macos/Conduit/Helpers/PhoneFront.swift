@@ -11,6 +11,8 @@ public enum PhoneFront: Equatable, Sendable {
     case home
     /// An app or the shade.
     case other
+    /// An app that keeps its page off every other screen, as banks do. Android up to 11 shows it to the Mirror anyway.
+    case hidden
     /// The lock screen, and it wants the PIN, password or pattern.
     case asksForPin
     case asleep
@@ -22,6 +24,7 @@ public enum PhoneFront: Equatable, Sendable {
         switch line {
         case "HOME": return .home
         case "AWAY": return .other
+        case "HIDDEN": return .hidden
         case "LOCKED": return .asksForPin
         case "ASLEEP": return .asleep
         case "SLEPT": return .lockedByHome
@@ -33,7 +36,7 @@ public enum PhoneFront: Equatable, Sendable {
     public var mark: UInt8 {
         switch self {
         case .home: return UInt8(ascii: "H")
-        case .other, .asksForPin: return UInt8(ascii: "-")
+        case .other, .hidden, .asksForPin: return UInt8(ascii: "-")
         case .asleep, .lockedByHome: return UInt8(ascii: "S")
         }
     }
@@ -51,13 +54,16 @@ public enum PhoneFront: Equatable, Sendable {
     public static let pinTitle = "The phone wants its PIN or password"
     public static let pinDetail =
         "Type it on this Mac and press Return. The picture may stay black meanwhile: newer phones hide that page."
+    public static let hiddenTitle = "This app hides its page"
+    public static let hiddenDetail =
+        "Its picture stays black here, as the app wants it. Clicks and typing still arrive. To read the page, look at the phone."
     public static let lockedTitle = "The phone's home screen locked it"
     public static let lockedDetail =
         "Click the picture to wake it. To darken only the screen, switch off double-tap to lock in the home screen's settings."
 }
 
 extension PhoneShellCommand {
-    /// Prints `HOME`, `AWAY`, `LOCKED`, `ASLEEP` or `SLEPT` (see `PhoneFront`) now and whenever it changes, until
+    /// Prints `HOME`, `AWAY`, `HIDDEN`, `LOCKED`, `ASLEEP` or `SLEPT` (see `PhoneFront`) now and whenever it changes, until
     /// its input closes. Android's event log says when to look again; a phone that keeps none is asked every
     /// three seconds. Which app is in front never leaves the phone.
     ///
@@ -95,15 +101,19 @@ extension PhoneShellCommand {
         + "-c android.intent.category.HOME -a android.intent.action.MAIN </dev/null 2>/dev/null); do "
         + "case $c in (*/.*) H=\"$H${c%%/*}/${c%%/*}${c#*/} \";; (*/*) H=\"$H$c \";; esac; done; "
         // Android 9 lists the focused window elsewhere.
-        + "W=displays; [ \"$(getprop ro.build.version.sdk)\" -ge 29 ] || W=windows; "
+        + "V=$(getprop ro.build.version.sdk); W=displays; [ \"$V\" -ge 29 ] || W=windows; "
         + "front() { case \"$(dumpsys power </dev/null 2>/dev/null | grep mWakefulness=)\" in (*=Awake*) ;; (*) echo ASLEEP; return;; esac; "
         // Only the phone's own display counts: PC Mode and app windows have others.
         + "F=$(dumpsys window $W </dev/null 2>/dev/null | grep -E '^ *Display: mDisplayId=|mCurrentFocus=' | "
         + "{ d=1; while read -r a b c r; do case \"$a $b\" in ('Display: mDisplayId=0') d=1;; ('Display: '*) d=;; "
-        + "(mCurrentFocus=*) [ \"$d\" ] && echo \"${c%\\}}\";; esac; done; }); "
+        + "(mCurrentFocus=*) [ \"$d\" ] && [ \"$c\" ] && echo \"${a##*\\{} ${c%\\}}\";; esac; done; }); "
+        // The window's number, and its name.
+        + "I=${F%% *}; F=${F#* }; "
         + "case \"$H\" in (*\" ${F:-none} \"*) echo HOME; return;; esac; "
         // An app's window is named after it. The lock screen's is not, and it may be missing for a moment.
-        + "case \"$F\" in (*/*) ;; (*) dumpsys trust </dev/null 2>/dev/null | grep '(current)' | grep 'deviceLocked=1' >/dev/null "
+        // From Android 12 on, scrcpy gets a black picture of a page that hides itself.
+        + "case \"$F\" in (*/*) [ \"$V\" -ge 31 ] && case \"$(dumpsys window \"$I\" </dev/null 2>/dev/null | grep '^ *fl=') \" in "
+        + "(*[\\ =]SECURE[\\ }]*) echo HIDDEN; return;; esac;; (*) dumpsys trust </dev/null 2>/dev/null | grep '(current)' | grep 'deviceLocked=1' >/dev/null "
         + "&& { echo LOCKED; return; };; esac; "
         + "[ \"$F\" ] && echo AWAY || echo \"${P:-AWAY}\"; }; "
 }

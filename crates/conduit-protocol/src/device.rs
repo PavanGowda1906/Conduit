@@ -287,7 +287,7 @@ impl CallPhase {
     }
 }
 
-/// Coarse call state only: never a number, contact, audio or history.
+/// Coarse call state only: never a number, contact, audio or history. Who is calling comes as an alert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallState {
     pub supported: bool,

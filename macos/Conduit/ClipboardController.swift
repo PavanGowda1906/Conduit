@@ -352,6 +352,13 @@ final class ClipboardController {
         return true
     }
 
+    /// Text read from a picture. Like a copied picture it never goes back to the phone.
+    func copyTextToPasteboard(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        didWritePasteboard(text: text, status: "Copied text")
+    }
+
     private func didWritePasteboard(text: String? = nil, imageBytes: Data? = nil, status: String = "Copied from phone") {
         // Our own write must not bounce back to the phone.
         handledChangeCount = pasteboard.changeCount

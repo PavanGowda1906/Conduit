@@ -192,6 +192,7 @@ fn mac_parts() {
                         post_time_ms: 1,
                         is_ongoing: false,
                         is_silent: false,
+                        is_call: false,
                         is_sensitive: false,
                         redacted: false,
                         title: "Asha".into(),
@@ -215,7 +216,7 @@ fn mac_parts() {
                 save(&win, &dir, &format!("message-plain-{tag}"));
                 close_toast(&win);
                 let calls = crate::toasts::CallPresenter::new(&ctx.toasts, |_| {});
-                calls.present(Some(CallCard { kind: CallKind::Incoming, can_control: true, phone: "My phone".into(), started_ms: 0 }));
+                calls.present(Some(CallCard { kind: CallKind::Incoming, can_control: true, phone: "My phone".into(), caller: Some("Ana Torres".into()), started_ms: 0 }));
                 pump(500);
                 save(&win, &dir, &format!("message-call-{tag}"));
                 calls.present(None);

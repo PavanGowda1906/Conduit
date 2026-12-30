@@ -1549,7 +1549,7 @@ New on the Mac:
   picture back. The groups go by words in the app's name, the same list as in the Linux app (`desktop_model.rs`): change
   both. No icons on the desktop and no Game Mode there, see the plan's table for why.
 - **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. It stays until the ringing
-  ends or the user closes it (`CallToastController.swift`), and never says who calls: the phone does not share that.
+  ends or the user closes it (`CallToastController.swift`), and says who calls if the phone's own alert does (10.7u).
 - **PC Mode's Quick Settings**: sliders for media volume and brightness (`PcModeLevelController.swift`, shared with the
   level bars). Wi-Fi and Airplane mode are refused while the Mac is on the phone's hotspot.
 - **Files**: the media tabs load on while scrolling, and the phone comes back in Finder after a dropped connection
@@ -1764,7 +1764,7 @@ only the moment between making a pipe and closing it to others, and three second
 `scripts/scrcpy-record-start.patch` opens it first. With the timing forced: old 3 of 3 crashed, new 3 of 3 recorded. The Linux
 packages bring scrcpy's own unpatched client for App Windows and recordings, so there it can still happen.
 
-Known gaps: SD cards are not shown (`/sdcard` only, rule 8). Photos in HEIC are not handed over. Apps are removed for the phone's
+Known gaps: SD cards are not shown (`/sdcard` only, rule 8). Apps are removed for the phone's
 main user only. The firewall hint on Linux knows ufw and firewalld, and there are no ARM downloads for it. After a new pairing
 only the Mac arms Wireless scrcpy without the cable (`away_from_the_cable`, `wireless/auto.rs`). A double-tap on the glass still
 locks other brands' phones for a moment, or for good if they ask for a PIN (10.7k). GTK 4.22.5 can crash when a program
@@ -1887,6 +1887,36 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
     While Privacy Blur is on, no file name is told.
   - Checked with the song reader of the installed Vorssaint 3.4.7 and with the download code of its current source, both fed by
     test apps around the real classes. Linux has neither yet (MPRIS would be the song's way).
+### 10.7u Who calls, text from pictures, saving photos, black pages (2026-12-29)
+
+- **Who is calling.** The name comes from the phone app's own alert, so it needs Notification access and no new right. Some phones keep it to themselves: see below.
+  The phone marks that alert (`FLAG_CALL`, `NotificationFilter.isPhoneCall`: category `call`, ongoing or full screen, from the default dialer or a
+  system app) and takes the name of Android 12's call style first (`EXTRA_CALL_PERSON`), else the title. The core decides (`notifications/calls.rs`:
+  one line, 64 characters at most, never "Incoming call" or the app's own name) and guesses for older phone apps. No name under Privacy Blur or for a
+  hidden app; then it says "Incoming call" as before. In memory only. On Linux the phone app's own alert is not shown beside the call's notice.
+  Rung on simulated Android 9 to 17, and with the older phone app on 14: marked while ringing and talking, not when missed.
+  **Phones that keep it to themselves (found on the V2437, OriginOS 6, 2026-12-30).** Alerts of vivo's Origin Island, a running call among them, go only to
+  listeners built into the phone: `VivoNotificationManagerServiceImpl.isVisibleForListener` answers no for `isSuperXNotification` unless `isSystem`, for posting and for
+  `getActiveNotifications` alike. No setting lifts it. The missed call's alert does come. So the phone app has a second switch under Calls, **Who is calling** (off by
+  default; user decision 2026-12-30), with Call logs and Contacts: the `PHONE_STATE` broadcast tells the number (twice, the first time without it),
+  `PhoneLookup` the name, and `CallAlert.kt` sends an alert like the phone's own (`FLAG_CALL`, key `conduit|call`), so computers need nothing new, older ones
+  included. The phone's own alert wins where there is one. After each call that rang for 3 s it is known whether the phone said it (`alertSaysIt`); the switch hides
+  where it did. No brand is named in the code. Neither permission is granted automatically over adb. In memory only, for as long as the call lasts.
+  Rung on simulated phones whose phone app says nothing: saved name, plain number, without Contacts, no name left after the call, and none twice where the phone says it. Android's own
+  questions were refused and allowed on 16, installed as a download. Not tried: a hidden number (unit test only), two SIMs.
+- **Copy text** from a new photo or screenshot (Mac only): macOS reads it on this Mac (`Helpers/PictureText.swift`, Vision). The button shows only when the
+  whole picture has text in it (about 20 ms to find out; the preview is too small to tell). The first reading after an update takes up to half
+  a minute while macOS prepares, then 0.15 s. Also in Activity. Linux has no reader of its own; `tesseract` would be a new dependency.
+- **Save new photos and screenshots by itself** (off by default): each one also goes into Pictures/Conduit, as it is, one after the other. The same name and
+  size counts as there already; another picture of that name gets a number; nothing is ever replaced or deleted. Cut off by a lost connection: fetched when
+  the phone is back, unless Conduit was closed meanwhile. Only pictures, and only those taken while the phone is connected: it tells of no
+  others. Mac `PictureKeeper.swift`, Linux `features/handoff.rs::keep_picture`. It shows no progress and is in no list of transfers (`vfs_download_quietly`).
+  The Mac's own code against the phone app on simulated Android 9 to 17: two photos and a screenshot, then a 52 MB photo cut off in the middle; all
+  whole, nothing half left behind. A test's file needs a fresh date (the phone tells of nothing older than the question), and on 11 `is_pending` set to 0.
+- **A black Mirror explains itself.** Banks and password managers keep their pages off other screens. The watch script (10.7k) says `HIDDEN` when the window
+  in front has `SECURE` in its `fl=` line, and both computers say so once for each Mirror. Which app it is stays on the phone.
+  From Android 12 on only: with a test app, scrcpy's picture was whole on 11 and black on 12, 13 and 17. The script was right on simulated 9 to 17. Not covered: PC Mode,
+  app windows, and the Mirror over the encrypted link without adb.
 - **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
   alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
   switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.

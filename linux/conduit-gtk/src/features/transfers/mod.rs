@@ -43,6 +43,7 @@ pub fn set_private(on: bool) {
         if let Some(f) = super::FEATURES.with(|f| f.borrow().clone()) {
             f.transfers.changed.notify();
             f.handoff.changed.notify();
+            f.calls.caller_may_have_changed();
         }
     }
 }

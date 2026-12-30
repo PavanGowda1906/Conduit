@@ -200,6 +200,8 @@ pub struct Toasts {
     offers: RefCell<HashMap<u32, Rc<dyn Fn()>>>,
     /// The last notification of [`Toasts::tell`], or 0.
     told: Cell<u32>,
+    /// A ringing call has its own notice: the phone app's alert would say it twice.
+    call_rings: Cell<bool>,
 }
 
 /// Another place that shows alerts (PC Mode's window). `true`: the user sees it there, so it is not
@@ -227,6 +229,7 @@ impl Toasts {
             turn: Cell::new(0),
             offers: RefCell::default(),
             told: Cell::new(0),
+            call_rings: Cell::new(false),
         })
     }
 
@@ -426,6 +429,9 @@ impl Toasts {
                 return;
             }
             if s.screenshot_popups && crate::features::notifications::repeats_screenshot(&item.package) {
+                return;
+            }
+            if item.is_call && self.call_rings.get() {
                 return;
             }
             // Per-app mute from the Alerts page: the alert is still listed, just not floated.
@@ -786,8 +792,8 @@ pub fn first_line(s: &str, max: usize) -> String {
 // ---- Calls: incoming-call alert and ongoing-call notice ------------------------------------------
 //
 // Opt-in call awareness (`features::calls` decides what to show; this section only presents it).
-// The phone reports phase and direction only, never a caller name or number (the companion's
-// `CallStateMonitor` never reads one), so no surface here can carry or log caller identity.
+// The phone reports phase and direction only. Who is calling comes from the call's alert and is shown
+// here, never logged.
 //
 // * Ringing: a critical, persistent daemon notification with Answer / Decline when a daemon
 //   answers, else a persistent Lens banner in the window with the same two pills.
@@ -821,9 +827,17 @@ pub struct CallCard {
     pub kind: CallKind,
     /// The phone holds Answer-phone-calls permission (Answer / End work).
     pub can_control: bool,
-    /// The phone's model name (never a caller).
     pub phone: String,
+    /// Who is calling, if the phone's own alert says so and it may be shown.
+    pub caller: Option<String>,
     pub started_ms: i64,
+}
+
+impl CallCard {
+    /// The same call, whatever was learned about it meanwhile.
+    fn is_same_call(&self, other: &CallCard) -> bool {
+        self.kind == other.kind && self.phone == other.phone && self.started_ms == other.started_ms
+    }
 }
 
 /// A user request from a call surface.
@@ -857,11 +871,17 @@ pub fn call_headline(kind: CallKind) -> &'static str {
 pub fn plan_call(card: &CallCard, since: &str) -> CallPlan {
     let mut actions = vec![(ACTION_DEFAULT.to_owned(), "Open Conduit".to_owned())];
     let phone = if card.phone.trim().is_empty() { "the phone" } else { card.phone.as_str() };
-    let body = match (card.kind, card.can_control) {
-        (CallKind::Incoming, true) => format!("Ringing on {phone}"),
-        (CallKind::Incoming, false) => format!("Ringing on {phone}. Answer it on the phone."),
-        (_, true) => format!("On {phone} since {since}"),
-        (_, false) => format!("On {phone} since {since}. End it on the phone."),
+    let headline = call_headline(card.kind);
+    let state = match (card.kind, &card.caller) {
+        (CallKind::Incoming, None) => format!("Ringing on {phone}"),
+        (CallKind::Incoming, Some(_)) => format!("{headline} on {phone}"),
+        (_, None) => format!("On {phone} since {since}"),
+        (_, Some(_)) => format!("{headline} on {phone} since {since}"),
+    };
+    let body = match (card.can_control, card.kind) {
+        (true, _) => state,
+        (false, CallKind::Incoming) => format!("{state}. Answer it on the phone."),
+        (false, _) => format!("{state}. End it on the phone."),
     };
     if card.can_control {
         if card.kind == CallKind::Incoming {
@@ -872,7 +892,7 @@ pub fn plan_call(card: &CallCard, since: &str) -> CallPlan {
         }
     }
     CallPlan {
-        summary: call_headline(card.kind).to_owned(),
+        summary: card.caller.clone().unwrap_or_else(|| headline.to_owned()),
         body,
         actions,
         critical: card.kind == CallKind::Incoming,
@@ -935,6 +955,8 @@ pub struct CallPresenter {
     /// Bumped on every change; a daemon `show` that finishes late for an old card is closed.
     gen: std::cell::Cell<u64>,
     daemon_id: std::cell::Cell<Option<u32>>,
+    /// The user closed it: it does not come back for this call.
+    closed: std::cell::Cell<bool>,
     listening: std::cell::Cell<bool>,
     toast: RefCell<Option<adw::Toast>>,
     tick: RefCell<Option<glib::SourceId>>,
@@ -948,6 +970,7 @@ impl CallPresenter {
             card: RefCell::new(None),
             gen: std::cell::Cell::new(0),
             daemon_id: std::cell::Cell::new(None),
+            closed: std::cell::Cell::new(false),
             listening: std::cell::Cell::new(false),
             toast: RefCell::new(None),
             tick: RefCell::new(None),
@@ -960,9 +983,16 @@ impl CallPresenter {
         if *self.card.borrow() == card {
             return;
         }
+        let is_news = !matches!((self.card.borrow().as_ref(), card.as_ref()), (Some(old), Some(new)) if new.is_same_call(old));
+        *self.card.borrow_mut() = card.clone();
+        self.toasts.call_rings.set(card.as_ref().is_some_and(|c| c.kind == CallKind::Incoming));
+        if is_news {
+            self.closed.set(false);
+        } else if self.closed.get() {
+            return;
+        }
         let gen = self.gen.get() + 1;
         self.gen.set(gen);
-        *self.card.borrow_mut() = card.clone();
         self.clear_banner();
         let notifier = self.toasts.notifier.borrow().clone();
         match (card, notifier) {
@@ -1055,6 +1085,7 @@ impl CallPresenter {
             }
             NotifierEvent::Closed { id } if self.daemon_id.get() == Some(id) => {
                 self.daemon_id.set(None);
+                self.closed.set(true);
             }
             _ => {}
         }
@@ -1089,7 +1120,7 @@ impl CallPresenter {
             return;
         };
         install_call_css();
-        let headline = call_headline(card.kind);
+        let headline = card.caller.as_deref().unwrap_or(call_headline(card.kind));
         let toast = adw::Toast::new(&format!("{headline} on {}", card.phone));
         toast.set_use_markup(false);
         if card.kind == CallKind::Incoming {
@@ -1112,6 +1143,7 @@ impl CallPresenter {
             let Some(this) = weak.upgrade() else { return };
             let mine = this.toast.borrow().as_ref() == Some(t);
             if mine {
+                this.closed.set(true);
                 this.toast.borrow_mut().take();
                 let tick = this.tick.borrow_mut().take();
                 if let Some(src) = tick {
@@ -1181,16 +1213,21 @@ fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) ->
         }
         l
     };
+    let place = match card.caller {
+        Some(_) => format!("{} on {}", call_headline(card.kind), card.phone),
+        None => card.phone.clone(),
+    };
     let meta = if card.can_control {
-        card.phone.clone()
+        place
     } else if card.kind == CallKind::Incoming {
-        format!("{} · answer on the phone", card.phone)
+        format!("{place} · answer on the phone")
     } else {
-        format!("{} · controls on the phone", card.phone)
+        format!("{place} · controls on the phone")
     };
     col.append(&label(&meta, &["cg-caption", "cg-ink-muted", "cg-toast-meta"]));
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    line.append(&label(call_headline(card.kind), &["cg-row-title", "cg-ink-strong", "cg-toast-title"]));
+    let title = card.caller.as_deref().unwrap_or(call_headline(card.kind));
+    line.append(&label(title, &["cg-row-title", "cg-ink-strong", "cg-toast-title"]));
     let timer = (card.kind == CallKind::Ongoing).then(|| {
         let t = label(&call_elapsed(card.started_ms, now_ms()), &["cg-row-title", "cg-numeric", "cg-ink-muted", "cg-toast-meta", "mac-tnum"]);
         line.append(&t);
@@ -1290,7 +1327,21 @@ mod call_tests {
     use super::*;
 
     fn card(kind: CallKind, can_control: bool) -> CallCard {
-        CallCard { kind, can_control, phone: "Sample phone".into(), started_ms: 0 }
+        CallCard { kind, can_control, phone: "Sample phone".into(), caller: None, started_ms: 0 }
+    }
+
+    #[test]
+    fn a_known_caller_is_the_headline() {
+        let ana = |kind, can_control| CallCard { caller: Some("Ana".into()), ..card(kind, can_control) };
+        let says = |kind, can_control| {
+            let p = plan_call(&ana(kind, can_control), "14:02");
+            (p.summary, p.body)
+        };
+        assert_eq!(says(CallKind::Incoming, true), ("Ana".into(), "Incoming call on Sample phone".into()));
+        assert_eq!(says(CallKind::Incoming, false).1, "Incoming call on Sample phone. Answer it on the phone.");
+        assert_eq!(says(CallKind::Ongoing, true), ("Ana".into(), "On a call on Sample phone since 14:02".into()));
+        assert!(ana(CallKind::Incoming, true).is_same_call(&card(CallKind::Incoming, true)), "the name came late");
+        assert!(!ana(CallKind::Ongoing, true).is_same_call(&card(CallKind::Incoming, true)));
     }
 
     #[test]
@@ -1339,6 +1390,7 @@ mod tests {
             post_time_ms: 1,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: "Ana".into(),

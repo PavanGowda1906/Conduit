@@ -100,6 +100,7 @@ pub const INDEX: &[Entry] = &[
     entry(SHARING, "clipboard_autosync", "Shared clipboard", "copy paste auto-sync"),
     entry(SHARING, "screenshot_popups", "Photos and screenshots", "phone screenshots handoff camera photo preview picture popup"),
     entry(SHARING, "auto_copy_screenshots", "Copy photos and screenshots by itself", "auto-copy clipboard photo picture image"),
+    entry(SHARING, "save_new_pictures", "Save new photos and screenshots by itself", "backup folder pictures camera automatic keep import"),
     entry(MIRROR, "wireless", "Screen over Wi-Fi", "wireless scrcpy adb arm disarm bridge wi-fi wifi"),
     entry(MIRROR, "idle_disarm", "Turn off when unused", "idle auto-disarm timer bridge"),
     entry(MIRROR, "mirror_when_app_opens", "Turn on Mirror when app opens", "automatic start launch login by itself screen phone"),
@@ -1530,6 +1531,7 @@ fn sharing_group(ctx: &Ctx) -> gtk::Widget {
     list.append(&autosync_row(ctx, s.clipboard_autosync));
     list.append(&screenshot_row(ctx, s.screenshot_popups));
     list.append(&copy_screenshots_row(ctx, s.auto_copy_screenshots));
+    list.append(&save_pictures_row(ctx, s.save_new_pictures));
     list.upcast()
 }
 
@@ -1573,6 +1575,10 @@ pub(crate) fn screenshot_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
 
 pub(crate) fn copy_screenshots_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
     switch_row(ctx, "auto_copy_screenshots", sym::COPY, "Copy photos and screenshots by itself", "Each one is in this computer's clipboard at once, in full size", on, |s, v| s.auto_copy_screenshots = v, |_, _| {})
+}
+
+pub(crate) fn save_pictures_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
+    switch_row(ctx, "save_new_pictures", sym::DOWNLOAD, "Save new photos and screenshots by itself", "Each one taken while the phone is connected also goes into Pictures › Conduit", on, |s, v| s.save_new_pictures = v, |_, _| {})
 }
 
 /// An empty group of rows in the look that runs.

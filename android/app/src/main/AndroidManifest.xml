@@ -40,9 +40,14 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Opt-in Call Awareness only: coarse idle/ringing/off-hook state and answer/end. Requested
-         at runtime from the app screen, never assumed. No call log, contacts or numbers are read. -->
+         at runtime from the app screen, never assumed. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- A switch of its own, off by default, for phones that keep their call alert to themselves (CallAlert.kt):
+         Android tells the number of the call only with the first, and its saved name takes the second. The call
+         history itself is never read, and of the contacts only the one who is calling. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- File access for the Mac's Finder mount. All Files Access is the one that matters; the

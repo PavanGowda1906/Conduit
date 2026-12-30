@@ -587,10 +587,14 @@ struct HomeView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(call.phase == .ringing ? (call.isIncoming ? "Incoming call" : "Outgoing call") : "Call in progress")
+                    let caller = env.caller
+                    let state = call.phase == .ringing ? (call.isIncoming ? "Incoming call" : "Outgoing call") : "Call in progress"
+                    let todo = call.canControl ? (call.phase == .ringing && call.isIncoming ? "Answer or decline it here" : "End it here or on the phone") : "Take it on the phone"
+                    Text(caller ?? state)
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text(call.canControl ? (call.phase == .ringing && call.isIncoming ? "Answer or decline it here" : "End it here or on the phone") : "Take it on the phone")
+                        .lineLimit(1)
+                    Text(caller == nil ? todo : "\(state) · \(todo)")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }

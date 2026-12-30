@@ -68,7 +68,7 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let handoff = handoff::Handoff::start(ctx, Rc::clone(&clipboard));
     let mount = mount::MountManager::start(ctx);
     let app_windows = app_windows::AppWindows::new(ctx);
-    let calls = calls::CallAwareness::start(ctx);
+    let calls = calls::CallAwareness::start(ctx, &notifications);
     let remote_pc = remote_pc::RemotePc::start(ctx);
     let player = player::PhonePlayer::start(ctx);
     let art = ArtStore::start(ctx);

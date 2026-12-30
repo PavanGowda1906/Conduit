@@ -33,6 +33,8 @@ data class NotificationRecord(
      * message the Mac should toast. Sent in a flags bit that older Macs ignore.
      */
     val isAlerting: Boolean = false,
+    /** The phone's own alert for a call that rings or goes on ([NotificationFilter.isPhoneCall]). */
+    val isCall: Boolean = false,
 ) {
     val ref: NotificationRef get() = NotificationRef(key, packageName, id, tag)
 
@@ -127,6 +129,14 @@ object NotificationFilter {
         null
     }
 
+    /**
+     * The alert of the app that makes this phone's calls, while one rings or goes on: from it the computer knows
+     * who is calling. Calls in chat apps look alike, but those apps neither came with the phone nor are its
+     * phone app. A missed call can be swiped away and fills no screen.
+     */
+    fun isPhoneCall(category: String?, isOngoing: Boolean, fillsScreen: Boolean, isPhoneApp: Boolean): Boolean =
+        category == CATEGORY_CALL && (isOngoing || fillsScreen) && isPhoneApp
+
     fun isOngoing(flags: Int): Boolean = flags and (FLAG_ONGOING_EVENT or FLAG_FOREGROUND_SERVICE) != 0
 
     /**
@@ -204,12 +214,14 @@ object NotificationCodec {
     private const val FLAG_SILENT = 0x08
     /** Shared with `conduit-protocol` (`notif::FLAG_ALERTING`). Old Macs ignore unknown bits. */
     internal const val FLAG_ALERTING = 0x10
+    /** `notif::FLAG_CALL` there. */
+    internal const val FLAG_CALL = 0x20
 
     /** Builds a record with every free-text field clamped to its wire limit. */
     fun record(
         key: String, packageName: String, appLabel: String, id: Int, tag: String?, postTimeMs: Long,
         isOngoing: Boolean, isSensitive: Boolean, title: String, text: String, actions: List<NotificationAction>,
-        isMedia: Boolean = false, isSilent: Boolean = false, isAlerting: Boolean = false,
+        isMedia: Boolean = false, isSilent: Boolean = false, isAlerting: Boolean = false, isCall: Boolean = false,
     ) = NotificationRecord(
         key = key,
         packageName = packageName,
@@ -225,6 +237,7 @@ object NotificationCodec {
         isMedia = isMedia,
         isSilent = isSilent,
         isAlerting = isAlerting,
+        isCall = isCall,
     )
 
     fun encodeEvent(ev: NotificationEvent): ByteArray = when (ev) {
@@ -299,7 +312,7 @@ object NotificationCodec {
         u8(
             (if (r.isOngoing) FLAG_ONGOING else 0) or (if (r.isSensitive) FLAG_SENSITIVE else 0) or
                 (if (r.isMedia) FLAG_MEDIA else 0) or (if (r.isSilent) FLAG_SILENT else 0) or
-                (if (r.isAlerting) FLAG_ALERTING else 0),
+                (if (r.isAlerting) FLAG_ALERTING else 0) or (if (r.isCall) FLAG_CALL else 0),
         )
         text(r.title, MAX_TITLE_LEN, clamp = true)
         text(r.text, MAX_BODY_LEN, clamp = true)

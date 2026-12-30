@@ -8,15 +8,18 @@ final class PictureToastModel: ObservableObject {
     @Published var isBusy = false
     @Published var status: ToastStatus?
     @Published var isHovered = false
+    /// There is writing in the picture.
+    @Published var hasText = false
 }
 
-/// A screenshot or photo just taken on the phone: the picture, whole, with Copy and Save beside it.
+/// A screenshot or photo just taken on the phone: the picture, whole, with what can be done with it beside it.
 struct PictureToastView: View {
     @ObservedObject var model: PictureToastModel
     let picture: ScreenshotInfo
     let image: NSImage?
     let onCopy: () -> Void
     let onSave: () -> Void
+    let onCopyText: () -> Void
     let onClose: () -> Void
 
     @Environment(\.pixelPalette) private var palette
@@ -37,11 +40,13 @@ struct PictureToastView: View {
                     .padding(.top, 1)
                 Spacer(minLength: 10)
                 if let status = model.status { ToastStatusLine(status: status).padding(.bottom, 8) }
-                HStack(spacing: 6) {
-                    ToastButton(title: "Copy", icon: "content_copy", role: .primary, action: onCopy)
-                    ToastButton(title: "Save", icon: "download", action: onSave)
-                        .help("Save to Desktop")
-                        .accessibilityLabel("Save to Desktop")
+                // A wide photo leaves room for two.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { buttons; textButton }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) { buttons }
+                        textButton
+                    }
                 }
                 .disabled(model.isBusy)
             }
@@ -54,6 +59,20 @@ struct PictureToastView: View {
         }
         .frame(width: ToastMetrics.width)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        ToastButton(title: "Copy", icon: "content_copy", role: .primary, action: onCopy)
+        ToastButton(title: "Save", icon: "download", action: onSave)
+            .help("Save to Desktop")
+            .accessibilityLabel("Save to Desktop")
+    }
+
+    @ViewBuilder private var textButton: some View {
+        if model.hasText {
+            ToastButton(title: "Copy text", icon: "notes", action: onCopyText)
+                .help("Copy the writing in this picture")
+        }
     }
 
     private var thumbnail: some View {

@@ -79,15 +79,24 @@ pub fn downloads_dir() -> io::Result<PathBuf> {
 
 /// The Desktop folder: `$XDG_DESKTOP_DIR`, else the `user-dirs.dirs` entry, else `$HOME/Desktop`. It may not exist.
 pub fn desktop_dir() -> io::Result<PathBuf> {
-    if let Some(dir) = absolute_env(std::env::var_os("XDG_DESKTOP_DIR")) {
+    user_dir("XDG_DESKTOP_DIR", "Desktop")
+}
+
+/// Conduit's folder in the user's pictures. It may not exist.
+pub fn pictures_dir() -> io::Result<PathBuf> {
+    Ok(user_dir("XDG_PICTURES_DIR", "Pictures")?.join(DOWNLOADS_SUBDIR))
+}
+
+fn user_dir(key: &str, usual: &str) -> io::Result<PathBuf> {
+    if let Some(dir) = absolute_env(std::env::var_os(key)) {
         return Ok(dir);
     }
     let home = home()?;
     Ok(xdg_base("XDG_CONFIG_HOME", ".config")
         .ok()
         .and_then(|config| fs::read_to_string(config.join("user-dirs.dirs")).ok())
-        .and_then(|text| parse_user_dir(&text, "XDG_DESKTOP_DIR", &home))
-        .unwrap_or_else(|| home.join("Desktop")))
+        .and_then(|text| parse_user_dir(&text, key, &home))
+        .unwrap_or_else(|| home.join(usual)))
 }
 
 /// Parses one `KEY="$HOME/..."` line of `user-dirs.dirs` (the format `xdg-user-dirs` writes:

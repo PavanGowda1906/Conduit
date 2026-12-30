@@ -8,6 +8,7 @@ final class ScreenshotPreviewPanel: ConduitToastPanel {
     let screenshot: ScreenshotInfo
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
+    var onCopyText: (() -> Void)?
 
     private let model = PictureToastModel()
     private var themeCancellable: AnyCancellable?
@@ -21,7 +22,7 @@ final class ScreenshotPreviewPanel: ConduitToastPanel {
         appearance = PixelThemeStore.shared.nsAppearance
         show(card: PictureToastView(model: model, picture: screenshot, image: image,
                                     onCopy: { [weak self] in self?.onCopy?() }, onSave: { [weak self] in self?.onSave?() },
-                                    onClose: { [weak self] in self?.dismiss() }))
+                                    onCopyText: { [weak self] in self?.onCopyText?() }, onClose: { [weak self] in self?.dismiss() }))
         place = { [weak self] in
             guard let self else { return }
             self.move(to: self.target)
@@ -66,6 +67,8 @@ final class ScreenshotPreviewPanel: ConduitToastPanel {
         model.isBusy = busy
         if busy { stopTimer() } else { restartTimer(seconds: 4) }
     }
+
+    func offerText() { model.hasText = true }
 
     func showStatus(_ status: ToastStatus?) {
         model.status = status

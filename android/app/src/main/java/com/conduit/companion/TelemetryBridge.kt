@@ -18,16 +18,20 @@ import android.media.RingtoneManager
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.ContactsContract
 import android.telecom.TelecomManager
+import android.telephony.PhoneNumberUtils
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /*
@@ -107,13 +111,27 @@ class CallAwarenessPrefs(context: Context) {
         get() = prefs.getBoolean(KEY, false)
         set(v) = prefs.edit().putBoolean(KEY, v).apply()
 
+    /** Look up who is calling ([CallAlert]). Off until the user switches it on. */
+    var lookUpCaller: Boolean
+        get() = prefs.getBoolean(KEY_LOOK_UP, false)
+        set(v) = prefs.edit().putBoolean(KEY_LOOK_UP, v).apply()
+
+    /** Whether the phone's own alert said who was calling at the last call that rang; null before the first. */
+    var alertSaysIt: Boolean?
+        get() = if (prefs.contains(KEY_ALERT_SAYS_IT)) prefs.getBoolean(KEY_ALERT_SAYS_IT, false) else null
+        set(v) {
+            if (v != null && v != alertSaysIt) prefs.edit().putBoolean(KEY_ALERT_SAYS_IT, v).apply()
+        }
+
     private companion object {
         const val KEY = "call_awareness_enabled"
+        const val KEY_LOOK_UP = "call_look_up_caller"
+        const val KEY_ALERT_SAYS_IT = "call_alert_says_who"
     }
 }
 
 /**
- * Phase bookkeeping for [CallStateMonitor]; remembers direction without ever seeing a number.
+ * Phase bookkeeping for [CallStateMonitor]; remembers direction, never a number.
  * R-66: written on the main thread, read on the RPC and push threads, so the three facts are one
  * immutable [Call] published through a volatile field: a reader never sees a mixed triple.
  */
@@ -153,12 +171,15 @@ class CallTracker {
 }
 
 /**
- * Opt-in call awareness. Off by default; only reports idle / ringing / off-hook plus direction.
+ * Opt-in call awareness. Off by default; only reports idle / ringing / off-hook plus direction. Who is calling is a
+ * second switch of its own ([CallAwarenessPrefs.lookUpCaller]) and goes out as an alert ([CallAlert]).
  * Permissions are requested by the user from [MainActivity] and re-checked here on every use.
  */
 class CallStateMonitor(
     context: Context,
     private val prefs: CallAwarenessPrefs,
+    /** In order, off the main thread. */
+    private val inBackground: (() -> Unit) -> Unit,
     private val onChange: () -> Unit,
 ) {
     private val app = context.applicationContext
@@ -166,6 +187,20 @@ class CallStateMonitor(
     private val tracker = CallTracker()
     private val telephony: TelephonyManager? = app.getSystemService(TelephonyManager::class.java)
     private var callback: Any? = null
+    /** Main thread only. */
+    private var ringingSince = 0L
+
+    /** The one place Android tells the number: only with Call logs allowed. */
+    private val numbers = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val alert = NotificationRelayService.callAlert
+            // [onPhase] may have ended a short call before this one even said that it rang.
+            if (intent.getStringExtra(TelephonyManager.EXTRA_STATE) == TelephonyManager.EXTRA_STATE_IDLE) return inBackground(alert::stop)
+            val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+            inBackground { alert.call(number, ::alertFor) }
+        }
+    }
+    private var numbersRegistered = false
 
     private fun has(permission: String) = ContextCompat.checkSelfPermission(app, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -193,11 +228,50 @@ class CallStateMonitor(
     fun refresh() {
         val shouldListen = prefs.enabled && has(Manifest.permission.READ_PHONE_STATE) && supported
         if (shouldListen && callback == null) register() else if (!shouldListen && callback != null) unregister()
+        listenForNumbers(callback != null && prefs.lookUpCaller && has(Manifest.permission.READ_CALL_LOG))
         onChange()
     }
 
+    @Synchronized
     fun stop() {
-        synchronized(this) { if (callback != null) unregister() }
+        if (callback != null) unregister()
+        listenForNumbers(false)
+    }
+
+    private fun listenForNumbers(want: Boolean) {
+        if (want == numbersRegistered) return
+        numbersRegistered = want
+        if (want) {
+            // Only the system may send this one, so nobody can make up a caller.
+            val calls = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+            ContextCompat.registerReceiver(app, numbers, calls, ContextCompat.RECEIVER_EXPORTED)
+        } else {
+            runCatching { app.unregisterReceiver(numbers) }
+            inBackground { NotificationRelayService.callAlert.stop() }
+        }
+    }
+
+    private fun alertFor(number: String): NotificationRecord {
+        val phoneApp = app.getSystemService(TelecomManager::class.java)?.defaultDialerPackage ?: "com.android.phone"
+        val pm = app.packageManager
+        val label = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(phoneApp, 0)).toString() }.getOrDefault("Phone")
+        return CallAlert.record(contactName(number) ?: readable(number), phoneApp, label, System.currentTimeMillis())
+    }
+
+    /** The saved name, if the user allows Contacts. */
+    private fun contactName(number: String): String? {
+        if (!has(Manifest.permission.READ_CONTACTS)) return null
+        val ask = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+        return runCatching {
+            app.contentResolver.query(ask, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /** Spaced as people write it in the country the phone is in. */
+    private fun readable(number: String): String {
+        val country = telephony?.networkCountryIso?.takeIf { it.isNotBlank() } ?: telephony?.simCountryIso.orEmpty()
+        return PhoneNumberUtils.formatNumber(number, country.uppercase(Locale.ROOT)) ?: number
     }
 
     private fun onPhase(code: Int) {
@@ -206,7 +280,17 @@ class CallStateMonitor(
             TelephonyManager.CALL_STATE_OFFHOOK -> CallPhase.OffHook
             else -> CallPhase.Idle
         }
-        if (tracker.update(phase, System.currentTimeMillis())) onChange()
+        val wasIncoming = tracker.isIncoming
+        if (!tracker.update(phase, System.currentTimeMillis())) return
+        when (phase) {
+            CallPhase.Ringing -> ringingSince = SystemClock.elapsedRealtime()
+            CallPhase.Idle -> {
+                val rang = wasIncoming && SystemClock.elapsedRealtime() - ringingSince > ALERT_COMES_WITHIN_MS
+                inBackground { NotificationRelayService.callAlert.over(rang) }
+            }
+            CallPhase.OffHook -> Unit
+        }
+        onChange()
     }
 
     @Suppress("DEPRECATION")
@@ -221,7 +305,7 @@ class CallStateMonitor(
                 callback = cb
             } else {
                 val l = object : PhoneStateListener() {
-                    // The number argument is deliberately ignored.
+                    // The number argument is ignored: it comes by broadcast on every Android, if the user allows it.
                     @Deprecated("legacy callback")
                     override fun onCallStateChanged(state: Int, phoneNumber: String?) = onPhase(state)
                 }
@@ -273,6 +357,11 @@ class CallStateMonitor(
             throw DeviceException(Rpc.STATUS_FORBIDDEN, "end permission missing")
         }
         if (!ended) throw DeviceException(Rpc.STATUS_CONFLICT, "call could not be ended")
+    }
+
+    private companion object {
+        /** The phone's own alert comes with the first ring. */
+        const val ALERT_COMES_WITHIN_MS = 3_000L
     }
 }
 
@@ -790,7 +879,7 @@ class TelemetryBridge(
         onChange = { inBackground { media.pushChange(playback) } },
         onVolumeChange = { inBackground { playback.playerChanged(media::player) } },
     )
-    val call: CallStateMonitor = CallStateMonitor(app, prefs) { emit(TelemetryPush.Call(call.state())) }
+    val call: CallStateMonitor = CallStateMonitor(app, prefs, ::inBackground) { emit(TelemetryPush.Call(call.state())) }
     val theme: PhoneThemeBridge = PhoneThemeBridge(app) { emit(TelemetryPush.Theme(it)) }
 
     private val batteryReceiver = object : BroadcastReceiver() {

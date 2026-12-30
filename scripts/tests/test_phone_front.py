@@ -53,8 +53,8 @@ class SameScripts(unittest.TestCase):
         script = "".join(self.pair(n, r)[0] for n, r in (("watchFront", "pub fn watch_front"), ("frontFunctions", "macro_rules! functions")))
         self.assertNotIn("awk", script)
         said = set(re.findall(r'echo ("[^"]*"|[$\w]+)', script))
-        # "${c%\}}" is the window's name, which `front` only compares.
-        self.assertEqual(said, {"$N", "ASLEEP", '"${c%\\}}"', "HOME", "AWAY", "LOCKED", '"${P:-AWAY}"'})
+        # The window's number and name, which `front` only compares and asks about.
+        self.assertEqual(said, {"$N", "ASLEEP", '"${a##*\\{} ${c%\\}}"', "HOME", "HIDDEN", "AWAY", "LOCKED", '"${P:-AWAY}"'})
 
 
 class SameWords(unittest.TestCase):
@@ -75,6 +75,12 @@ class SameWords(unittest.TestCase):
         rust = rust.split("pub const BROKEN_TITLE", 1)[1].split("///", 1)[0]
         self.assertGreater(len(literals(swift)), 900)
         self.assertEqual(self.plain(literals(swift)), self.plain(literals(re.sub(r"\\\n\s*", "", rust))))
+
+    def test_a_page_that_hides_itself(self):
+        swift = read("macos", "Conduit", "Helpers", "PhoneFront.swift").split("static let hiddenDetail", 1)[1].split("public", 1)[0]
+        rust = read("linux", "crates", "conduit-scrcpy", "src", "front.rs").split("pub const HIDDEN", 1)[1].split("pub const", 1)[0]
+        self.assertGreater(len(literals(swift)), 80)
+        self.assertTrue(literals(re.sub(r"\\\n\s*", "", rust)).endswith(literals(swift)))
 
     def test_the_pin(self):
         swift = read("macos", "Conduit", "Helpers", "PhoneFront.swift").split("static let pinDetail", 1)[1].split("public", 1)[0]

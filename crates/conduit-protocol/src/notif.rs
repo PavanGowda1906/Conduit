@@ -68,6 +68,8 @@ const FLAG_SILENT: u8 = 0x08;
 /// update), so an identical re-post with a newer `post_time_ms` is a new alert. Older peers ignore
 /// it; when clear, the record's bytes are exactly what they were before the bit existed.
 pub const FLAG_ALERTING: u8 = 0x10;
+/// Bit 5: the phone's own alert for a call that rings or goes on. Older peers ignore it, too.
+pub const FLAG_CALL: u8 = 0x20;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationAction {
@@ -119,6 +121,9 @@ pub struct NotificationRecord {
     /// The post alerted on the phone (wire flag [`FLAG_ALERTING`]); an identical re-post with a
     /// newer post time toasts again. Phones that predate the bit always send `false`.
     pub is_alerting: bool,
+    /// The alert of the app that makes this phone's calls, while one rings or goes on (wire flag [`FLAG_CALL`]).
+    /// Phones that predate the bit always send `false`.
+    pub is_call: bool,
     pub title: String,
     pub text: String,
     pub actions: Vec<NotificationAction>,
@@ -135,6 +140,7 @@ impl fmt::Debug for NotificationRecord {
             .field("is_media", &self.is_media)
             .field("is_silent", &self.is_silent)
             .field("is_alerting", &self.is_alerting)
+            .field("is_call", &self.is_call)
             .field("actions", &self.actions.len())
             .finish_non_exhaustive()
     }
@@ -189,6 +195,9 @@ impl NotificationRecord {
         if self.is_alerting {
             flags |= FLAG_ALERTING;
         }
+        if self.is_call {
+            flags |= FLAG_CALL;
+        }
         out.push(flags);
         put_string(out, &self.title, MAX_TITLE_LEN)?;
         put_string(out, &self.text, MAX_BODY_LEN)?;
@@ -234,6 +243,7 @@ impl NotificationRecord {
             is_media: flags & FLAG_MEDIA != 0,
             is_silent: flags & FLAG_SILENT != 0,
             is_alerting: flags & FLAG_ALERTING != 0,
+            is_call: flags & FLAG_CALL != 0,
             title,
             text,
             actions,
@@ -444,6 +454,7 @@ mod tests {
             is_media: false,
             is_silent: false,
             is_alerting: false,
+            is_call: false,
             title: "Ana".into(),
             text: "Code 482913".into(),
             actions: vec![
@@ -507,6 +518,18 @@ mod tests {
         let both = alerting.encode().expect("encode");
         assert_eq!(both[diff[0]] ^ plain[diff[0]], FLAG_ALERTING | 0x08);
         assert_eq!(NotificationRecord::decode(&both).expect("decode"), alerting);
+    }
+
+    #[test]
+    fn call_flag_is_bit5_and_keeps_the_layout() {
+        assert_eq!(FLAG_CALL, 0x20);
+        let plain = sample().encode().expect("encode");
+        let call = NotificationRecord { is_call: true, ..sample() };
+        let bytes = call.encode().expect("encode");
+        let diff: Vec<usize> = (0..bytes.len()).filter(|&i| bytes[i] != plain[i]).collect();
+        assert_eq!((bytes.len(), diff.len()), (plain.len(), 1));
+        assert_eq!(bytes[diff[0]] ^ plain[diff[0]], FLAG_CALL);
+        assert_eq!(NotificationRecord::decode(&bytes).expect("decode"), call);
     }
 
     #[test]

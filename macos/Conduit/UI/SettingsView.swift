@@ -797,12 +797,12 @@ struct SettingsView: View {
     /// What it does, or what on the phone is in its way.
     private var callsLine: String {
         guard let call = env.telemetry.call, showsCalls else {
-            return "A panel while a call rings, with Answer, Decline and End. The phone never shares who is calling"
+            return "A panel while a call rings, with Answer, Decline and End. It says who is calling when the phone tells"
         }
         if !call.supported { return "This phone doesn't report its calls" }
         if !call.permissionGranted { return "The phone doesn't let Conduit see calls yet. On the phone, open Conduit › Setup" }
         if !call.enabled { return "Calls are switched off in Conduit on the phone" }
-        return "A panel while a call rings, with Answer, Decline and End. The phone never shares who is calling"
+        return "A panel while a call rings, with Answer, Decline and End. It says who is calling when the phone tells"
     }
 
     private var filesSection: some View {
@@ -835,6 +835,16 @@ struct SettingsView: View {
                 isOn: Binding(
                     get: { env.screenshotHandoff.autoCopyEnabled },
                     set: { env.screenshotHandoff.autoCopyEnabled = $0 }
+                )
+            )
+            preferenceRow(
+                "Save new photos and screenshots by itself",
+                subtitle: "Each one taken while the phone is connected also goes into Pictures › Conduit",
+                icon: "photo",
+                position: .middle,
+                isOn: Binding(
+                    get: { env.screenshotHandoff.savesNew },
+                    set: { env.screenshotHandoff.savesNew = $0 }
                 )
             )
             preferenceRow(

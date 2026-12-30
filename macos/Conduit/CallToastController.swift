@@ -2,7 +2,7 @@ import AppKit
 import ConduitHelpers
 
 /// The panel with Answer and Decline while a call rings, also with the window closed. It stays until the
-/// ringing ends or the user closes it, and never says who is calling: the phone does not share that.
+/// ringing ends or the user closes it. Who is calling stands in the call's alert (`AppEnvironment.caller`).
 @MainActor
 final class CallToastController {
     private let environment: AppEnvironment
@@ -17,12 +17,13 @@ final class CallToastController {
     func update() {
         let env = environment
         let call = env.tunnel.state == .active ? env.telemetry.call : nil
-        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName) : nil
+        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName, caller: env.caller) : nil
         env.notifications.callIsShown = popup != nil
         switch keeper.update(popup, isLive: call != nil) {
         case .none: break
         case .hide: hide()
         case .show(let popup): show(popup)
+        case .change(let popup): panel?.setContent(title: popup.title, detail: popup.detail)
         }
     }
 
@@ -67,9 +68,9 @@ private extension HandoffToastPanel {
 }
 
 private extension CallPopup {
-    init?(_ call: CallInfo?, phone: String?) {
+    init?(_ call: CallInfo?, phone: String?, caller: String?) {
         guard let call else { return nil }
         self.init(phase: call.phase == .ringing ? .ringing : .idle, isIncoming: call.isIncoming, canControl: call.canControl,
-                  isShared: call.supported && call.permissionGranted && call.enabled, phone: phone)
+                  isShared: call.supported && call.permissionGranted && call.enabled, phone: phone, caller: caller)
     }
 }

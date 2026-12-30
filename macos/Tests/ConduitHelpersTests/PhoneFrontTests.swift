@@ -20,7 +20,7 @@ import Testing
             getprop() { echo \(sdk); }
             cmd() { echo 'Activity #0:'; echo '  priority=0 isDefault=true'; echo '  org.home/.Launcher'; echo '  com.maker.home/com.other.Start'; }
             settings() { cat setting 2>/dev/null || echo null; }
-            dumpsys() { case "$*" in power) cat power;; "window \(where_)") cat window;; trust) cat trust;; *) echo wrong;; esac; }
+            dumpsys() { case "$*" in power) cat power;; "window \(where_)") cat window;; "window 8b3bf2f") cat flags 2>/dev/null;; trust) cat trust;; *) echo wrong;; esac; }
             logcat() { exec tail -n 0 -f events; }
             input() { echo "input $*" >> did; [ -e wakes ] && cat wakes > trust; }
             wm() { echo "wm $*" >> did; }
@@ -141,6 +141,29 @@ import Testing
         #expect(try front { $0.window(nil) } == .other)
     }
 
+    /// As Android prints it, from 9 to 17. Up to 11 the Mirror shows such a page.
+    @Test(arguments: [28, 30, 31, 37]) func aPageThatHidesItsPicture(sdk: Int) throws {
+        func flags(_ fl: String) -> String { "  Window #0 Window{8b3bf2f u0 x}:\n    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION\n      fl=\(fl)\n      pfl=USE_BLAST SECURE}\n" }
+        let phone = try Phone(sdk: sdk)
+        try phone.show("org.bank/org.bank.Main")
+        try phone.write("flags", flags("LAYOUT_IN_SCREEN SECURE SPLIT_TOUCH"))
+        try phone.start(PhoneShellCommand.watchFront)
+        #expect(phone.line() == (sdk < 31 ? .other : .hidden))
+        guard sdk >= 31 else { return }
+        for (fl, want) in [("LAYOUT_IN_SCREEN SPLIT_TOUCH", PhoneFront.other), ("SECURE", .hidden), ("INSECURE SECURE_X", .other), ("SPLIT_TOUCH SECURE}", .hidden)] {
+            try phone.write("flags", flags(fl))
+            try phone.event()
+            #expect(phone.line() == want, "\(fl)")
+        }
+        // The home screen and the shade are no such pages.
+        try phone.show("org.home/org.home.Launcher")
+        try phone.event()
+        #expect(phone.line() == .home)
+        try phone.show("NotificationShade")
+        try phone.event()
+        #expect(phone.line() == .other)
+    }
+
     /// The lock screen's window has no app's name, and none at all right after a restart.
     @Test(arguments: ["NotificationShade", "StatusBar", nil]) func theLockScreenWantsAPin(window: String?) throws {
         let mine = { (locked: Int) in " User \"Owner\" (id=0, flags=0x13) (current): trustState=UNTRUSTED, deviceLocked=\(locked)\n" }
@@ -209,7 +232,7 @@ import Testing
     }
 
     @Test func whatTheClientReads() {
-        #expect([PhoneFront.home, .other, .asleep, .lockedByHome].map { String(UnicodeScalar($0.mark)) } == ["H", "-", "S", "S"])
+        #expect([PhoneFront.home, .other, .hidden, .asleep, .lockedByHome].map { String(UnicodeScalar($0.mark)) } == ["H", "-", "-", "S", "S"])
         #expect(PhoneFront.parse(line: "HOMER") == nil)
     }
 }

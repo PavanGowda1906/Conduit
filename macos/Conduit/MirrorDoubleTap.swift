@@ -19,6 +19,8 @@ final class MirrorDoubleTap {
     private var explainedLock = false
     /// Said once for each mirror, and again after a click woke the phone.
     private var toldPin = false
+    /// Why the picture is black is said once for each mirror.
+    private var toldHidden = false
     /// The phone the running mirror was started on.
     private var serial: String?
     /// One home screen check at a time: clicks during it belong to the same gesture.
@@ -47,6 +49,7 @@ final class MirrorDoubleTap {
             serial = nil
             explainedLock = false
             toldPin = false
+            toldHidden = false
         }
         takeover.hold(on: serial)
         front.follow(scrcpy.canWatchHome ? serial : nil)
@@ -60,7 +63,10 @@ final class MirrorDoubleTap {
         case .asleep: say?(PhoneFront.asleepTitle, PhoneFront.asleepDetail)
         case .lockedByHome: undoLock()
         case .asksForPin: askForPin()
-        case .home, .other, nil: break
+        case .hidden where !toldHidden:
+            toldHidden = true
+            say?(PhoneFront.hiddenTitle, PhoneFront.hiddenDetail)
+        case .home, .other, .hidden, nil: break
         }
     }
 

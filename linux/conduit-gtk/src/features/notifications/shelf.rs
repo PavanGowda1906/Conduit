@@ -151,6 +151,7 @@ mod tests {
             post_time_ms: at,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: "Title".into(),

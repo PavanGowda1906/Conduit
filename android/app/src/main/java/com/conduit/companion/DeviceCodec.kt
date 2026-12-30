@@ -65,7 +65,7 @@ enum class CallPhase(val code: Int) {
     }
 }
 
-/** Coarse call state only: never a number, contact, audio or history. */
+/** Coarse call state only: never a number, contact, audio or history. Who is calling goes as an alert. */
 data class CallState(
     val supported: Boolean,
     val permissionGranted: Boolean,

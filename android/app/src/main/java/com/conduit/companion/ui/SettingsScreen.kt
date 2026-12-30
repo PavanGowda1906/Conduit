@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.conduit.companion.CallerLookup
 import com.conduit.companion.R
 
 @Composable
@@ -87,6 +88,13 @@ fun SettingsScreen(
                 onCheckedChange = actions::setCallAwareness,
                 enabled = status.hasTelephony,
             )
+            if (status.callAwareness && status.callerLookup != CallerLookup.NotNeeded) {
+                PixelToggleRow(
+                    SegmentPosition.Middle, "call", Names.CALLER, callerLine(status),
+                    checked = status.callerLookup != CallerLookup.Off,
+                    onCheckedChange = actions::setCallerLookup,
+                )
+            }
             PixelGroupRow(SegmentPosition.Last) {
                 PixelText(stringResource(R.string.call_description), PixelType.bodySmall, p.onSurfaceVariant)
             }
@@ -174,3 +182,15 @@ private fun PalettePreview(p: PixelPalette) {
         }
     }
 }
+
+@Composable
+private fun callerLine(status: CompanionStatus): String = stringResource(
+    when {
+        // It goes out with this phone's alerts.
+        !status.granted(AccessId.Notifications) -> R.string.caller_needs_alerts
+        status.callerLookup == CallerLookup.On -> R.string.caller_on
+        status.callerLookup == CallerLookup.NumberOnly -> R.string.caller_number_only
+        status.callerIsKept -> R.string.caller_kept
+        else -> R.string.caller_off
+    },
+)

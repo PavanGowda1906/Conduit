@@ -100,6 +100,13 @@ def click(want):
     a = next((n.get_action_iface() for n in hit if n.get_n_actions()), None)
     if not a: return f"!! {want!r} has no action"
     return "ok" if a.do_action(0) else "!! failed"
+def switch(want):
+    """Flips the switch of that name."""
+    def flip():
+        try: hit = [n for n, st in walk(app()) if n.get_role_name() == "switch" and name(n) == want]
+        except GLib.GError: return False # something went away while it was looked at
+        return bool(hit) and hit[0].get_action_iface().do_action(0)
+    return "ok" if until(flip, 4) else f"!! no switch {want!r}"
 def entry(text, nth=0):
     e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)]
     if len(e) <= nth: return f"!! {len(e)} text fields"

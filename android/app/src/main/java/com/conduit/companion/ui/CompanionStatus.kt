@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.conduit.companion.AndroidVfsBackend
 import com.conduit.companion.CallAwarenessPrefs
+import com.conduit.companion.CallerLookup
 import com.conduit.companion.CompanionPrefs
 import com.conduit.companion.BleBeacon
 import com.conduit.companion.CompanionService
@@ -35,6 +36,7 @@ enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedW
 object Names {
     const val WIFI = "Wi-Fi"
     const val CALLS = "Calls"
+    const val CALLER = "Who is calling"
     const val CONTROL_COMPUTER = "Control the computer"
     /** Android's own list keeps the service's label, "Conduit Input". */
     const val CONTROL_FROM = "Control from the computer"
@@ -121,6 +123,10 @@ data class CompanionStatus(
     val saverDone: Boolean = false,
     /** Android's page for Conduit Input was opened from here since the app started. */
     val inputTried: Boolean = false,
+    /** Whether Conduit looks up who is calling, where the phone's own alert doesn't say it. */
+    val callerLookup: CallerLookup = CallerLookup.NotNeeded,
+    /** At the last call the phone's own alert didn't say who it was. */
+    val callerIsKept: Boolean = false,
 ) {
     /** "MyLaptop", or a generic name when the computer sent none. */
     val computerLabel get() = computerName ?: "Your computer"
@@ -257,6 +263,13 @@ data class CompanionStatus(
                 surfaces = SurfacesLink.shared.state,
                 saver = MakersSaver.of(context),
                 saverDone = CompanionPrefs.isSaverDone(context),
+                callerLookup = CallerLookup.of(
+                    wanted = callPrefs.lookUpCaller,
+                    callLog = has(Manifest.permission.READ_CALL_LOG),
+                    contacts = has(Manifest.permission.READ_CONTACTS),
+                    alertSaysIt = callPrefs.alertSaysIt,
+                ),
+                callerIsKept = callPrefs.alertSaysIt == false,
             )
         }
     }

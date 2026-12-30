@@ -112,8 +112,7 @@ struct NowPlayingCard: View {
 
     private func chips(_ media: MediaInfo, _ state: PlayerState?, _ ink: Ink) -> some View {
         let volume = state.flatMap { $0.volumeMax > 0 ? $0 : nil }
-        return
-        HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 PixelIcon("music_note", size: 15, isFilled: true)
                 Text(sourceLabel(media.package))

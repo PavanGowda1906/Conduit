@@ -186,6 +186,7 @@ const INDEX: &[Entry] = &[
     entry(NOTIFICATIONS, "muted_apps", "Muted apps", "silence quiet block"),
     entry(CLIPBOARD, "clipboard_autosync", "Clipboard auto-sync", "copy paste"),
     entry(CLIPBOARD, "auto_copy_screenshots", "Auto-copy photos and screenshots", "clipboard picture image"),
+    entry(CLIPBOARD, "save_new_pictures", "Save new photos and screenshots by itself", "backup folder pictures camera keep"),
     entry(FILES, "mount", "Phone in your file manager", "mount fuse folder browse unmount"),
     entry(SHORTCUTS, "keyboard", "Keyboard shortcuts", "keys bindings hotkey global hyprland"),
     entry(GENERAL, "start_hidden", "Start in the background", "tray hidden"),

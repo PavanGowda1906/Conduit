@@ -3,7 +3,7 @@
 use crate::{ConduitClient, ConduitError};
 use conduit_protocol::vfs::{MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
 use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
-use conduit_vfs::{AbortOnDrop, TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
+use conduit_vfs::{AbortOnDrop, TransferDirection as VfsDirection, TransferHistory, TransferRecord, VfsBackend, VfsError};
 use conduit_webdav::WebDavServer;
 use std::future::Future;
 use std::path::PathBuf;
@@ -328,6 +328,13 @@ impl ConduitClient {
     pub async fn vfs_download_file(&self, remote_path: String, local_path: String) -> Result<u64, ConduitError> {
         let (b, h, local) = (self.backend(), Arc::clone(&self.transfers), self::local_path(&local_path)?);
         self.on_runtime(async move { Ok(conduit_vfs::download_file(b, &remote_path, &local, &h).await?) }).await
+    }
+
+    /// The same for what saves itself: it is in no list of transfers and raises no progress.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_download_quietly(&self, remote_path: String, local_path: String) -> Result<u64, ConduitError> {
+        let (b, local) = (self.backend(), self::local_path(&local_path)?);
+        self.on_runtime(async move { Ok(conduit_vfs::download_file(b, &remote_path, &local, &TransferHistory::default()).await?) }).await
     }
 
     /// Reads a whole phone file into memory (at most `max_bytes`, capped at 16 MiB). Intended for

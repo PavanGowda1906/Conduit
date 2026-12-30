@@ -11,10 +11,11 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Duration;
 
-use conduit_e2e::{battery, chat_notification, MockPhone, SECRET};
+use conduit_e2e::{battery, call_notification, chat_notification, MockPhone, SECRET};
 use conduit_platform::secrets::{PairedDevice, SecretStore};
 use conduit_platform::settings::{PhoneEntry, Settings};
 use conduit_protocol::device::{CallPhase, TelemetryPush};
+use conduit_protocol::handoff::ScreenshotEvent;
 use conduit_protocol::{AppEntry, CallState, LanStatus, MediaState, PlayerButton, PlayerState, RatingKind};
 
 const PEER: &str = "00000000pretendphone0000000000ff";
@@ -44,20 +45,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (title, text) = said.split_once('|').unwrap_or((said, ""));
                 p.post_notification(chat_notification(id.parse()?, title, text));
             }
+            // Whoever REST names rings: the alert of the phone's own call app says so.
+            "caller" => p.post_notification(call_notification(rest)),
             "battery" => p.push_battery(battery(rest.parse()?, false)),
             "ring" => p.push(TelemetryPush::Ring { is_ringing: true }.to_push()?),
-            "call" | "hang-up" => p.push(
-                TelemetryPush::Call(CallState {
-                    supported: true,
-                    permission_granted: true,
-                    enabled: true,
-                    can_control: true,
-                    phase: if order == "call" { CallPhase::Ringing } else { CallPhase::Idle },
-                    is_incoming: order == "call",
-                    since_ms: 0,
-                })
-                .to_push()?,
-            ),
+            "call" | "hang-up" => {
+                p.push(
+                    TelemetryPush::Call(CallState {
+                        supported: true,
+                        permission_granted: true,
+                        enabled: true,
+                        can_control: true,
+                        phase: if order == "call" { CallPhase::Ringing } else { CallPhase::Idle },
+                        is_incoming: order == "call",
+                        since_ms: 0,
+                    })
+                    .to_push()?,
+                );
+                if order == "hang-up" {
+                    p.take_back_notification(&call_notification(""));
+                }
+            }
+            // photo NAME BYTES: just taken with its camera. It tells of it only if it was asked to.
+            "photo" => {
+                let (name, bytes) = rest.split_once(' ').ok_or("photo NAME BYTES")?;
+                let path = format!("/DCIM/Camera/{name}");
+                let picture: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0].into_iter().chain(std::iter::repeat(7)).take(bytes.parse()?).collect();
+                p.vfs().put_file(&path, &picture)?;
+                let taken = ScreenshotEvent {
+                    media_id: 1,
+                    vfs_path: path,
+                    name: name.into(),
+                    mime: "image/jpeg".into(),
+                    size_bytes: picture.len() as u64,
+                    width: 40,
+                    height: 30,
+                    taken_ms: 1_700_000_000_000,
+                    preview_jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
+                };
+                if p.with_state(|s| s.tells_pictures) {
+                    p.push(taken.to_push()?);
+                }
+            }
             "slow" => p.with_state(|s| s.read_delay = Duration::from_millis(rest.parse().unwrap_or(0))),
             // Another music app: no buttons of its own, so the desktop offers a heart.
             "plain-player" => {
@@ -84,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "state" => p.with_state(|s| {
                 println!(
-                    "sessions {} wrong keys {} notifications {} dismissed {} opened {} replies {:?} actions {} clipboard {} playing {} ringing {} rating {:?}",
+                    "sessions {} wrong keys {} notifications {} dismissed {} opened {} replies {:?} actions {} clipboard {} playing {} ringing {} pictures {} rating {:?}",
                     p.authenticated_sessions(),
                     p.auth_failures(),
                     s.notifications.len(),
@@ -95,6 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     s.clipboard.len(),
                     s.media.is_playing,
                     s.is_ringing,
+                    s.tells_pictures,
                     s.player.as_ref().map(|p| p.rating).unwrap_or_default(),
                 );
             }),

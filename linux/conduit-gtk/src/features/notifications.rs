@@ -329,6 +329,7 @@ pub fn sample_items(now_ms: i64) -> Vec<NotificationItem> {
             post_time_ms: now_ms - ago,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: title.into(),
@@ -729,6 +730,21 @@ impl NotificationStore {
         self.shelf.borrow().active().values().filter(|i| wanted(i)).map(|i| i.key.clone()).collect()
     }
 
+    /// Who is on the phone, as its own alert says. Nobody for a hidden alert and under Privacy Blur.
+    pub fn caller(&self) -> Option<String> {
+        if super::transfers::is_private() {
+            return None;
+        }
+        conduit_ffi::caller_name(self.shelf.borrow().active().values().filter(|i| i.is_call).cloned().collect())
+    }
+
+    /// A ringing call has a notice of its own.
+    pub fn retract_call_alerts(&self) {
+        for key in self.keys(|i| i.is_call) {
+            self.ctx.toasts.retract(&key);
+        }
+    }
+
     /// It is no longer on the phone: its bubble closes and it moves to Earlier.
     fn retire(&self, key: &str) {
         self.ctx.toasts.retract(key);
@@ -1037,6 +1053,7 @@ impl NotificationStore {
             post_time_ms: policy::now_ms(),
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title,
@@ -1066,6 +1083,7 @@ mod tests {
             post_time_ms: 0,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted,
             title: "Bank".into(),

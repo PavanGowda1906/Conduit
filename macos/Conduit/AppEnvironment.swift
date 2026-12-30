@@ -233,6 +233,12 @@ final class AppEnvironment: ObservableObject {
         return tunnel.deviceModel
     }
 
+    /// Who is on the phone, as its own alert says. Nil without a call, for a hidden alert and under Privacy Blur.
+    var caller: String? {
+        guard !fileBrowser.privacyBlurEnabled, let call = telemetry.call, call.phase != .idle else { return nil }
+        return callerName(alerts: notifications.active.values.filter(\.isCall))
+    }
+
     /// Its name whether it is connected or not.
     var phoneInUse: String { phoneName ?? pairing.pairedPeerId.map(pairing.name(of:)) ?? "Phone" }
 

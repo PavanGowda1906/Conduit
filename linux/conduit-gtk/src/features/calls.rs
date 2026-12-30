@@ -7,9 +7,10 @@
 //! for Settings) is on until the user turns it off.
 //!
 //! The phone sends phase, direction, start time and whether it can be controlled, never a caller
-//! name or number (`CallStateMonitor` on the phone never reads one). So the only caller label
-//! the phone allows is none, and none is shown: the alerts say "Incoming call" on the phone's
-//! model name. Presentation (daemon notification or Lens banner) lives in `toasts.rs`
+//! name or number. Who is calling stands in the alert of the phone's own call app, or in one the
+//! companion makes for it where the phone keeps that to itself and the user allowed it (`CallAlert.kt`,
+//! `conduit_ffi::caller_name`): it is shown while that alert is there, never for a hidden app and never
+//! under Privacy Blur. Presentation (daemon notification or Lens banner) lives in `toasts.rs`
 //! ([`crate::toasts::CallPresenter`]); Answer / End go to the phone through `call_control`.
 //!
 //! Privacy: nothing about a call is persisted; logs carry the phase kind only.
@@ -18,6 +19,7 @@ use crate::client::error_text;
 use crate::design;
 use crate::design::widgets::pixel::{card, circle, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
+use crate::features::notifications::NotificationStore;
 use crate::features::Observers;
 use crate::state::{Changes, StateData};
 use crate::toasts::{call_elapsed, call_symbol, now_ms, CallCard, CallCommand, CallKind, CallPresenter};
@@ -114,6 +116,7 @@ pub fn phone_call_status(call: Option<&CallInfo>) -> Option<&'static str> {
 /// pages show the live call ([`CallAwareness::home_card`]).
 pub struct CallAwareness {
     ctx: Ctx,
+    notifications: Rc<NotificationStore>,
     presenter: Rc<CallPresenter>,
     view: Cell<CallView>,
     /// Local epoch ms when the current phase was first seen.
@@ -124,7 +127,7 @@ pub struct CallAwareness {
 }
 
 impl CallAwareness {
-    pub fn start(ctx: &Ctx) -> Rc<Self> {
+    pub fn start(ctx: &Ctx, notifications: &Rc<NotificationStore>) -> Rc<Self> {
         let demo = design::demo::enabled();
         let this = Rc::new_cyclic(|weak: &std::rc::Weak<CallAwareness>| {
             let weak = weak.clone();
@@ -135,6 +138,7 @@ impl CallAwareness {
             });
             CallAwareness {
                 ctx: ctx.clone(),
+                notifications: Rc::clone(notifications),
                 presenter,
                 view: Cell::new(CallView::Idle),
                 first_seen: Cell::new(0),
@@ -155,7 +159,22 @@ impl CallAwareness {
                 this.refresh(d);
             }
         });
+        // The name comes with the phone's own alert, before or after the ringing.
+        let weak = Rc::downgrade(&this);
+        let _ = notifications.changed.add(move || {
+            if let Some(this) = weak.upgrade() {
+                this.caller_may_have_changed();
+            }
+        });
         this
+    }
+
+    /// The phone's alerts or Privacy Blur changed.
+    pub fn caller_may_have_changed(&self) {
+        let Some(card) = self.card() else { return };
+        if self.notifications.caller() != card.caller {
+            self.apply(self.view.get(), card.phone);
+        }
     }
 
     fn refresh(&self, d: &StateData) {
@@ -174,14 +193,19 @@ impl CallAwareness {
             kind,
             can_control: view.can_control(),
             phone,
+            caller: if design::demo::enabled() { Some("Ana Torres".into()) } else { self.notifications.caller() },
             started_ms: match view {
                 CallView::Ongoing { since_ms, .. } => call_started_ms(since_ms, self.first_seen.get(), now_ms()),
                 _ => self.first_seen.get(),
             },
         });
-        *self.card.borrow_mut() = card.clone();
+        let before = self.card.replace(card.clone());
+        let is_changed = before != card;
+        if prev.kind() != view.kind() && view.kind() == Some(CallKind::Incoming) {
+            self.notifications.retract_call_alerts();
+        }
         self.presenter.present(card);
-        if prev != view {
+        if is_changed {
             self.observers.notify();
         }
     }
@@ -288,13 +312,14 @@ impl CallAwareness {
             root.set_visible(card.is_some());
             let Some(card) = card else { return };
             let ringing_in = card.kind == CallKind::Incoming;
-            title.set_text(home_title(card.kind));
+            title.set_text(card.caller.as_deref().unwrap_or(home_title(card.kind)));
             detail.set_text(&home_detail(&card, now_ms()));
             design::icon::set_symbol(&glyph, home_symbol(Some(card.kind)));
             answer.set_visible(card.can_control && ringing_in);
             end.set_visible(card.can_control);
             set_accessible_label(&end, if ringing_in { "Decline call" } else { "End call" }, true);
-            set_accessible_label(&root, &format!("{} on {}", home_title(card.kind), card.phone), false);
+            let who = card.caller.as_ref().map(|c| format!(", {c}")).unwrap_or_default();
+            set_accessible_label(&root, &format!("{} on {}{who}", home_title(card.kind), card.phone), false);
             if card.kind == CallKind::Ongoing && !ticking.replace(true) {
                 let (weak, detail, ticking) = (Rc::downgrade(&this), detail.downgrade(), Rc::clone(&ticking));
                 // Ends itself (Break, never removed from outside) once the call or the label is gone.
@@ -337,7 +362,9 @@ fn home_symbol(kind: Option<CallKind>) -> &'static str {
 /// What can be done about it here, and for how long it has been going on (pure).
 fn home_detail(c: &CallCard, now: i64) -> String {
     let can = if c.can_control { "Call controls ready on this computer" } else { "Read-only call awareness" };
-    if c.kind == CallKind::Ongoing { format!("{can} · {}", call_elapsed(c.started_ms, now)) } else { can.to_owned() }
+    // With a name in the title, what is going on stands here.
+    let can = if c.caller.is_some() { format!("{} · {can}", home_title(c.kind)) } else { can.to_owned() };
+    if c.kind == CallKind::Ongoing { format!("{can} · {}", call_elapsed(c.started_ms, now)) } else { can }
 }
 
 /// The Settings switch for call alerts, styled like the other Settings rows (place it in the
@@ -346,7 +373,7 @@ fn home_detail(c: &CallCard, now: i64) -> String {
 pub fn call_alerts_row(ctx: &Ctx) -> gtk::ListBoxRow {
     const TITLE: &str = "Call alerts";
     const SUBTITLE: &str =
-        "Answer or decline a call here. The phone never says who is calling.";
+        "Answer or decline a call here. It says who is calling when the phone tells.";
     let r = crate::ui::settings::SettingRow::new(Some(call_symbol(None)), TITLE, SUBTITLE);
     let sw = crate::ui::settings::row_switch(call_alerts_on(&ctx.settings.borrow().extra), TITLE);
     let phone = PillButton::new("", "Open on the phone", Role::Surface).button;
@@ -389,7 +416,9 @@ mod tests {
 
     #[test]
     fn home_says_what_the_mac_says_and_how_long() {
-        let card = |kind, can_control| CallCard { kind, can_control, phone: "Phone".into(), started_ms: 1_000 };
+        let card = |kind, can_control| CallCard { kind, can_control, phone: "Phone".into(), caller: None, started_ms: 1_000 };
+        let ana = CallCard { caller: Some("Ana".into()), ..card(CallKind::Incoming, true) };
+        assert_eq!(home_detail(&ana, 90_000), "Incoming call · Call controls ready on this computer");
         assert_eq!(home_title(CallKind::Outgoing), "Outgoing call");
         assert_eq!(home_detail(&card(CallKind::Incoming, true), 90_000), "Call controls ready on this computer");
         assert_eq!(home_detail(&card(CallKind::Ongoing, false), 84_000), format!("Read-only call awareness · {}", call_elapsed(1_000, 84_000)));

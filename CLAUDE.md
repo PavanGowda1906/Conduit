@@ -96,7 +96,7 @@ build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assemb
 the Python script tests, but **not** `swift test`.
 
 ```sh
-# Rust (530 tests)
+# Rust (535 tests)
 cargo test --workspace
 cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (6), not part of --workspace
 
@@ -105,21 +105,21 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 1104 tests: 1011 Swift Testing + 93 XCTest
+swift test --package-path macos                         # 1107 tests: 1014 Swift Testing + 93 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 675 debug unit tests (testDebugUnitTest)
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 685 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk
 
 # Probes (resolve the phone safely; see docs/HANDOFF.md section 11). Not read-only: perf-baseline.sh sends key
 # events, launches the app and resets gfxinfo; pc-mode-probe.sh writes settings and restores them.
-python3 -m unittest discover -s scripts/tests          # 41 script tests (supply-chain pins, symbols, words alike on all apps)
+python3 -m unittest discover -s scripts/tests          # 42 script tests (supply-chain pins, symbols, words alike on all apps)
 ./scripts/probes/perf-baseline.sh phone|route|sizes|android|android-service|mac <label>|transport|guided|mini
 ./target/release/examples/rtt_probe --selftest|--pairing-check|--auth-check
 SERIAL="$CONDUIT_PHONE_SERIAL" MODE=cp4 bash scripts/probes/pc-mode-probe.sh

@@ -377,6 +377,8 @@ pub struct DoubleTap {
     explained_lock: Cell<bool>,
     /// Said once for each view, and again after a click woke the phone.
     told_pin: Cell<bool>,
+    /// Why the picture is black is said once for each view.
+    told_hidden: Cell<bool>,
     /// The phone of the running view.
     serial: RefCell<Option<Serial>>,
     /// One home screen check at a time: clicks during it belong to the same gesture.
@@ -396,6 +398,7 @@ impl DoubleTap {
             say: RefCell::default(),
             explained_lock: Cell::new(false),
             told_pin: Cell::new(false),
+            told_hidden: Cell::new(false),
             panel,
             session,
             phone,
@@ -422,6 +425,7 @@ impl DoubleTap {
                 if serial.is_none() {
                     d.explained_lock.set(false);
                     d.told_pin.set(false);
+                    d.told_hidden.set(false);
                 }
                 *d.serial.borrow_mut() = serial.clone();
                 d.takeover.hold(serial.clone());
@@ -461,6 +465,7 @@ impl DoubleTap {
                 self.tell(front::PIN);
                 self.dismiss_lock_screen();
             }
+            Some(PhoneFront::Hidden) if !self.told_hidden.replace(true) => self.tell(front::HIDDEN),
             _ => {}
         }
     }

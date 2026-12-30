@@ -96,6 +96,8 @@ interface CompanionActions {
     /** Opens the system file picker and sends the picked files to the paired computer. */
     fun sendFiles()
     fun setCallAwareness(enabled: Boolean)
+    /** Look up who is calling, on phones whose own alert doesn't reach Conduit. */
+    fun setCallerLookup(enabled: Boolean)
     fun openAccess(id: AccessId)
     fun openAppInfo()
     fun openBatterySettings()

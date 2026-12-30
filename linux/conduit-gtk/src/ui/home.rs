@@ -1993,6 +1993,7 @@ mod tests {
             post_time_ms: 0,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: "Bank".into(),

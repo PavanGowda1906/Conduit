@@ -9,27 +9,29 @@ use super::ShellCommand;
 /// screen's is not, and it may be missing for a moment. The phone has several home screens when the
 /// user added one; all count. A window that is only just being replaced leaves no focus: then nothing has
 /// changed. Android 9 lists the focused window elsewhere. Only the phone's own display counts: PC Mode and
-/// app windows have others.
+/// app windows have others. From Android 12 on, scrcpy gets a black picture of a page that hides itself.
 macro_rules! functions {
     () => {
         concat!(
             "H=' '; for c in $(cmd package query-activities --brief ",
             "-c android.intent.category.HOME -a android.intent.action.MAIN </dev/null 2>/dev/null); do ",
             "case $c in (*/.*) H=\"$H${c%%/*}/${c%%/*}${c#*/} \";; (*/*) H=\"$H$c \";; esac; done; ",
-            "W=displays; [ \"$(getprop ro.build.version.sdk)\" -ge 29 ] || W=windows; ",
+            "V=$(getprop ro.build.version.sdk); W=displays; [ \"$V\" -ge 29 ] || W=windows; ",
             "front() { case \"$(dumpsys power </dev/null 2>/dev/null | grep mWakefulness=)\" in (*=Awake*) ;; (*) echo ASLEEP; return;; esac; ",
             "F=$(dumpsys window $W </dev/null 2>/dev/null | grep -E '^ *Display: mDisplayId=|mCurrentFocus=' | ",
             "{ d=1; while read -r a b c r; do case \"$a $b\" in ('Display: mDisplayId=0') d=1;; ('Display: '*) d=;; ",
-            "(mCurrentFocus=*) [ \"$d\" ] && echo \"${c%\\}}\";; esac; done; }); ",
+            "(mCurrentFocus=*) [ \"$d\" ] && [ \"$c\" ] && echo \"${a##*\\{} ${c%\\}}\";; esac; done; }); ",
+            "I=${F%% *}; F=${F#* }; ",
             "case \"$H\" in (*\" ${F:-none} \"*) echo HOME; return;; esac; ",
-            "case \"$F\" in (*/*) ;; (*) dumpsys trust </dev/null 2>/dev/null | grep '(current)' | grep 'deviceLocked=1' >/dev/null ",
+            "case \"$F\" in (*/*) [ \"$V\" -ge 31 ] && case \"$(dumpsys window \"$I\" </dev/null 2>/dev/null | grep '^ *fl=') \" in ",
+            "(*[\\ =]SECURE[\\ }]*) echo HIDDEN; return;; esac;; (*) dumpsys trust </dev/null 2>/dev/null | grep '(current)' | grep 'deviceLocked=1' >/dev/null ",
             "&& { echo LOCKED; return; };; esac; ",
             "[ \"$F\" ] && echo AWAY || echo \"${P:-AWAY}\"; }; "
         )
     };
 }
 
-/// Prints `HOME`, `AWAY`, `LOCKED`, `ASLEEP` or `SLEPT` now and whenever it changes, until its input closes. Android's
+/// Prints `HOME`, `AWAY`, `HIDDEN`, `LOCKED`, `ASLEEP` or `SLEPT` now and whenever it changes, until its input closes. Android's
 /// event log says when to look again; a phone that keeps none is asked every three seconds. Which app is in
 /// front never leaves the phone.
 ///

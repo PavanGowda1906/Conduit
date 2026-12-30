@@ -402,6 +402,7 @@ private struct ActivityEntryView: View {
                     .blur(radius: blur ? 5 : 0)
                 HStack(spacing: 6) {
                     chip("Copy", primary: true) { run(s) { await $0.copyFromHistory($1) } }
+                    chip("Copy text", primary: false) { run(s) { await $0.copyTextFromHistory($1) } }
                     chip("Save to Desktop", primary: false) { run(s) { await $0.saveFromHistory($1) } }
                 }
                 if let status {

@@ -51,6 +51,7 @@ fn child_hides() {
             post_time_ms: policy::now_ms(),
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: "Sample title".into(),

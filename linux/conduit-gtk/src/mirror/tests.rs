@@ -1389,6 +1389,19 @@ fn a_lock_by_the_home_screen_is_undone_or_explained_once() {
 }
 
 #[test]
+fn a_page_that_hides_itself_is_explained_once() {
+    run(one(), |s| async move {
+        let (home, d, told) = at_any_home(&s).await;
+        for _ in 0..2 {
+            home.shows("HIDDEN");
+            home.shows("AWAY");
+        }
+        assert_eq!(*told.borrow(), [conduit_scrcpy::front::HIDDEN]);
+        assert_eq!((d.front(), home.dismissed.get()), (Some(PhoneFront::Other), 0));
+    });
+}
+
+#[test]
 fn a_sleeping_phone_is_told_and_woken_by_a_click() {
     run(one(), |s| async move {
         let (home, d, told) = at_any_home(&s).await;

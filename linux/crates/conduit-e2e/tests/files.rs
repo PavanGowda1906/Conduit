@@ -76,7 +76,16 @@ fn vfs_list_stat_read_upload_download_via_client() {
     let on_disk = std::fs::read(&down).expect("read download");
     assert!(Some(on_disk.as_slice()) == phone.vfs().file("/Download/big.bin").as_deref(), "download mismatch");
 
-    assert!(!client.vfs_transfer_history().is_empty());
+    let listed = client.vfs_transfer_history().len();
+    assert!(listed > 0);
+    // What saves itself is whole too, and in no list.
+    let quiet = scratch.0.join("quiet.bin");
+    let n = block_on_timeout(30, client.vfs_download_quietly("/Download/big.bin".into(), quiet.to_string_lossy().into_owned()))
+        .expect("in time")
+        .expect("download");
+    assert_eq!(n, 600_000);
+    assert!(std::fs::read(&quiet).expect("read download") == on_disk, "download mismatch");
+    assert_eq!(client.vfs_transfer_history().len(), listed);
     client.shutdown();
 }
 

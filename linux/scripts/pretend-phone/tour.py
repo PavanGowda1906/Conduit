@@ -51,7 +51,22 @@ emit("ActionInvoked", GLib.Variant("(us)", (max(notes), "default"))); say("a cli
 emit("NotificationReplied", GLib.Variant("(us)", (max(notes, default=0), "hello")))
 say("the reply reaches the phone", until(lambda: "replies [5]" in phone("state"), 6))
 n = len(notes); phone("call"); say("a call shows, with its buttons", until(lambda: "Answer" in texts() and len(notes) > n, 6)); picture("call")
+phone("caller Ana Torres"); say("and who is calling, once the phone's alert says so", until(lambda: "Ana Torres" in texts(), 6)); picture("caller")
+say("in one notice, not two", sum("Ana Torres" in str(v) for v in notes.values()) == 1)
 phone("hang-up"); say("and goes", until(lambda: "Answer" not in texts(), 5))
+def kept(): return sorted((f, os.path.getsize(f"{HOME}/Pictures/Conduit/{f}")) for f in os.listdir(f"{HOME}/Pictures/Conduit") if not f.startswith(".")) if os.path.isdir(f"{HOME}/Pictures/Conduit") else []
+phone("photo IMG_0.jpg 900"); wait(1.5); say("a new photo is not saved unasked", kept() == [])
+click("Settings (Ctrl+,)"); wait(1.2)
+for other in ("Photos and screenshots", "Copy photos and screenshots by itself"): switch(other); wait(0.3)
+say("the phone is told to keep its photos to itself", becomes("pictures", "false"))
+switch("Save new photos and screenshots by itself"); say("saving them alone is reason enough", becomes("pictures", "true")); picture("settings-save-photos")
+for order in ("IMG_1.jpg 5000", "IMG_1.jpg 5000", "IMG_1.jpg 7000", "IMG_2.jpg 9000"): phone(f"photo {order}"); wait(0.4)
+want = [("IMG_1 (2).jpg", 7000), ("IMG_1.jpg", 5000), ("IMG_2.jpg", 9000)]
+say("saved by itself once that is on, none twice and none replaced", until(lambda: kept() == want, 8) or f"!! {kept()}")
+# Closed, or its search field would be the one the next steps type into.
+def settings(): return next((n for n, _ in walk(app()) if n.get_role_name() == "frame" and "Settings" in name(n)), None)
+next(n for n, _ in walk(settings(), 1) if n.get_role_name() in BUTTONS and name(n) == "Close" and n.get_n_actions()).get_action_iface().do_action(0)
+say("Settings close", until(lambda: not settings(), 4))
 phone("battery 9"); say("a low battery", until(lambda: has("9%"), 5))
 
 click("Pause"); say("the phone pauses", becomes("playing", "false"))

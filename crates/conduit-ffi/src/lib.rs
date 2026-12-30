@@ -247,6 +247,8 @@ pub struct NotificationItem {
     /// The phone files it as silent (LOW importance or below, never a conversation): it never
     /// toasts and the Mac lists it with ongoing rows, not with alerts.
     pub is_silent: bool,
+    /// The phone's own alert for a call that rings or goes on ([`caller_name`]).
+    pub is_call: bool,
     pub is_sensitive: bool,
     pub redacted: bool,
     pub title: String,
@@ -259,6 +261,7 @@ impl NotificationItem {
     fn from_record(r: NotificationRecord, hide_sensitive_apps: bool) -> Self {
         let p = notifications::present(&r, hide_sensitive_apps);
         Self {
+            is_call: notifications::is_call(&r),
             key: r.key,
             package: r.package,
             app_label: r.app_label,
@@ -360,6 +363,17 @@ impl NotificationSubscription {
 #[uniffi::export]
 pub fn extract_otp(title: String, text: String) -> Option<String> {
     notifications::extract_otp(&title, &text)
+}
+
+/// The name or number of the call the phone has now, read from its own alert among `alerts`. `None` when there is
+/// no such alert, when its app is hidden, or when it doesn't say.
+#[uniffi::export]
+pub fn caller_name(alerts: Vec<NotificationItem>) -> Option<String> {
+    let call = alerts.iter().filter(|a| a.is_call).max_by_key(|a| a.post_time_ms)?;
+    if call.redacted {
+        return None;
+    }
+    notifications::caller(&call.title, &call.app_label)
 }
 
 fn check_key(key: &str) -> Result<(), ConduitError> {
@@ -1131,10 +1145,24 @@ mod tests {
             is_media: false,
             is_silent: false,
             is_alerting: false,
+            is_call: false,
             title: "Bank".into(),
             text: "Your OTP is 7731".into(),
             actions: vec![],
         }
+    }
+
+    #[test]
+    fn a_caller_comes_from_the_newest_call_alert_and_never_from_a_hidden_one() {
+        let alert = |is_call, at, title: &str| {
+            let r = NotificationRecord { is_call, post_time_ms: at, title: title.into(), ..record("org.example.calls") };
+            NotificationItem::from_record(r, true)
+        };
+        let list = vec![alert(true, 1, "Ana"), alert(true, 2, "Ben"), alert(false, 3, "A chat")];
+        assert_eq!(caller_name(list).as_deref(), Some("Ben"));
+        assert_eq!(caller_name(vec![alert(false, 3, "A chat")]), None);
+        let hidden = NotificationRecord { is_call: true, is_sensitive: true, ..record("org.example.calls") };
+        assert_eq!(caller_name(vec![NotificationItem::from_record(hidden, true)]), None);
     }
 
     #[test]

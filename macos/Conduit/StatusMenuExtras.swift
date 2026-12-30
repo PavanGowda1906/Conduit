@@ -40,7 +40,7 @@ final class StatusMenuExtras: NSObject {
             + " · \(CameraRecordingPlanner.formatLiveSize(camera.liveBytes))"
         stopCameraRecordingItem.isHidden = camera.phase != .recording
 
-        let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil)
+        let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil, caller: env.caller)
         for (item, title) in [(callItem, call.title), (answerItem, call.answer), (endItem, call.end)] {
             item.title = title ?? ""
             item.isHidden = title == nil
@@ -82,7 +82,7 @@ final class StatusMenuExtras: NSObject {
 }
 
 extension CallMenu {
-    init(_ call: CallInfo?) {
+    init(_ call: CallInfo?, caller: String?) {
         let phase: Phase
         switch call?.phase {
         case .ringing?: phase = .ringing
@@ -90,6 +90,6 @@ extension CallMenu {
         case .idle?, nil: phase = .idle
         }
         self.init(phase: phase, isIncoming: call?.isIncoming ?? false, canControl: call?.canControl ?? false,
-                  isShared: call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false)
+                  isShared: call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false, caller: caller)
     }
 }

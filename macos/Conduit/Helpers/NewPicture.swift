@@ -9,6 +9,25 @@ public enum NewPicture {
 
     public static func title(path: String) -> String { isPhoto(path: path) ? "New photo" : "New screenshot" }
 
+    public enum Place: Equatable, Sendable {
+        case new(URL)
+        /// Name and size alike: the phone told of it twice.
+        case alreadyThere
+        case none
+    }
+
+    /// Where one is saved in `folder`, never in place of another. `sizeOf`: nil for a file that isn't there.
+    public static func place(in folder: URL, name: String, bytes: UInt64, sizeOf: (URL) -> UInt64?) -> Place {
+        var isThere = false
+        let free = HandoffDestination.unique(in: folder, name: name) { file in
+            guard let size = sizeOf(file) else { return false }
+            isThere = isThere || size == bytes
+            return true
+        }
+        if isThere { return .alreadyThere }
+        return free.map(Place.new) ?? .none
+    }
+
     /// The whole picture in at most 176 x 156 points, as sharp as the phone's preview allows.
     public static func thumbnail(width: Double, height: Double) -> CGSize {
         let most = CGSize(width: 176, height: 156)

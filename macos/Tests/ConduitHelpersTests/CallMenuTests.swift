@@ -14,6 +14,11 @@ import Testing
         #expect(rows(.ringing, control: false) == ["Incoming call", nil, nil])
         #expect(rows(.talking) == ["On a call", nil, "End Call"])
         #expect(rows(.talking, control: false) == ["On a call", nil, nil], "no End without control")
+        func title(_ phase: CallMenu.Phase, incoming: Bool = true) -> String? {
+            CallMenu(phase: phase, isIncoming: incoming, canControl: true, isShared: true, caller: "Ana").title
+        }
+        #expect(title(.ringing) == "Incoming call · Ana" && title(.ringing, incoming: false) == "Calling · Ana")
+        #expect(title(.talking) == "On a call · Ana" && title(.idle) == nil)
         #expect(rows(.idle) == [nil, nil, nil])
         #expect(rows(.ringing, shared: false) == [nil, nil, nil])
     }
@@ -33,14 +38,16 @@ import Testing
 
 @Suite struct CallPopupTests {
     private func popup(_ phase: CallMenu.Phase = .ringing, incoming: Bool = true, control: Bool = true, shared: Bool = true,
-                       phone: String? = "Pixel 8") -> CallPopup? {
-        CallPopup(phase: phase, isIncoming: incoming, canControl: control, isShared: shared, phone: phone)
+                       phone: String? = "Pixel 8", caller: String? = nil) -> CallPopup? {
+        CallPopup(phase: phase, isIncoming: incoming, canControl: control, isShared: shared, phone: phone, caller: caller)
     }
 
     @Test func onlyACallThatRingsHere() {
         #expect(popup()?.title == "Incoming call" && popup()?.detail == "Ringing on Pixel 8" && popup()?.canControl == true)
         #expect(popup(control: false)?.detail == "Ringing on Pixel 8. Answer it on the phone.")
         #expect(popup(phone: nil)?.detail == "Ringing on your phone" && popup(phone: "")?.detail == "Ringing on your phone")
+        #expect(popup(caller: "Ana")?.title == "Ana" && popup(caller: "Ana")?.detail == "Incoming call on Pixel 8")
+        #expect(popup(control: false, caller: "Ana")?.detail == "Incoming call on Pixel 8. Answer it on the phone.")
         #expect(popup(.idle) == nil && popup(.talking) == nil)
         #expect(popup(incoming: false) == nil && popup(shared: false) == nil)
     }
@@ -56,6 +63,16 @@ import Testing
         #expect(k.update(nil, isLive: false) == .hide, "the phone is gone")
     }
 
+    @Test func aNameThatComesLateChangesTheOneOnScreen() {
+        var k = CallPopupKeeper()
+        _ = k.update(popup(), isLive: true)
+        #expect(k.update(popup(caller: "Ana"), isLive: true) == popup(caller: "Ana").map(CallPopupKeeper.Step.change))
+        #expect(k.update(popup(caller: "Ana"), isLive: true) == .none)
+        #expect(k.update(popup(), isLive: true) == popup().map(CallPopupKeeper.Step.change), "hidden again: Privacy Blur")
+        k.close()
+        #expect(k.update(popup(caller: "Ana"), isLive: true) == .none, "closed stays closed")
+    }
+
     @Test func aClosedOneStaysClosedForThatCall() {
         var k = CallPopupKeeper()
         _ = k.update(popup(), isLive: true)
@@ -64,13 +81,5 @@ import Testing
         #expect(k.update(nil, isLive: false) == .none && k.update(popup(), isLive: true) == .none, "the connection blinked")
         #expect(k.update(nil, isLive: true) == .none)
         #expect(k.update(popup(), isLive: true) != .none, "the next call")
-    }
-
-    @Test func thePhonesOwnCallAppsAreKnown() {
-        for name in ["com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer", "com.samsung.android.incallui",
-                     "com.android.server.telecom", "com.android.phone"] {
-            #expect(CallPopup.isCallApp(name), "\(name)")
-        }
-        #expect(!CallPopup.isCallApp("com.whatsapp") && !CallPopup.isCallApp("com.example.phonebook"))
     }
 }

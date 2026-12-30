@@ -102,6 +102,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case hideSensitiveApps = "hideSensitiveApps"
     case screenshotHandoff = "screenshotHandoffEnabled"
     case screenshotAutoCopy = "screenshotAutoCopyEnabled"
+    /// Bool, off by default: `PictureKeeper`.
+    case saveNewPictures = "conduit.pictures.saveNew"
     case shortcuts = "conduit.shortcuts.v1"
     case cameraRecording = "conduit.cameraRecording.v1"
     case transferPanelAnchor = "TransferPanel.anchor"

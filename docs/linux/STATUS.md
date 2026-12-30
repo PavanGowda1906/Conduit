@@ -43,6 +43,8 @@ Columns:
 | Password-manager items skipped | concealed pasteboard types | yes (`x-kde-passwordManagerHint`) | `features/clipboard.rs` | | not yet (L-4.6) | Only managers that set that hint are detected |
 | Screenshot handoff (popup, auto-copy) | yes | yes: a card in the window while that is in front, else a notification, both with Copy and Save to Desktop | `features/handoff.rs`, `ui/screenshot_card.rs` | yes (times, places, words) | not yet | Not in TESTING.md yet |
 | Photos taken on the phone arrive like screenshots, are named as photos and paste as PNG | yes | yes | `features/hand_over.rs` (`for_pasting`), `features/policy.rs` | yes (turned photo, names) | the phone's side on simulated Android 9 to 17, 2026-12-29 | |
+| Save new photos and screenshots by itself into Pictures/Conduit (off by default) | yes | yes | `features/handoff.rs` (`keep_picture`), `features/policy.rs` | yes (names, twice the same) | with a pretend phone on Fedora, 2026-12-29 | |
+| Copy text from a new picture | yes (macOS reads it) | no | | | | No reader without a new dependency (`tesseract`) |
 | Turn on Mirror when app opens (off by default) | yes | yes | `mirror/at_open.rs` | yes (the rule) | not yet | |
 | Share handoff (phone -> desktop, desktop -> phone) | yes | yes (`~/Downloads/Conduit`, `/Download/Conduit`) | `features/handoff.rs`, `ui/send_sheet.rs`, `ui/alerts.rs` | yes (`features/policy.rs`) | not yet | Not in TESTING.md yet |
 | Files and pictures into the open app: Ctrl+V and drops on Mirror and PC Mode | yes, also on App Windows | yes; App Windows are scrcpy's own window, where dropped files are only saved | `conduit-scrcpy::shell::hand_over`, `features/hand_over.rs`, `embed/input.rs` | yes (command, answers, words, picture sizes; the script is compared with the Mac's) | not yet | HANDOFF 10.7r |
@@ -59,7 +61,7 @@ Columns:
 | Phone's sound on this computer without a mirror, output picker beside the player | yes | yes | `features/phone_sound/`, `ui/now_playing/output.rs`, `conduit-platform::sound_output` | yes (all of the Mac's cases, and the service against a pretend phone) | not yet | |
 | Flashlight without the camera | yes | yes | `features/flashlight.rs` | yes | not yet | |
 | Ring phone | yes | yes | `ui/home.rs`, `session.rs` | | not yet | Not in TESTING.md yet |
-| Calls (ringing / off-hook, answer / end) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model) | not yet | |
+| Calls (ringing / off-hook, answer / end, who calls) | yes (opt-in on the phone) | yes (opt-in on the phone; a switch here turns the alerts off) | `features/calls.rs`, `toasts.rs`, `tray.rs` | yes (call model, name) | with a pretend phone on Fedora, 2026-12-29 | |
 
 ## 3. scrcpy features
 
@@ -69,6 +71,7 @@ Columns:
 | Mirror options: largest size, Auto FPS, rotation lock, Flex Display, Always on Top, Borderless | yes | yes; Always on Top on Hyprland and X11 | `scrcpy_ui/mirror_prefs.rs`, `mirror/window_rows.rs` | yes | not yet | Other Wayland desktops let no app stay on top: the row says so |
 | The phone's panel dark while mirroring, and lit again at every end (also after a crash or a lost phone) | yes | yes | `conduit-scrcpy::{panel,screen_power}`, `mirror/panel.rs` | yes | not yet | |
 | A phone whose video chip fails gets Android's own encoder, remembered for a month | yes | yes, inside the app and in scrcpy's own windows (App Windows, camera, PC Mode) | `conduit-scrcpy::{encoder,session}`, `conduit-mirror::encoder`, `embed/host.rs` | yes (with a stand-in for scrcpy) | not yet | A recording in a scrcpy window does not begin again: open the Mirror once first |
+| A page that hides its picture is explained (Android 12 and newer) | yes | yes, in Conduit's own full view | `mirror/double_tap.rs`, `conduit-scrcpy::shell::front` | yes | the script on simulated Android 9 to 17, 2026-12-29 | |
 | Double-tap at home darkens only the panel (every brand in the picture; on the glass vivo, others are opened again if they ask for no PIN) | yes | yes, in Conduit's own full view | `mirror/double_tap.rs`, `mirror/front.rs`, `embed/double_click.rs`, `conduit-scrcpy::{double_tap,front}` | yes | not yet | A window of the distribution's scrcpy keeps the phone's own gesture |
 | Camera shape (aspect ratio) | yes | yes, also inside the app | `scrcpy_ui/camera_aspect.rs`, `mirror/shaped_camera.rs` | yes | not yet | With a shape chosen, scrcpy's server sends the picture instead of the phone app |
 | Runtime rotation | patched bundled scrcpy | yes: Conduit's own mirror follows the phone's new size | `conduit-mirror::{queue,media}`, `embed/` | the input side | Galaxy J6 on Fedora, 2026-12-26 | Windows opened with the distribution's scrcpy only turn as that version does |

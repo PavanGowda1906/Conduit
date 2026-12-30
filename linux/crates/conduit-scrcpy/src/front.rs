@@ -11,6 +11,8 @@ pub enum PhoneFront {
     Home,
     /// An app or the shade.
     Other,
+    /// An app that keeps its page off every other screen, as banks do. Android up to 11 shows it to the view anyway.
+    Hidden,
     /// The lock screen, and it wants the PIN, password or pattern.
     AsksForPin,
     Asleep,
@@ -24,6 +26,7 @@ impl PhoneFront {
         match line {
             "HOME" => Some(PhoneFront::Home),
             "AWAY" => Some(PhoneFront::Other),
+            "HIDDEN" => Some(PhoneFront::Hidden),
             "LOCKED" => Some(PhoneFront::AsksForPin),
             "ASLEEP" => Some(PhoneFront::Asleep),
             "SLEPT" => Some(PhoneFront::LockedByHome),
@@ -44,6 +47,8 @@ pub fn is_open_again(answer: &str) -> bool {
 pub const ASLEEP: &str = "Your phone is asleep. Click its picture to wake it.";
 pub const PIN: &str = "The phone wants its PIN or password. Type it here and press Enter. The picture may stay black meanwhile: newer \
                        phones hide that page.";
+pub const HIDDEN: &str = "This app hides its page. Its picture stays black here, as the app wants it. Clicks and typing still arrive. To \
+                          read the page, look at the phone.";
 pub const LOCKED: &str = "The phone's home screen locked it. Click the picture to wake it.";
 /// The first time.
 pub const LOCKED_AND_WHY: &str = "The phone's home screen locked it. Click the picture to wake it. To darken only the screen, switch off \
@@ -55,10 +60,10 @@ mod tests {
 
     #[test]
     fn what_the_phone_says() {
-        let all = ["HOME", "AWAY", "LOCKED", "ASLEEP", "SLEPT", "HOMER", ""].map(PhoneFront::parse);
-        use PhoneFront::{Asleep, AsksForPin, Home, LockedByHome, Other};
-        assert_eq!(all, [Some(Home), Some(Other), Some(AsksForPin), Some(Asleep), Some(LockedByHome), None, None]);
-        assert!(Asleep.is_asleep() && LockedByHome.is_asleep() && ![Home, Other, AsksForPin].iter().any(|f| f.is_asleep()));
+        let all = ["HOME", "AWAY", "HIDDEN", "LOCKED", "ASLEEP", "SLEPT", "HOMER", ""].map(PhoneFront::parse);
+        use PhoneFront::{Asleep, AsksForPin, Hidden, Home, LockedByHome, Other};
+        assert_eq!(all, [Some(Home), Some(Other), Some(Hidden), Some(AsksForPin), Some(Asleep), Some(LockedByHome), None, None]);
+        assert!(Asleep.is_asleep() && LockedByHome.is_asleep() && ![Home, Other, Hidden, AsksForPin].iter().any(|f| f.is_asleep()));
         assert!(is_open_again("OPEN\n") && !is_open_again(""));
     }
 }

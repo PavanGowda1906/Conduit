@@ -32,6 +32,7 @@ use conduit_protocol::{
     TelemetrySnapshot, CAP_PLAYER, HEADER_LEN, METHOD_SYS_HELLO, METHOD_SYS_LAN,
 };
 use conduit_protocol::apps_camera::{encode_app_list, METHOD_APPS_LIST};
+use conduit_protocol::handoff::{decode_screenshot_watch, METHOD_HANDOFF_SET_SCREENSHOT_WATCH};
 use conduit_protocol::player::{METHOD_PLAYER_COMMAND, METHOD_PLAYER_GET};
 use conduit_vfs::memory::MemoryVfs;
 use conduit_vfs::{VfsBackend, VfsError};
@@ -67,6 +68,8 @@ pub struct PhoneState {
     pub apps: Option<Vec<AppEntry>>,
     pub lan: Option<LanStatus>,
     pub is_ringing: bool,
+    /// Asked to tell of new photos and screenshots.
+    pub tells_pictures: bool,
     /// How long the phone takes for each piece of a file.
     pub read_delay: Duration,
     /// `(key, text)` of every `notif.reply`, in order.
@@ -188,6 +191,14 @@ impl MockPhone {
         lock(&self.shared.state).methods.iter().filter(|m| m.as_str() == method).count()
     }
 
+    /// It leaves the phone, as when a call ends.
+    pub fn take_back_notification(&self, r: &NotificationRecord) {
+        lock(&self.shared.state).notifications.retain(|n| n.key != r.key);
+        if let Ok(p) = NotificationPushEvent::Removed(r.reference()).to_push() {
+            self.push(p);
+        }
+    }
+
     /// Posts a notification: stored (so later `notif.list` calls see it) and pushed as
     /// `notif.added` to every live session.
     pub fn post_notification(&self, r: NotificationRecord) {
@@ -258,12 +269,24 @@ pub fn chat_notification(id: i32, title: &str, text: &str) -> NotificationRecord
         is_media: false,
         is_silent: false,
         is_alerting: true,
+        is_call: false,
         title: title.into(),
         text: text.into(),
         actions: vec![
             conduit_protocol::NotificationAction { index: 0, title: "Reply".into(), has_reply: true },
             conduit_protocol::NotificationAction { index: 1, title: "Mark as read".into(), has_reply: false },
         ],
+    }
+}
+
+/// The alert of the phone's own call app while `caller` rings.
+pub fn call_notification(caller: &str) -> NotificationRecord {
+    NotificationRecord {
+        package: "com.example.calls".into(),
+        app_label: "Phone".into(),
+        is_ongoing: true,
+        is_call: true,
+        ..chat_notification(900, caller, "Incoming call")
     }
 }
 
@@ -529,6 +552,10 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             }
             .encode()
             .map_err(bad)?
+        }
+        METHOD_HANDOFF_SET_SCREENSHOT_WATCH => {
+            lock(&shared.state).tells_pictures = decode_screenshot_watch(b).map_err(bad)?;
+            Vec::new()
         }
         METHOD_RING_START | METHOD_RING_STOP => {
             let is_ringing = req.method == METHOD_RING_START;

@@ -103,6 +103,8 @@ pub struct TrayStatus {
     /// The phone is ringing ("Ring phone"): the Ring entry reads "Stop ringing".
     pub ringing: bool,
     pub call: TrayCall,
+    /// Who is on the phone, if its own alert says so and it may be shown.
+    pub caller: Option<String>,
     /// The phone controls this computer, or sees its screen.
     pub controlled: bool,
     /// The other paired phones: peer id, and the label with its state (`Work · Nearby`).
@@ -203,10 +205,12 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
     if let Some(rec) = &s.recording_line {
         rows.push(row(rec, Some(TrayCommand::StopRecording), true));
     }
+    let who = s.caller.as_ref().map(|c| format!(" · {c}")).unwrap_or_default();
     match s.call {
         TrayCall::None => {}
         TrayCall::Ringing { incoming, can_control } => {
-            rows.push(row(if incoming { "Incoming call" } else { "Calling…" }, None, false));
+            let calling = if who.is_empty() { "Calling…".to_owned() } else { format!("Calling{who}") };
+            rows.push(row(&if incoming { format!("Incoming call{who}") } else { calling }, None, false));
             if incoming && can_control {
                 rows.push(row("Answer", Some(TrayCommand::AnswerCall), true));
             }
@@ -215,7 +219,7 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
             }
         }
         TrayCall::Ongoing { can_control } => {
-            rows.push(row("On a call", None, false));
+            rows.push(row(&format!("On a call{who}"), None, false));
             if can_control {
                 rows.push(row("End call", Some(TrayCommand::EndCall), true));
             }
@@ -645,6 +649,8 @@ mod tests {
         let incoming = TrayStatus { call: TrayCall::Ringing { incoming: true, can_control: true }, ..base.clone() };
         let labels: Vec<String> = menu_rows(&incoming).into_iter().map(|r| r.label).collect();
         assert_eq!(&labels[1..4], ["Incoming call", "Answer", "Decline"]);
+        let named = TrayStatus { caller: Some("Ana".into()), ..incoming };
+        assert_eq!(menu_rows(&named)[1].label, "Incoming call · Ana");
         let ongoing = TrayStatus { call: TrayCall::Ongoing { can_control: false }, ..base.clone() };
         let rows = menu_rows(&ongoing);
         assert_eq!(rows[1].label, "On a call");
