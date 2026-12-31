@@ -103,12 +103,13 @@ class _Tile extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     Widget bar(double w, double h) => Container(width: w, height: h, decoration: ShapeDecoration(color: p.surfaceContainerHighest, shape: const StadiumBorder()));
+    // At least 128 px; larger text (up to 200%) grows the tile instead of clipping it.
     return Container(
-      height: 128,
+      constraints: const BoxConstraints(minHeight: 128),
       padding: const EdgeInsets.all(16),
       decoration: surfaceDecoration(context, base: p.surfaceContainerHigh, radius: 24),
       child: skeleton
-          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [bar(32, 32), const Spacer(), bar(72, 18), const SizedBox(height: 8), bar(110, 12)])
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [bar(32, 32), const SizedBox(height: 18), bar(72, 18), const SizedBox(height: 8), bar(110, 12)])
           : Semantics(
               container: true,
               label: '$label: $value, $detail',
@@ -119,7 +120,7 @@ class _Tile extends StatelessWidget {
                   const SizedBox(width: 8),
                   Text(label, style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant)),
                 ]),
-                const Spacer(),
+                const SizedBox(height: 14),
                 Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: PixelType.numeric(22, weight: 600).copyWith(color: p.onSurface)),
                 const SizedBox(height: 2),
                 Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis, style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant)),

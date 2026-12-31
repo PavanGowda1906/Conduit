@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart' hide ClipboardStatus;
 
 import '../../../bridge/conduit_api.dart';
 import '../../../core/conduit_env.dart';
+import '../../windows_exclusive/windows_integration_settings.dart';
 import '../settings_widgets.dart';
 
 class GeneralSection extends StatelessWidget {
@@ -76,6 +77,9 @@ class GeneralSection extends StatelessWidget {
               onChanged: (_) {},
             ),
           ]),
+          const SizedBox(height: 16),
+          // Send to phone in Explorer, the Share sheet, jump list, taskbar badge, phone drive (honest while off).
+          const WindowsIntegrationSettings(),
         ]);
       },
     );

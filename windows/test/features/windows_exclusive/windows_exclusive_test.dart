@@ -29,7 +29,9 @@ void main() {
     expect(find.text('report.pdf'), findsOneWidget);
     expect(find.text('beach day.jpg'), findsOneWidget);
     expect(find.textContaining(r'C:\'), findsNothing);
-    expect(find.textContaining('Sam'), findsNothing);
+    for (final folder in ['Documents', 'Pictures', r'Sam\']) {
+      expect(find.textContaining(folder), findsNothing, reason: 'only basenames, never folders from the path');
+    }
     expect(callsTo(h, 'respondToIncomingShellFiles'), 0);
     expect(callsTo(h, 'enqueueUpload'), 0);
   });
