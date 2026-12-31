@@ -1,0 +1,34 @@
+# Inherited from the old Windows port (4399823): files that still import generated Rust code
+# (lib/src/rust/**, package:rust_lib_conduit_windows, dart:ffi) and wait to be moved onto ConduitApi in B1-B9.
+# This list may only shrink and must be empty by B9 (M6). test/bridge/boundary_test.dart enforces it.
+app/app_catalog.dart
+app/clipboard_controller.dart
+app/controller.dart
+app/env.dart
+app/files_store.dart
+app/handoff_controller.dart
+app/incoming_controller.dart
+app/notification_store.dart
+app/settings_store.dart
+app/telemetry_store.dart
+app/theme_store.dart
+app/tray_controller.dart
+main.dart
+pcmode/host/pcmode_host.dart
+pcmode/pc_mode_services.dart
+pcmode/pc_mode_taskbar_controller.dart
+scrcpy/camera_controller.dart
+scrcpy/wireless_scrcpy.dart
+shortcuts/shortcut_dispatcher.dart
+toasts/toast_host.dart
+toasts/toast_process.dart
+toasts/toast_protocol.dart
+ui/dialogs/pair_dialog.dart
+ui/screens/alerts_screen.dart
+ui/screens/apps/app_card.dart
+ui/screens/apps_screen.dart
+ui/screens/files/files_sheets.dart
+ui/screens/files_screen.dart
+ui/screens/home_screen.dart
+ui/screens/settings_screen.dart
+ui/shell/nav_pill.dart
