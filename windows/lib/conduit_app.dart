@@ -1,0 +1,67 @@
+// The app on the Bridge Contract: palette and look from AppSettings, then the workspace shell. Booted by
+// main.dart through createConduitApi() (the fake with CONDUIT_FAKE=<scenario>, RustConduitApi after A3).
+
+import 'package:flutter/widgets.dart' hide ClipboardStatus;
+import 'package:material_ui/material_ui.dart' show MaterialApp, ThemeData, ColorScheme, Material, MaterialType;
+
+import 'core/conduit_env.dart';
+import 'design/look.dart';
+import 'shell/conduit_shell.dart';
+import 'shell/window_controls.dart';
+import 'theme/motion.dart';
+import 'theme/pixel_theme.dart';
+import 'theme/typography.dart';
+
+class ConduitApp extends StatelessWidget {
+  const ConduitApp({super.key, required this.env, this.controls = const NoWindowControls(), this.hooks});
+
+  final ConduitEnv env;
+  final WindowControls controls;
+  final ShellHooks? hooks;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConduitScope(
+      env: env,
+      child: ListenableBuilder(
+        listenable: env.settings,
+        builder: (context, _) {
+          final a = env.currentSettings.appearance;
+          final palette = paletteFor(a, platformBrightness: MediaQueryData.fromView(View.of(context)).platformBrightness);
+          final media = MediaQueryData.fromView(View.of(context));
+          final reduceMotion = a.reduceMotion || media.disableAnimations;
+          PixelMotion.reduceMotion = reduceMotion;
+          final look = LookData(
+            look: a.look,
+            tint: a.glassTint,
+            // Windows "Transparency effects" off and High Contrast both arrive as highContrast.
+            reduceTransparency: media.highContrast,
+            reduceMotion: reduceMotion,
+            compact: a.compact,
+          );
+          return MaterialApp(
+            title: 'Conduit',
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              brightness: palette.isDark ? Brightness.dark : Brightness.light,
+              colorScheme: ColorScheme.fromSeed(seedColor: palette.primaryContainer, brightness: palette.isDark ? Brightness.dark : Brightness.light),
+              fontFamily: 'PlusJakartaSans',
+              scaffoldBackgroundColor: palette.surface,
+            ),
+            builder: (context, child) => Look(
+              data: look,
+              child: AnimatedPixelTheme(
+                palette: palette,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: DefaultTextStyle(style: PixelType.bodyMedium.copyWith(color: palette.onSurface), child: child!),
+                ),
+              ),
+            ),
+            home: ConduitShell(controls: controls, hooks: hooks),
+          );
+        },
+      ),
+    );
+  }
+}

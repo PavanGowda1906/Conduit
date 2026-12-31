@@ -201,6 +201,7 @@ class PixelSegmentedButtons<T> extends StatelessWidget {
           duration: spring.duration,
           curve: spring.curve,
           height: height,
+          width: fillWidth ? double.infinity : null,
           padding: EdgeInsets.symmetric(horizontal: fillWidth ? 8 : 14),
           decoration: ShapeDecoration(color: active ? p.primaryContainer : const Color(0x00000000), shape: const StadiumBorder()),
           child: Row(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.center, children: [

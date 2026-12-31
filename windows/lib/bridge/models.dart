@@ -1468,6 +1468,9 @@ class FocusState extends ContractValue {
 
 enum AppLook { pixel, liquidGlass }
 
+/// Light, dark or follow Windows (X1, 2026-12-31). Terminal and user themes keep their own darkness.
+enum ColorMode { system, light, dark }
+
 /// What overlay alerts do while Windows is in Focus / quiet hours / presentation / full screen (W-P3-09).
 enum FocusBehavior { deliver, queue, suppress }
 
@@ -1605,12 +1608,20 @@ class ShellSettings extends ContractValue {
 }
 
 class AppearanceSettings extends ContractValue {
-  const AppearanceSettings({this.look = AppLook.pixel, this.themeId, this.reduceMotion = false, this.compact = false});
+  const AppearanceSettings({this.look = AppLook.pixel, this.themeId, this.reduceMotion = false, this.compact = false, this.colorMode = ColorMode.dark, this.glassTint = 0.5});
 
   final AppLook look;
+
+  /// `monet:<preset>` (pixel_blue, sage, terracotta, lavender, monochrome), `terminal:<name>` or `custom:<file>`.
   final String? themeId;
   final bool reduceMotion;
   final bool compact;
+
+  /// X1 2026-12-31, add-only. Dark by default, like the Mac app.
+  final ColorMode colorMode;
+
+  /// X1 2026-12-31, add-only. Liquid Glass slider: 0 = Clear, 1 = Tinted. Ignored by the Pixel look.
+  final double glassTint;
 
   AppearanceSettings apply(AppearanceSettingsPatch? p) => p == null
       ? this
@@ -1619,10 +1630,12 @@ class AppearanceSettings extends ContractValue {
           themeId: p.themeId ?? themeId,
           reduceMotion: p.reduceMotion ?? reduceMotion,
           compact: p.compact ?? compact,
+          colorMode: p.colorMode ?? colorMode,
+          glassTint: (p.glassTint ?? glassTint).clamp(0.0, 1.0),
         );
 
   @override
-  List<Object?> get props => [look, themeId, reduceMotion, compact];
+  List<Object?> get props => [look, themeId, reduceMotion, compact, colorMode, glassTint];
 }
 
 class AdvancedSettings extends ContractValue {
@@ -1773,15 +1786,17 @@ class ShellSettingsPatch extends ContractValue {
 }
 
 class AppearanceSettingsPatch extends ContractValue {
-  const AppearanceSettingsPatch({this.look, this.themeId, this.reduceMotion, this.compact});
+  const AppearanceSettingsPatch({this.look, this.themeId, this.reduceMotion, this.compact, this.colorMode, this.glassTint});
 
   final AppLook? look;
   final String? themeId;
   final bool? reduceMotion;
   final bool? compact;
+  final ColorMode? colorMode;
+  final double? glassTint;
 
   @override
-  List<Object?> get props => [look, themeId, reduceMotion, compact];
+  List<Object?> get props => [look, themeId, reduceMotion, compact, colorMode, glassTint];
 }
 
 class AdvancedSettingsPatch extends ContractValue {

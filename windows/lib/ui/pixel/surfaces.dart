@@ -2,6 +2,7 @@
 
 import 'package:flutter/widgets.dart';
 
+import '../../design/look.dart';
 import '../../theme/pixel_icon.dart';
 import '../../theme/pixel_theme.dart';
 import '../../theme/typography.dart';
@@ -23,7 +24,8 @@ class PixelCard extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: EdgeInsets.all(padding),
-      decoration: ShapeDecoration(color: color ?? context.palette.surfaceContainerHigh, shape: squircle(radius)),
+      // Pixel: the opaque card. Liquid Glass: the same card as a glass surface (design/look.dart).
+      decoration: surfaceDecoration(context, base: color ?? context.palette.surfaceContainerHigh, radius: radius),
       child: Align(alignment: AlignmentDirectional.topStart, child: child),
     );
   }
@@ -104,7 +106,7 @@ class _PixelGroupRowState extends State<PixelGroupRow> {
         duration: const Duration(milliseconds: 112),
         builder: (context, c, child) => Container(
           padding: widget.padding,
-          decoration: BoxDecoration(color: c, borderRadius: widget.position.radius),
+          decoration: BoxDecoration(color: context.look.glass ? c?.withValues(alpha: context.look.glassOpacity) : c, borderRadius: widget.position.radius),
           child: child,
         ),
         child: widget.child,
