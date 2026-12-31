@@ -1001,6 +1001,12 @@ class FakeConduitApi implements ConduitApi {
   Stream<WirelessScrcpyStatus> get wirelessScrcpy => _wireless.stream;
 
   @override
+  Future<WirelessScrcpyStatus> wirelessScrcpyStatus() async {
+    _enter('wirelessScrcpyStatus');
+    return _w.wireless;
+  }
+
+  @override
   Future<void> armWirelessAdb() async {
     _enter('armWirelessAdb');
     _requireOnline();
@@ -1052,6 +1058,12 @@ class FakeConduitApi implements ConduitApi {
 
   @override
   Stream<List<AppWindowInfo>> get appWindows => _appWindows.stream;
+
+  @override
+  Future<List<AppWindowInfo>> appWindowsSnapshot() async {
+    _enter('appWindowsSnapshot');
+    return List<AppWindowInfo>.unmodifiable(_w.appWindows);
+  }
 
   @override
   Future<void> openAppWindow(String packageName) async {

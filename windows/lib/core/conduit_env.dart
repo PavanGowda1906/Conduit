@@ -33,11 +33,11 @@ class ConduitEnv extends ChangeNotifier {
   late final mirror = LiveValue<MirrorState>(api.mirror, api.mirrorSnapshot);
   late final camera = LiveValue<MirrorState>(api.camera, api.cameraSnapshot);
   late final pcMode = LiveValue<PcModeState>(api.pcMode, api.pcModeSnapshot);
-  late final appWindows = LiveValue<List<AppWindowInfo>>(api.appWindows, () async => const <AppWindowInfo>[]);
+  late final appWindows = LiveValue<List<AppWindowInfo>>(api.appWindows, api.appWindowsSnapshot);
   late final deviceLevels = LiveValue<DeviceLevels>(api.deviceLevels, api.deviceLevelsSnapshot);
   late final remotePc = LiveValue<RemotePcState>(api.remotePc, api.remotePcSnapshot);
   late final surfaces = LiveValue<List<SurfaceInfo>>(api.surfaces, api.listSurfaces);
-  late final wirelessScrcpy = LiveValue<WirelessScrcpyStatus>(api.wirelessScrcpy, () async => const WirelessScrcpyStatus(state: WirelessScrcpyState.probing));
+  late final wirelessScrcpy = LiveValue<WirelessScrcpyStatus>(api.wirelessScrcpy, api.wirelessScrcpyStatus);
   late final ble = LiveValue<BleStatus>(api.ble, api.bleStatus);
   late final power = LiveValue<PowerState>(api.power, api.powerSnapshot);
   late final focus = LiveValue<FocusState>(api.focus, api.focusSnapshot);

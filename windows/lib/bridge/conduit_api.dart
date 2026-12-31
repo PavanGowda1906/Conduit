@@ -192,6 +192,9 @@ abstract interface class ConduitApi {
 
   Stream<WirelessScrcpyStatus> get wirelessScrcpy;
 
+  /// Current wireless scrcpy state (X1 2026-12-31: the stream had no snapshot).
+  Future<WirelessScrcpyStatus> wirelessScrcpyStatus();
+
   /// Arms adbd on the shared port 5555 through the encrypted bridge (never `adb connect <ip>:5555`).
   Future<void> armWirelessAdb();
 
@@ -203,6 +206,9 @@ abstract interface class ConduitApi {
   Future<void> stopPcMode();
 
   Stream<List<AppWindowInfo>> get appWindows;
+
+  /// Current app windows (X1 2026-12-31: the stream had no snapshot).
+  Future<List<AppWindowInfo>> appWindowsSnapshot();
   Future<void> openAppWindow(String packageName);
   Future<void> closeAppWindow(String windowId);
   Future<void> focusAppWindow(String windowId);
