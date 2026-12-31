@@ -29,13 +29,51 @@ It has no Flutter dependency, so its tests run without a Flutter build.
 | `crash` | keeps memory out of crash reports | A4: call it first thing at start |
 | `names` | safe names for files from the phone, same rules as `windows_safety.dart` | A9 |
 | `companion` | the bundled phone app, SHA-256 checked | A8: bundle it |
-| `discovery` | mDNS `_conduit._tcp`, ordering of addresses | A2 |
-| `gateway`, `lan` | Wi-Fi gateways, interfaces for QR pairing | A2 |
+| `adapters` | the PC's network adapters, which are real, and which cable may be used | A3: `networkAdapters`, cable setting |
+| `discovery` | recognises the paired phones' mDNS adverts; the one list of addresses to dial | A3: names for the sources |
+| `upstream` | finds the phone when it is the internet source of this PC's router | A3: run it while disconnected |
+| `ble` | asks the phone for its addresses over Bluetooth LE | A3: `BleStatus` |
+| `gateway`, `lan` | Wi-Fi gateways, interfaces for QR pairing | |
 | `hotkeys`, `window`, `winmgmt` | global hotkeys, window styles, other programs' windows, monitors | A4, A6 |
 | `host` | this PC's display name, sent to the phone when pairing | |
 
-To come: BLE and cable binding (A2), tray, single instance, overlay host, power and focus
+To come: tray, single instance, overlay host, power and focus
 (A4), `scrcpy` (A5), `pcmode` (A6), `remote_pc` (A7), CLI and diagnostics (A8).
+
+## Finding the phone
+
+The addresses are dialled in this order, each once. An address only says where to try: the paired handshake decides
+whether it is the phone.
+
+| Source | How | Kept when |
+|---|---|---|
+| mDNS | the phone advertises `_conduit._tcp` with a tag that changes every 15 minutes; `conduit-protocol` recognises it for every paired phone (older phone apps send a plain id) | on one of the PC's own networks |
+| Reported | the phone says so itself while connected (`sys.lan`) | same |
+| Last address | saved with the pairing | same, and no other paired phone was seen there |
+| Gateway | the PC is on the phone's hotspot | same |
+| Bluetooth | the phone answers a fresh challenge, sealed with the pairing key | private IPv4 |
+| Behind the router | ICMP echoes with TTL 2 to 4 toward 192.0.2.1 (documentation only), 8 fixed bytes each | private IPv4 before the first public hop; not when it may be another paired phone |
+
+- **mDNS and the firewall.** The PC only listens, on all networks (`mdns-sd` opens UDP 5353), and never advertises.
+  Windows Firewall may ask the first time. After "Cancel" adverts may not arrive; the other sources still work.
+- **Router probes** need no administrator rights. None is sent while Windows sends its traffic through a VPN or a
+  virtual adapter. They can reach the provider's first routers.
+- **Network cable.** Only real Ethernet hardware counts, by what the driver says, not by name: Hyper-V, WSL, VPN,
+  Bluetooth and mobile broadband adapters are never offered. A cable is chosen by itself when Windows prefers it, when
+  there is no Wi-Fi, or when it leads to the same router as the Wi-Fi. A Hyper-V *external* switch takes over the real
+  cable's address, so that cable is not offered.
+- **Bluetooth** needs an adapter with Bluetooth LE that is switched on. Conduit does not switch it on and does not pair
+  the phone in Windows' settings. It listens 10 s at a time with pauses of 5 to 60 s, and asks a phone that is near but
+  not reachable less and less often, up to every 10 minutes.
+
+**Not tried yet:** anything with a phone (mDNS, Bluetooth, behind a router), a real network cable, a router that answers
+the probes, and what Windows Firewall does after "Cancel".
+
+The checks that look at the PC itself are ignored by default and print counts only, never names or addresses:
+
+```powershell
+cargo test --manifest-path windows/rust/host/Cargo.toml --lib live_ -- --ignored --nocapture --skip live_first_call
+```
 
 ## Commands
 
