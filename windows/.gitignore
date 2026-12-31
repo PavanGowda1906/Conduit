@@ -53,3 +53,6 @@ app.*.map.json
 
 # scrcpy Windows release fetched by scripts/fetch-scrcpy-windows.ps1 (binaries, not committed)
 /windows/scrcpy/
+
+# The Android app a build can bring along (binary, not committed)
+companion.apk

@@ -71,6 +71,16 @@ powershell -ExecutionPolicy Bypass -File windows\scripts\phone-serial.ps1 -SelfT
 cd windows; flutter analyze; flutter test                                 # the UI, no Rust and no phone needed
 ```
 
+The clipboard test uses a private clipboard, and the Credential Manager test makes one entry with made-up values and
+removes it. One test needs a real adb and is ignored by default. It starts an adb server of its own that sees no devices:
+
+```powershell
+$env:ANDROID_ADB_SERVER_PORT=5099; $env:ADB_USB=0; $env:ADB_MDNS=0
+cargo test --manifest-path windows/rust/host/Cargo.toml --lib live_first_call -- --ignored --nocapture
+```
+
+Close that window afterwards, so nothing else uses these settings.
+
 Without `--workspace`, the second command tests the bridge crate only and skips `conduit_host`.
 
 ## Build the zip and the installer
@@ -83,6 +93,18 @@ powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Zip [-Instal
 It runs the tests, downloads scrcpy, builds the release app and writes `build\dist\Conduit-Windows-<version>-x64.zip`
 (portable) and `Conduit-Setup-<version>.exe` (per user, no admin rights). Both are **unsigned** for now: SmartScreen warns
 on first run.
+
+### The phone app (optional)
+
+A build can bring the Android app along: `companion.apk` and `companion.json` in a folder `companion` next to the program.
+Without them Conduit simply has none to offer. Build the APK in `android/` (JDK 17 and the Android SDK) with
+`gradlew :app:assembleOptimized`, copy `app/build/outputs/apk/optimized/app-optimized.apk`, and write:
+
+```json
+{"version": "<versionName>", "sha256": "<Get-FileHash companion.apk>"}
+```
+
+Conduit refuses the APK when the hash differs. Never commit the APK.
 
 ### scrcpy (Mirror and Camera)
 

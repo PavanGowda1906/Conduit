@@ -20,7 +20,7 @@ The living status page of the Windows port. Platform rows belong to Track A (Man
 | W-P0-03 | Root and Windows docs, ignore rules | done | A0 |
 | W-P0-04 | Audit, Windows CI | in progress: the `windows-rust` bridge step and the `windows` job stay red until A3 compiles | A0, A3 |
 | W-P0-05 | `check-toolchain.ps1`, `phone-serial.ps1`, clean-machine steps | done | A0 |
-| W-P1-02/03/10 | Credentials, clipboard, prefs, adb, processes, logs | todo | A1 |
+| W-P1-02/03/10 | Credentials, clipboard, prefs, adb, processes, logs | done in `conduit_host`; the app uses it from A3 | A1 |
 | W-P2-03/04 | mDNS, adapters, gateway, cable binding, BLE | todo | A2 |
 | W-P1-01..06, 11, 12, W-P2-01/02/05/06 | Bridge v1 and `RustConduitApi` | todo | A3 |
 | W-P1-09 | Tray, hotkeys, single instance, overlay host | todo | A4 |
@@ -117,7 +117,7 @@ Toolchain: Rust 1.101.0 (MSVC), Visual Studio 2022 Build Tools, Flutter 3.50.1, 
 | `phone-serial.ps1 -SelfTest` | 21 passed |
 | `check-toolchain.ps1` | 13 pass, 2 warn (Inno Setup, scrcpy bundle), 0 fail |
 | `cargo test --workspace` (shared core) | 535 passed, 1 ignored (531 passed and 3 failed before the fixes below) |
-| `conduit_host` tests | 18 passed |
+| `conduit_host` tests | 18 passed; after A1: 44 passed, 1 ignored (needs adb; passed by hand with a server of its own) |
 | `conduit_host` check for MSVC | compiles |
 | Bridge crate (`windows/rust`) | **does not compile**: `RouteListener`, `StateListener`, `RouteSubscription` are gone from `conduit-ffi` (first job of A3) |
 | `build-windows.ps1 -Zip`, smoke run of the inherited app | not run: the bridge has to compile first (A3) |
