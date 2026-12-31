@@ -86,10 +86,10 @@ real phone; say which versions and brands were not tried.
     it, while the Mac reaches the internet through the phone (its hotspot, or a router the phone Ethernet-tethers:
     the phone is then hop 2). Wireless scrcpy arms the shared 5555 itself, so there is no Shizuku port to restore.
 12. **Git.** Never commit, push, amend, rebase, reset or switch branches without explicit user approval. This
-    checkout is a **git worktree** (branch `ui/pixelos-expressive`); sibling worktrees (`conduit-v2` = `master`,
+    checkout is a **git worktree** (branch `opt/audit-sweep`); sibling worktrees (`conduit-v2` = `master`,
     `conduit-v2-backend`, `conduit-v2-liquid`) must not be touched.
 
-## Build, test, run (counts verified 2026-12-30 on `opt/audit-sweep`)
+## Build, test, run (counts verified 2026-12-31 on `opt/audit-sweep`)
 
 Gates before reporting any code change as done: Rust tests, Android tests, Swift tests, and an unsigned Xcode
 build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assembleDebug`) + FFI + xcodebuild +
@@ -105,7 +105,7 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 1135 tests: 1042 Swift Testing + 93 XCTest
+swift test --package-path macos                         # 1148 tests: 1055 Swift Testing + 93 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched

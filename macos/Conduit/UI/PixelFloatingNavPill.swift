@@ -123,13 +123,15 @@ private struct PixelNavDestination: View {
             Text(badgeCount > 99 ? "99+" : "\(badgeCount)")
                 .font(PixelTypography.numeric(10, weight: .bold))
                 .pixelNumericTransition(value: badgeCount)
-                .foregroundStyle(palette.onPrimary)
-                .padding(.horizontal, 5)
-                .frame(minWidth: 18, minHeight: 18)
-                .background(palette.primary, in: Capsule())
-                .overlay(Capsule().strokeBorder(glass?.theme.surfaceContainerHigh ?? palette.surfaceContainerHigh, lineWidth: 1.5))
+                .foregroundStyle(isSelected ? palette.strong.color : palette.onPrimary)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 15, minHeight: 15)
+                .background(isSelected ? palette.strong.text : palette.primary, in: Capsule())
+                // A gap around it, in the colour of what is behind.
+                .padding(1.5)
+                .background(isSelected ? palette.strong.color : glass?.theme.surfaceContainerHigh ?? palette.surfaceContainerHigh, in: Capsule())
                 .fixedSize()
-                .offset(x: 9, y: -8)
+                .offset(x: 7, y: -7)
                 .transition(PixelMotion.pop(0.2))
         }
     }
@@ -153,7 +155,7 @@ struct PixelCompanionStatusPill: View {
         // Battery presence comes with the app-wide store change; the level only re-renders the
         // label below (Task 11).
         let hasBattery = isActive && env.telemetry.battery != nil
-        let label = isActive ? env.linkWay.name : isConnecting ? "Connecting…" : "Not connected"
+        let label = isActive ? env.linkWay.name : isConnecting ? "Connecting…" : env.homePage == .loading ? "One moment…" : "Not connected"
         let icon = isActive ? env.linkWay.icon : "link_off"
 
         Button { isOpen.toggle() } label: {

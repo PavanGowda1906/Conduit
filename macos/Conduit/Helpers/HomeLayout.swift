@@ -55,6 +55,9 @@ public struct HomeArrangement: Equatable, Sendable {
 
     // MARK: Sizes the view uses
 
+    /// Three cards beside each other are so narrow that the clipboard's can't hold all its buttons and its words.
+    public static func isTight(width: Double) -> Bool { (width - 2 * tileSpacing) / 3 < 325 }
+
     public static let headerHeight = 68.0
     static let maxPlayerHeight = 252.0
     /// What the wide player's content needs.

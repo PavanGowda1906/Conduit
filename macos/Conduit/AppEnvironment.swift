@@ -50,6 +50,8 @@ final class AppEnvironment: ObservableObject {
     /// Not forwarded into `objectWillChange`: the output button observes it.
     let phoneSound: PhoneSoundController
     let callSound = CallSoundController()
+    /// Not forwarded into `objectWillChange`: its window observes it.
+    let callStarter = CallStarter()
     let theme: PixelThemeStore
     /// Now Playing's pictures. Not forwarded into `objectWillChange`: the card and the windows'
     /// ambient background observe it.
@@ -237,14 +239,22 @@ final class AppEnvironment: ObservableObject {
     /// Who is on the phone, as its own alert says. Nil without a call, for a hidden alert and under Privacy Blur.
     var caller: String? {
         guard !fileBrowser.privacyBlurEnabled, let call = telemetry.call, call.phase != .idle else { return nil }
-        return callerName(alerts: notifications.active.values.filter(\.isCall))
+        // Its alert may come later, or have no name for a number that was typed here.
+        return callerName(alerts: notifications.active.values.filter(\.isCall)) ?? (callStarter.own.isUp ? callStarter.own.number?.shown : nil)
     }
 
     /// Tells the sound of the call how the call stands. Without its place on this Mac nothing of it may run either.
     func followCall() {
+        callStarter.follow(callPhase, isIncoming: telemetry.call?.isIncoming ?? false)
         guard CallMenu.isWanted() else { return callSound.callChanged(.idle) }
         guard tunnel.state == .active, let call = telemetry.call else { return callSound.callChanged(nil) }
         callSound.callChanged(call.supported && call.permissionGranted && call.enabled ? .init(call.phase) : .idle)
+    }
+
+    /// Nil: the phone says nothing about its calls.
+    private var callPhase: CallMenu.Phase? {
+        guard tunnel.state == .active, let call = telemetry.call, call.supported, call.permissionGranted, call.enabled else { return nil }
+        return .init(call.phase)
     }
 
     /// Its name whether it is connected or not.
@@ -335,6 +345,47 @@ final class AppEnvironment: ObservableObject {
             isIdle: !isMirroring && !isMirrorOpening && !pcMode.isActive && !isCameraRunning && !screenRecording.isActive,
             scrcpyReachesPhone: streamRoute.isScrcpy, now: Date()) else { return }
         startMirror(ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+    }
+
+    // MARK: A phone whose screen is broken
+
+    private var brokenScreens = ChosenPhones(UserDefaults.standard.stringArray(forKey: DefaultsKey.brokenScreens.rawValue) ?? [])
+    private var mirrorForBrokenScreen = MirrorForBrokenScreen()
+
+    /// Of the phone in use.
+    var isScreenBroken: Bool { brokenScreens.contains(pairing.pairedPeerId) }
+
+    func setScreenBroken(_ on: Bool) {
+        guard let peer = pairing.pairedPeerId else { return }
+        keep(brokenScreens.keeping(pairing.phones.map(\.peerId)).setting(peer, on))
+        openMirrorForBrokenScreen()
+    }
+
+    func phoneMoved(_ old: String, to new: String) { keep(brokenScreens.moving(old, to: new)) }
+
+    private func keep(_ next: ChosenPhones) {
+        guard next != brokenScreens else { return }
+        objectWillChange.send()
+        brokenScreens = next
+        UserDefaults.standard.set(next.peers, forKey: DefaultsKey.brokenScreens.rawValue)
+    }
+
+    /// After every change of the app's state.
+    func openMirrorForBrokenScreen() {
+        guard mirrorForBrokenScreen.shouldOpen(
+            phone: isScreenBroken ? pairing.pairedPeerId : nil,
+            isIdle: !isMirroring && !isMirrorOpening && !pcMode.isActive && !isCameraRunning && !screenRecording.isActive,
+            isPrivate: fileBrowser.privacyBlurEnabled, scrcpyReachesPhone: streamRoute.isScrcpy, now: Date()) else { return }
+        startMirror(ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+    }
+
+    /// scrcpy ended by itself. `status`: 0 when the user closed its window.
+    func mirrorEnded(status: Int32) {
+        guard status != 0, let wait = mirrorForBrokenScreen.dropped(now: Date()) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            self?.openMirrorForBrokenScreen()
+        }
     }
 
     private var isStartingMirror = false { didSet { objectWillChange.send() } }

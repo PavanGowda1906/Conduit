@@ -642,13 +642,13 @@ private struct QuickSettingsToggle: View {
                     } else {
                         PixelIcon(icon, size: 18, isFilled: isOn)
                             .foregroundColor(isOn ? PcModeStyle.onActive
-                                : (hovering && isEnabled ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant))
+                                : (hovering && isEnabled || !isToggle ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant))
                     }
                 }
                 .frame(width: 40, height: 40)
                 Text(title)
                     .font(PcModeStyle.labelSm)
-                    .foregroundColor(isOn ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant)
+                    .foregroundColor(isOn || !isToggle ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

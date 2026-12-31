@@ -7,6 +7,7 @@
 pub mod activity;
 pub mod alerts;
 pub mod apps;
+pub mod call_sheet;
 pub mod commands;
 pub mod files;
 pub mod first_steps;

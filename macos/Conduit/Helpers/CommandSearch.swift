@@ -86,6 +86,10 @@ public struct SearchCommand: Identifiable, Equatable, Sendable {
         /// Another paired phone becomes the one in use.
         case phone(peerId: String)
         case connect, pairQr, pairCode, ring, sendToPhone, recentClips, whatsNew, quit
+        /// Asks for the number.
+        case callNumber
+        /// The same, with the number that was typed filled in.
+        case call(PhoneNumber)
     }
 
     public let act: Act
@@ -105,6 +109,7 @@ public struct SearchCommand: Identifiable, Equatable, Sendable {
         case .shortcut(let a): return a.rawValue
         case .settings(let p): return "settings." + p.rawValue
         case .phone(let id): return "phone." + id
+        case .call: return "call"
         default: return "\(act)"
         }
     }
@@ -182,6 +187,8 @@ public enum CommandSearch {
                           icon: "ring_volume", keywords: "find my phone the lost sound silence", isEnabled: now.isConnected),
             SearchCommand(.sendToPhone, title: "Send to phone", subtitle: "A link or a file",
                           icon: "upload_file", keywords: "share url upload push photo picture", isEnabled: now.isConnected),
+            SearchCommand(.callNumber, title: OwnCall.title, subtitle: "Or just type the number here", icon: "call",
+                          keywords: "dial telephone phone ring up", isEnabled: now.isConnected),
             SearchCommand(.recentClips, title: "Recent clips", subtitle: "What went over the clipboard in the last hour",
                           icon: "content_paste_search", keywords: "clipboard history copy paste push pull send get"),
             shortcut(.toggleClipboardSync, now.isClipboardSyncOn ? "Turn the shared clipboard off" : "Turn the shared clipboard on",
@@ -256,6 +263,11 @@ public enum CommandSearch {
     public static func results(_ query: String, in commands: [SearchCommand]) -> [SearchCommand] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return commands.filter { !$0.isQuiet } }
+        // Last: "5555" may be meant for something else.
+        let call = PhoneNumber(query).map { number in
+            SearchCommand(.call(number), title: "Call \(number.shown)", subtitle: OwnCall.detail, icon: "call",
+                          isEnabled: commands.contains { $0.act == .callNumber && $0.isEnabled })
+        }
         let whole = words.joined(separator: " ")
         func rank(_ c: SearchCommand) -> Int {
             let title = c.title.lowercased()
@@ -268,7 +280,7 @@ public enum CommandSearch {
             .filter { item in words.allSatisfy(item.element.haystack.contains) }
             .map { (rank($0.element), $0.offset, $0.element) }
             .sorted { ($0.0, $0.1) < ($1.0, $1.1) }
-            .map(\.2)
+            .map(\.2) + [call].compactMap { $0 }
     }
 
     /// The selection after an arrow key; it stops at both ends.

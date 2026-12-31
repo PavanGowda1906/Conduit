@@ -259,7 +259,7 @@ impl StatusInputs {
             return if self.user_disarmed && !self.needs_rearm() {
                 "Turn on Screen over Wi-Fi in Settings"
             } else {
-                "Turning on: keep Wireless debugging on in the phone's Developer options"
+                "Switch on Wireless debugging on the phone, or plug in the cable once"
             };
         }
         if self.needs_rearm() {
@@ -1719,7 +1719,7 @@ mod tests {
         assert_eq!(hint(&|s| s.switched_off = true), "Turn on Screen over Wi-Fi in Settings");
         assert_eq!(hint(&|s| s.busy = Some(Op::Arming)), "Turning on Screen over Wi-Fi…");
         let away = |s: &mut StatusInputs| (s.enabled, s.on_wifi, s.known_phone) = (true, true, true);
-        assert!(hint(&away).starts_with("Turning on: keep Wireless debugging on"));
+        assert_eq!(hint(&away), "Switch on Wireless debugging on the phone, or plug in the cable once");
         assert!(hint(&|s| {
             away(s);
             s.user_disarmed = true;

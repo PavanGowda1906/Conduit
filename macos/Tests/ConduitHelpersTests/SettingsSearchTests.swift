@@ -49,7 +49,7 @@ import Testing
     @Test func everyTitleIsStillInTheWindow() throws {
         let source = try source()
         // Rows that take their title from here.
-        let shared = PhoneSetup.Grant.allCases.map(\.rawValue) + [StaysAllowed.title, CallHandover.title]
+        let shared = PhoneSetup.Grant.allCases.map(\.rawValue) + [BrokenScreen.title, StaysAllowed.title, CallHandover.title]
         for e in SettingsSearch.entries where !shared.contains(e.title) { #expect(source.contains("\"\(e.title)\""), "\(e.title)") }
     }
 

@@ -37,6 +37,7 @@ final class PhoneQuickActions {
         mirrorPanel = MirrorPanelController(scrcpy: environment.scrcpy)
         doubleTap = MirrorDoubleTap(scrcpy: environment.scrcpy, panel: mirrorPanel)
         mirrorPanel.announce = { [weak self] in self?.announce($0) }
+        doubleTap.isScreenBroken = { [weak environment] in environment?.isScreenBroken ?? false }
         doubleTap.say = { [weak self] in self?.toast.show(icon: "mobile_off", title: $0, detail: $1, seconds: 8) }
     }
 

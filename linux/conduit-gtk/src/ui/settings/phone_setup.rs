@@ -3,6 +3,7 @@
 //! with one click, each read back. Logs carry counts only.
 
 use super::*;
+use crate::mirror::broken;
 use conduit_adb::{Adb, Serial};
 use conduit_scrcpy::phone_maker::Kind;
 use conduit_scrcpy::shell::phone_setup::{self as rules, Answer, Grant, Granted, Wanted};
@@ -194,6 +195,8 @@ struct Setup {
     again: gtk::Button,
     every: PillButton,
     message: gtk::Label,
+    broken: SettingRow,
+    broken_switch: gtk::Switch,
     stays: SettingRow,
     stays_switch: gtk::Switch,
     calls: SettingRow,
@@ -335,12 +338,18 @@ impl Setup {
             r.remote.set_visible(!on);
             set_accessible_label(&r.root, &format!("{}: {}", r.grant.title(), if on { "allowed" } else { "to do" }), false);
         }
+        let broken = broken::is_on(&self.ctx);
+        self.broken.row.set_visible(broken.is_some());
+        let broken = broken == Some(true);
+        self.broken.set_subtitle(&if broken { broken::when_on(f.stays_allowed) } else { broken::WHEN_OFF.into() });
+        self.broken.light(broken);
         self.stays.row.set_visible(f.stays_allowed.is_some());
         let stays = f.stays_allowed == Some(true);
         self.stays.set_subtitle(if stays { stays_allowed::WHEN_ON } else { stays_allowed::WHEN_OFF });
         self.stays.light(stays);
         self.stays.row.set_sensitive(!f.busy);
         self.following.set(true);
+        self.broken_switch.set_active(broken);
         self.stays_switch.set_active(stays);
         let calls = f.hands_over_calls == Some(true);
         self.calls_switch.set_active(calls);
@@ -381,7 +390,9 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         list.append(&root);
         Row { grant, root, mark, remote }
     });
-    // Not one of the permissions above: "Set up everything" leaves it alone.
+    // None of these is one of the permissions above: "Set up everything" leaves them alone.
+    let (broken, broken_switch) = plain_switch_row("broken_screen", "mobile_off", broken::TITLE, "", false);
+    list.append(&broken.row);
     let (stays, stays_switch) = plain_switch_row("stays_allowed", "schedule", stays_allowed::TITLE, "", false);
     list.append(&stays.row);
     let (calls, calls_switch) = plain_switch_row("call_handover", "dialpad", call_handover::TITLE, "", false);
@@ -415,11 +426,23 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         again,
         every,
         message,
+        broken,
+        broken_switch,
         stays,
         stays_switch,
         calls,
         calls_switch,
         following: Cell::new(false),
+    });
+    let weak = Rc::downgrade(&s);
+    s.broken_switch.connect_active_notify(move |sw| {
+        if let Some(s) = weak.upgrade().filter(|s| !s.following.get()) {
+            let on = sw.is_active();
+            glib::idle_add_local_once(move || {
+                broken::switch(&s.ctx, on);
+                s.show();
+            });
+        }
     });
     let weak = Rc::downgrade(&s);
     s.stays_switch.connect_active_notify(move |sw| {

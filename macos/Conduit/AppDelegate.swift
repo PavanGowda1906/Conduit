@@ -384,6 +384,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions || self.environment.callSound.sound.isActive)
             self.storeDidChange()
         }
+        let callStarter = environment.callStarter
+        callStarter.phase = { [weak self] in self?.telemetry.call.map { .init($0.phase) } }
+        callStarter.showsCalls = { [weak self] in
+            CallMenu.isWanted() && self?.telemetry.call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false
+        }
+        callStarter.onChange = { [weak self] in self?.storeDidChange() }
         phoneSound.onProblem = { [weak self] in self?.storeDidChange() }
         scrcpy.onPanelReport = { [weak self] key, on in
             if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
@@ -409,6 +415,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         scrcpy.onUnexpectedExit = { [weak self] key, status, message in
             if key == .camera {
                 self?.camera.sessionEnded(status: status, message: message)
+            }
+            if key == .screen {
+                self?.environment.mirrorEnded(status: status)
             }
             if key == .desktop {
                 self?.pcMode.sessionEnded()
@@ -442,9 +451,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// What is kept for one phone goes with it. Says nothing new most of the time.
     private func phoneInUseChanged() {
-        for move in SessionSecretStore.takeMoves() { environment.appLibrary.phoneMoved(move.old, to: move.new) }
+        for move in SessionSecretStore.takeMoves() {
+            environment.appLibrary.phoneMoved(move.old, to: move.new)
+            environment.phoneMoved(move.old, to: move.new)
+        }
         environment.appLibrary.phoneInUse(pairing.pairedPeerId, paired: pairing.phones.map(\.peerId))
         notifications.phoneInUse(pairing.pairedPeerId)
+        environment.callStarter.phoneInUse(pairing.pairedPeerId)
     }
 
     private func makeHandOver() -> HandOverController {
@@ -649,6 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func storeDidChange() {
         environment.phones.stateChanged()
         environment.mirrorIfJustOpened()
+        environment.openMirrorForBrokenScreen()
         flashlight.cameraRunningChanged(environment.isCameraRunning)
         phoneSound.update()
         // Never move the tunnel from Wi-Fi to USB under a live stream: scrcpy over the Wi-Fi

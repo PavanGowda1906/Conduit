@@ -73,7 +73,7 @@ Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / Ori
 - **Live tests:** never toggle phone Wi-Fi/data/tethering/Airplane Mode or reboot it while the Mac's internet runs
   through the phone (its hotspot, or a router the phone Ethernet-tethers).
 - **Git:** no commit/push/branch operations without explicit user approval; this is a worktree of
-  `~/Developer/conduit-v2` on branch `ui/pixelos-expressive`.
+  `~/Developer/conduit-v2` on branch `opt/audit-sweep`.
 
 ## Build and test gates
 
@@ -83,7 +83,7 @@ Run all four before reporting a code change as complete (counts verified 2026-12
 |---|---|---|
 | Rust | `cargo test --workspace` | 538 passed |
 | Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 695 debug unit tests (`testDebugUnitTest`) |
-| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1135 passed (1042 Swift Testing + 93 XCTest) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1148 passed (1055 Swift Testing + 93 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 
 Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).

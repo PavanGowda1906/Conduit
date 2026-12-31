@@ -47,7 +47,6 @@ struct AlertsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             headerBar
-            filterChipsRow
 
             if let stale = env.notifications.staleBanner {
                 staleBannerView(stale)
@@ -75,7 +74,7 @@ struct AlertsView: View {
         .onChange(of: env.pairing.pairedPeerId) { _ in showEverything() }
     }
 
-    // MARK: - Header & Filter Chips
+    // MARK: - Header
 
     @ViewBuilder
     private var headerBar: some View {
@@ -107,30 +106,6 @@ struct AlertsView: View {
             Text(statusLine)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurfaceVariant)
-        }
-    }
-
-    @ViewBuilder
-    private var filterChipsRow: some View {
-        HStack(spacing: 8) {
-            PixelFilterChip(
-                "Floating alerts",
-                icon: "flip_to_front",
-                isSelected: env.notifications.floatingAlertsEnabled
-            ) {
-                env.notifications.floatingAlertsEnabled.toggle()
-            }
-
-            PixelFilterChip(
-                "Hide sensitive apps",
-                icon: "visibility_off",
-                isSelected: env.notifications.hideSensitiveApps
-            ) {
-                env.notifications.hideSensitiveApps.toggle()
-            }
-            .help("Alerts of banks, wallets, authenticators and password managers show without their text")
-
-            Spacer()
         }
     }
 
@@ -232,6 +207,32 @@ struct AlertsView: View {
     }
 }
 
+/// In an alert's title row; its words show under the pointer.
+private struct AlertRowButton: View {
+    @Environment(\.pixelPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+    let icon: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            PixelIcon(icon, size: 17)
+                .foregroundStyle(hovering ? palette.onSurface : palette.onSurfaceVariant)
+                .frame(width: 28, height: 28)
+                .background(palette.onSurface.opacity(hovering ? 0.10 : 0), in: Circle())
+                .contentShape(Circle())
+                .opacity(isEnabled ? 1 : 0.45)
+        }
+        .buttonStyle(PixelTactileButtonStyle(focusShape: .circle))
+        .onHover { hovering = $0 }
+        .animation(PixelMotion.fastEffects, value: hovering)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
 private struct NotificationRowView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -301,6 +302,12 @@ private struct NotificationRowView: View {
 
                     Spacer()
 
+                    if leftLine == nil {
+                        AlertRowButton(icon: "open_in_new", label: "Open on phone") {
+                            run { await env.notifications.toastOpenOnPhone(item) }
+                        }
+                        .disabled(busy)
+                    }
                     if AlertAppActions.apply(to: item) {
                         Menu {
                             AlertAppActions(item: item, isActive: leftLine == nil, onCleared: onError)
@@ -316,7 +323,14 @@ private struct NotificationRowView: View {
                         .fixedSize()
                         .accessibilityLabel("More about \(item.fields.appName)")
                     }
+                    if leftLine == nil, !item.isOngoing {
+                        AlertRowButton(icon: "close", label: "Dismiss") {
+                            run { await env.notifications.toastDismissOnPhone(key: item.key) }
+                        }
+                        .disabled(busy)
+                    }
                 }
+                .frame(height: 24)
 
                 if item.redacted {
                     Text("Hidden for privacy")
@@ -368,73 +382,59 @@ private struct NotificationRowView: View {
                     .background(palette.surfaceContainerLow, in: Capsule())
                 }
 
-                HStack(spacing: 8) {
-                    if let otp = item.otp, !item.redacted {
-                        PixelPillButton(
-                            copiedOTP ? "Copied" : "Copy \(otp)",
-                            icon: copiedOTP ? "check" : "content_copy",
-                            role: .primary,
-                            height: 32
-                        ) {
-                            env.notifications.copyConcealedOTP(otp)
-                            PixelHaptics.tap()
-                            withAnimation(PixelMotion.fastSpatial) {
-                                copiedOTP = true
-                            }
-                            Task {
-                                try? await Task.sleep(nanoseconds: PixelAlertTransition.copiedRevertNanos)
+                if hasButtons {
+                    HStack(spacing: 8) {
+                        if let otp = item.otp, !item.redacted {
+                            PixelPillButton(
+                                copiedOTP ? "Copied" : "Copy \(otp)",
+                                icon: copiedOTP ? "check" : "content_copy",
+                                role: .primary,
+                                height: 32
+                            ) {
+                                env.notifications.copyConcealedOTP(otp)
+                                PixelHaptics.tap()
                                 withAnimation(PixelMotion.fastSpatial) {
-                                    copiedOTP = false
+                                    copiedOTP = true
+                                }
+                                Task {
+                                    try? await Task.sleep(nanoseconds: PixelAlertTransition.copiedRevertNanos)
+                                    withAnimation(PixelMotion.fastSpatial) {
+                                        copiedOTP = false
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if leftLine == nil, item.actions.contains(where: { $0.hasReply }) {
-                        PixelPillButton(
-                            showingReply ? "Cancel reply" : "Reply",
-                            icon: "reply",
-                            role: showingReply ? .primary : .surface,
-                            height: 32
-                        ) {
-                            withAnimation(PixelMotion.defaultSpatial) {
-                                showingReply.toggle()
+                        if leftLine == nil, item.actions.contains(where: { $0.hasReply }) {
+                            PixelPillButton(
+                                showingReply ? "Cancel reply" : "Reply",
+                                icon: "reply",
+                                role: showingReply ? .primary : .surface,
+                                height: 32
+                            ) {
+                                withAnimation(PixelMotion.defaultSpatial) {
+                                    showingReply.toggle()
+                                }
                             }
+                            .disabled(busy)
                         }
-                        .disabled(busy)
-                    }
 
-                    ForEach(leftLine == nil ? item.actions.filter { !$0.hasReply } : [], id: \.index) { action in
-                        PixelPillButton(action.title, role: .surface, height: 32) {
-                            run {
-                                await env.notifications.toastInvoke(key: item.key, index: action.index)
+                        ForEach(leftLine == nil ? item.actions.filter { !$0.hasReply } : [], id: \.index) { action in
+                            PixelPillButton(action.title, role: .surface, height: 32) {
+                                run {
+                                    await env.notifications.toastInvoke(key: item.key, index: action.index)
+                                }
                             }
+                            .disabled(busy)
                         }
-                        .disabled(busy)
                     }
-
-                    Spacer()
-
-                    if leftLine == nil {
-                        PixelPillButton("Open on phone", icon: "open_in_new", role: .surface, height: 32) {
-                            run {
-                                await env.notifications.toastOpenOnPhone(item)
-                            }
-                        }
-                        .disabled(busy)
-
-                        PixelPillButton("Dismiss", icon: "close", role: .surface, height: 32) {
-                            run {
-                                await env.notifications.toastDismissOnPhone(key: item.key)
-                            }
-                        }
-                        .disabled(busy || item.isOngoing)
-                    }
+                    .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
         }
     }
+
+    private var hasButtons: Bool { item.otp != nil && !item.redacted || leftLine == nil && !item.actions.isEmpty }
 
     private func sendReply() {
         let text = replyText.trimmingCharacters(in: .whitespacesAndNewlines)

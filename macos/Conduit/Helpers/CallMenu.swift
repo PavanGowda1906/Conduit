@@ -46,22 +46,40 @@ public struct CallPopup: Equatable, Sendable {
     /// Answer, Decline and End work from here.
     public let canControl: Bool
     public let isTalking: Bool
+    /// Nil: the phone doesn't say.
+    public let caller: String?
 
     /// Nil: nothing to show. `phone` is the phone's name, `caller` who is calling, if the phone's alert says so.
-    /// `isHeardHere`: this Mac records the call or has its sound, which must show for a call made on the phone too.
+    /// `isOurs`: started on this Mac, or this Mac records it or has its sound. Then it shows although nobody called.
     public init?(phase: CallMenu.Phase, isIncoming: Bool, canControl: Bool, isShared: Bool, phone: String?, caller: String? = nil,
-                 isHeardHere: Bool = false) {
-        guard isShared, phase != .idle, isIncoming || isHeardHere else { return nil }
+                 isOurs: Bool = false) {
+        guard isShared, phase != .idle, isIncoming || isOurs else { return nil }
         let name = phone.flatMap { $0.isEmpty ? nil : $0 } ?? "your phone"
         isTalking = phase == .talking
+        self.caller = caller
         self.canControl = canControl
         if isTalking {
             title = caller ?? "On a call"
             detail = canControl ? name : "\(name). End it on the phone."
             return
         }
+        guard isIncoming else {
+            title = caller ?? "Calling…"
+            detail = name + (canControl ? "" : ". End it on the phone.")
+            return
+        }
         title = caller ?? "Incoming call"
         detail = (caller == nil ? "Ringing on \(name)" : "Incoming call on \(name)") + (canControl ? "" : ". Answer it on the phone.")
+    }
+}
+
+extension CallPopup {
+    /// "Ana Torres" → "AT". Nil for a number, and for words that are no name.
+    public static func initials(of caller: String?) -> String? {
+        let words = (caller ?? "").split(whereSeparator: { $0.isWhitespace || $0 == "-" }).filter { $0.first?.isLetter == true }
+        guard let first = words.first?.first else { return nil }
+        let last = words.count > 1 ? words.last?.first : nil
+        return (String(first) + (last.map(String.init) ?? "")).uppercased()
     }
 }
 

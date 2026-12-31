@@ -311,6 +311,7 @@ fn mirror(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     let p = part(col, "", "While you mirror");
     let list = shared::switch_list();
     list.append(&shared::mirror_part::when_app_opens_row(ctx));
+    list.append(&shared::mirror_part::broken_screen_row(ctx));
     list.append(&shared::stay_awake_row(ctx, s.stay_awake));
     list.append(&shared::screen_off_row(ctx, s.turn_screen_off));
     p.add(&list);

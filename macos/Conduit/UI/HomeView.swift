@@ -177,9 +177,9 @@ struct HomeView: View {
                     storageCard
                 } else {
                     HStack(spacing: HomeArrangement.tileSpacing) {
-                        handoffCard
-                        // Its buttons are words.
-                        clipboardCard.frame(minWidth: 330)
+                        let isTight = HomeArrangement.isTight(width: containerWidth)
+                        handoffCard(isTight: isTight)
+                        clipboardCard(isTight: isTight)
                         storageCard
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -209,7 +209,7 @@ struct HomeView: View {
                 HomePhoneTitle()
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(env.tunnel.state == .active ? palette.primary : palette.outline)
+                        .fill(env.tunnel.state == .active ? palette.primary : env.homePage == .connected ? palette.accent : palette.outline)
                         .frame(width: 8, height: 8)
                         .accessibilityHidden(true)
                     // The battery is a small model of its own, and "last seen" goes on by the minute.
@@ -247,7 +247,7 @@ struct HomeView: View {
         case .loading:
             return env.pairing.isWaitingForKeychain
                 ? "macOS is asking for your password: choose Always Allow, so Conduit can read its pairing"
-                : "Reading this Mac's pairing…"
+                : "One moment…"
         }
     }
 
@@ -334,9 +334,11 @@ struct HomeView: View {
 
     // MARK: - Screenshots, Clipboard and Storage
 
-    private var handoffCard: some View {
+    private var handoffCard: some View { handoffCard(isTight: false) }
+
+    private func handoffCard(isTight: Bool) -> some View {
         let on = env.screenshotHandoff.enabled
-        return HomeCard(icon: "screenshot", isHighlighted: on, title: "Photos and screenshots",
+        return HomeCard(icon: "screenshot", isHighlighted: on, title: isTight ? "New photos" : "Photos and screenshots",
                         subtitle: on && !env.screenshotHandoff.autoCopyEnabled ? "Appear here as a preview" : "Appear here, ready to paste") {
             PixelSwitch("Photos and screenshots", isOn: Binding(
                 get: { env.screenshotHandoff.enabled },
@@ -345,7 +347,9 @@ struct HomeView: View {
         }
     }
 
-    private var clipboardCard: some View {
+    private var clipboardCard: some View { clipboardCard(isTight: false) }
+
+    private func clipboardCard(isTight: Bool) -> some View {
         HomeCard(icon: "content_paste", isHighlighted: false, title: "Clipboard",
                  subtitle: env.clipboard.statusLine.isEmpty ? "Copy here, paste there" : env.clipboard.statusLine) {
             HStack(spacing: 4) {
@@ -358,8 +362,11 @@ struct HomeView: View {
                         .accessibilityLabel("Get the phone's clipboard")
                 }
                 .disabled(env.tunnel.state != .active)
-                HomeIconButton(icon: "history", label: "Recent clips", help: "Recent clips: what went over the clipboard in the last hour") {
-                    env.commands.sheet = .recentClips
+                // The search has it too.
+                if !isTight {
+                    HomeIconButton(icon: "history", label: "Recent clips", help: "Recent clips: what went over the clipboard in the last hour") {
+                        env.commands.sheet = .recentClips
+                    }
                 }
             }
         }

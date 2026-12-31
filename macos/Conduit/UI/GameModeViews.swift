@@ -82,17 +82,17 @@ struct MirrorPreferencesSection: View {
                     icon: "smartphone", position: .first, isOn: $startsWithApp)
                 row("Start with the Mirror page", subtitle: "The phone's screen opens as soon as you go to that page",
                     icon: "open_in_new", position: .middle, isOn: $startsOnOpen)
-                row("Game controllers", subtitle: "One connected to this Mac also works on the phone while a window of the phone is in front. App windows, PC Mode and Flex Display need Android 15. Counts from a window's next start",
+                row("Game controllers", subtitle: "One connected to this Mac also works on the phone while a window of the phone is in front. App windows, PC Mode and Flex Display need Android 15. Works from the next window you open",
                     icon: "sports_esports", position: .middle, isOn: $gameMode.passesControllers)
                 if link.isAvailable {
-                    row("Follow the connection", subtitle: "Over Wi-Fi the picture gets lighter while the connection can't keep up, and better again later. Each time its window closes and opens again. Counts from the next start",
+                    row("Follow the connection", subtitle: "Over Wi-Fi the picture gets lighter while the connection can't keep up, and better again later. Each time its window closes and opens again. Works from the next time you open it",
                         icon: "wifi", position: .middle, isOn: $link.isWanted)
                 }
                 if mouse.isAvailable {
                     row("Mouse drag selects text", subtitle: "As with a mouse at the phone. Off, or with a fixed rotation: dragging scrolls, as a finger does",
                         icon: "mouse", position: .middle, isOn: $mouse.isWantedInMirror)
                 }
-                row("Show frame rate", subtitle: "Pictures per second and bit rate of the phone's screen and PC Mode, on the Mirror page. Counts from the next start",
+                row("Show frame rate", subtitle: "Pictures per second and bit rate of the phone's screen and PC Mode, on the Mirror page. Works from the next time you open them",
                     icon: "speed", position: .last, isOn: $meter.isWanted)
             }
         }

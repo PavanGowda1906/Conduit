@@ -98,6 +98,9 @@ struct AlertsHeaderTools: View {
     private var pageMenu: some View {
         let store = env.notifications
         return Menu {
+            Toggle("Floating alerts", isOn: Binding(get: { store.floatingAlertsEnabled }, set: { store.floatingAlertsEnabled = $0 }))
+            // Banks, wallets, authenticators and password managers: their alerts show without the text.
+            Toggle("Hide sensitive apps", isOn: Binding(get: { store.hideSensitiveApps }, set: { store.hideSensitiveApps = $0 }))
             Toggle("Group by app", isOn: Binding(get: { store.groupsByApp }, set: { store.groupsByApp = $0 }))
             if !store.muted.packages.isEmpty {
                 Menu("Muted apps") {
@@ -121,7 +124,7 @@ struct AlertsHeaderTools: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Group by app, muted apps, a test alert, earlier alerts")
+        .help("Floating alerts, sensitive apps, groups, muted apps")
         .accessibilityLabel("More for Alerts")
     }
 

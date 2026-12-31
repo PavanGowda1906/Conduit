@@ -40,8 +40,10 @@ public enum SettingsGroup: String, CaseIterable, Sendable {
 public enum SettingsFold: CaseIterable, Sendable {
     /// Permissions the phone already gave.
     case allowed
-    /// The phone's id and addresses.
+    /// Rare network options, the phone's id and addresses.
     case details
+    /// Where adb and scrcpy are.
+    case programs
     case shortcuts
 }
 

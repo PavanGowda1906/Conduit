@@ -200,13 +200,17 @@ public struct PixelPillButton: View {
                 PixelSurfaceFill(backgroundColor, in: Capsule(), tone: tone, isControl: isEnabled)
                     .animation(PixelMotion.fastEffects, value: hovering)
             }
-            .opacity(isEnabled ? 1.0 : 0.45)
+            .opacity(isEnabled || isGrey ? 1.0 : 0.45)
         }
         .buttonStyle(PixelTactileButtonStyle())
         .onHover { hovering = $0 }
     }
 
+    /// The page's main button, while it can't be used: faded colour would still draw the eye, and its words would not be readable.
+    private var isGrey: Bool { role == .primary && !isEnabled }
+
     private var tone: PixelSurfaceTone {
+        if isGrey { return .neutral }
         switch role {
         case .primary: return .primary
         case .tonal, .surface: return .neutral
@@ -215,6 +219,7 @@ public struct PixelPillButton: View {
     }
 
     private var backgroundColor: Color {
+        if isGrey { return palette.onSurface.opacity(0.10) }
         switch role {
         case .primary:
             return hovering && isEnabled ? palette.strong.hover : palette.strong.color
@@ -228,6 +233,7 @@ public struct PixelPillButton: View {
     }
 
     private var foregroundColor: Color {
+        if isGrey { return palette.onSurfaceVariant }
         switch role {
         case .primary: return palette.strong.text
         case .tonal, .surface: return palette.onSurface
@@ -462,7 +468,9 @@ public struct PixelSwitch: View {
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
                 Capsule()
-                    .fill(isOn ? palette.strong.color : palette.surfaceContainerHighest)
+                    .fill(isOn ? palette.strong.color : palette.outline)
+                    // Off, only its edge sets it off from the card.
+                    .overlay { Capsule().fill(isOn ? palette.strong.color : palette.surfaceContainerHighest).padding(2) }
                     .frame(width: 52, height: 32)
 
                 ZStack {
@@ -470,9 +478,11 @@ public struct PixelSwitch: View {
                         .fill(isOn ? palette.strong.text : palette.outline)
                         .frame(width: thumbWidth, height: thumbHeight)
 
-                    PixelIcon(isOn ? "check" : "close", size: 14, isFilled: false, weight: .bold)
-                        .foregroundStyle(isOn ? palette.strong.color
-                            : glass?.theme.surfaceContainerHighest ?? palette.surfaceContainerHighest)
+                    if isOn {
+                        PixelIcon("check", size: 14, isFilled: false, weight: .bold)
+                            .foregroundStyle(palette.strong.color)
+                            .transition(.opacity)
+                    }
                 }
                 .padding(.horizontal, isOn ? 4 : 6)
             }

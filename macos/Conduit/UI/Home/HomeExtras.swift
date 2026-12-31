@@ -51,7 +51,7 @@ struct SwitchCameraButton: View {
     }
 }
 
-/// Behind "More" under the quick controls: the phone's sound, a screenshot, the ringer and Do not disturb. What the
+/// Behind "More" under the quick controls: the phone's sound, a call, a screenshot, the ringer and Do not disturb. What the
 /// phone is set to is read when they appear and after each press.
 struct MoreQuickControls: View {
     @EnvironmentObject private var env: AppEnvironment
@@ -73,6 +73,9 @@ struct MoreQuickControls: View {
                 }
                 // A window that was opened with its own sound keeps it until it closes.
                 .disabled(sound.isCarried)
+            }
+            HomeTile(title: "Call a number", line: "The phone dials it", icon: "call", need: need) {
+                env.commands.run(.callNumber)
             }
             HomeTile(title: "Screenshot", line: "To this Mac's clipboard", icon: "screenshot", need: need) {
                 env.commands.run(.shortcut(.takeScreenshot))
@@ -115,19 +118,19 @@ struct HomeNoticeRow: View {
     var body: some View {
         HStack(spacing: 10) {
             PixelIcon(notice.icon, size: 18)
-                .foregroundStyle(palette.onSurfaceVariant)
+                .foregroundStyle(palette.accent)
             Text(notice.text)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurface)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if let part = notice.explained {
-                PixelPillButton("How to fix", role: .tonal, height: 32) { explain(part) }
+                PixelPillButton("How to fix", role: .surface, height: 32) { explain(part) }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .pixelSurface(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }
 

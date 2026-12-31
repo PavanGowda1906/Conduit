@@ -99,7 +99,7 @@ impl CommandBar {
         let col = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let entry = gtk::SearchEntry::new();
         entry.add_css_class(if new { "mc-entry" } else { "cg-cmd-entry" });
-        entry.set_placeholder_text(Some(if new { "Search pages, settings and commands" } else { "Search pages, actions and settings" }));
+        entry.set_placeholder_text(Some("Search, or type a phone number to call"));
         set_accessible_label(&entry, "Search Everything", false);
         let list = gtk::ListBox::new();
         list.add_css_class(if new { "ms-list" } else { "cg-cmd-list" });

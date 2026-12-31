@@ -14,6 +14,7 @@ struct SettingsView: View {
     @FocusState private var searchFocused: Bool
     @State private var showsWhatsNew = false
     @State private var open: Set<SettingsFold> = []
+    @State private var explainsWireless = false
     /// The group at the top of the page.
     @State private var current = SettingsGroup.phone
     @State private var pageHeight = 0.0
@@ -124,7 +125,7 @@ struct SettingsView: View {
                 group(.thisMac) {
                     startSection
                     remotePcSection.id(SettingsPart.controlPc)
-                    ThisMacSection().id(SettingsPart.tools)
+                    ThisMacSection(showsPrograms: isOpen(.programs)).id(SettingsPart.tools)
                 }
                 group(.about) { aboutCard.id(SettingsPart.about) }
             }
@@ -301,41 +302,21 @@ struct SettingsView: View {
                         set: { env.autoConnect.setAutoPairOverUsb($0) }
                     )
                 )
-                preferenceRow(
-                    "Find the phone behind a router",
-                    subtitle: behindRouterSubtitle,
-                    icon: "router",
-                    position: .middle,
-                    isOn: Binding(
-                        get: { env.lanDiscovery.findPhoneBehindRouter },
-                        set: { env.lanDiscovery.setFindPhoneBehindRouter($0) }
-                    )
-                )
-                preferenceRow(
-                    "Use the network cable",
-                    subtitle: networkCableSubtitle,
-                    icon: "lan",
-                    position: .middle,
-                    isOn: Binding(
-                        get: { env.lanDiscovery.useNetworkCable },
-                        set: { env.lanDiscovery.setUseNetworkCable($0) }
-                    )
-                )
 
                 PixelGroupRow(position: .last) {
                     HStack(spacing: 10) {
                         PixelPillButton(pairing.isPairing ? "Pairing…" : "Pair a phone",
-                                        icon: "qr_code_2", role: pairing.isPaired ? .tonal : .primary, height: 38) {
+                                        icon: "qr_code_2", role: pairing.isPaired ? .surface : .primary, height: 38) {
                             pairing.presentQrPairing()
                         }
-                        PixelPillButton("Pair with a code", icon: "key", role: .tonal, height: 38) {
+                        PixelPillButton("Pair with a code", icon: "key", role: .surface, height: 38) {
                             pairing.requestPairViaCode()
                         }
                         .disabled(pairing.isPairing)
                         Spacer()
                         if pairing.isPaired {
                             // What still runs on the phone is ended first, which may take a few seconds.
-                            PixelPillButton(pairing.isUnpairing ? "Unpairing…" : "Unpair…", icon: "link_off", role: .tonal, height: 38) {
+                            PixelPillButton(pairing.isUnpairing ? "Unpairing…" : "Unpair…", icon: "link_off", role: .surface, height: 38) {
                                 unpairingInUse = pairing.pairedPeerId
                             }
                             .disabled(pairing.isPairing || pairing.isSwitching || pairing.isUnpairing)
@@ -386,7 +367,7 @@ struct SettingsView: View {
             if let entry = env.phones.others.first(where: { $0.peerId == phone.peerId }) { PhoneMoreMenu(phone: entry, showsUnpair: false) }
             PixelPillButton("Unpair…", icon: "link_off", role: .surface, height: 34) { unpairing = phone }
                 .disabled(pairing.isBusy)
-            PixelPillButton(pairing.isSwitching ? "Switching…" : "Use this phone", icon: "swap_vert", role: .tonal, height: 34) {
+            PixelPillButton(pairing.isSwitching ? "Switching…" : "Use this phone", icon: "swap_vert", role: .surface, height: 34) {
                 Task { await pairing.switchPhone(to: phone.peerId) }
             }
             .disabled(pairing.isBusy)
@@ -414,12 +395,14 @@ struct SettingsView: View {
     /// For somebody who looks for a fault.
     @ViewBuilder
     private var phoneDetails: some View {
-        if let peerId = env.pairing.pairedPeerId {
-            PixelGroupRow(position: .single) {
-                OpensBelow(title: "Details", detail: "Ids and addresses", isOpen: isOpen(.details)) {
+        PixelSegmentedGroup {
+            PixelGroupRow(position: open.contains(.details) ? .first : .single) {
+                OpensBelow(title: "Details", detail: "Network options, ids and addresses", isOpen: isOpen(.details)) {
                     VStack(alignment: .leading, spacing: 8) {
-                        detail("Phone's id", AdbDeviceList.truncatedPeerId(peerId)).help(peerId)
-                        detail("Last address in the network", env.pairing.lastLanHost ?? "None yet")
+                        if let peerId = env.pairing.pairedPeerId {
+                            detail("Phone's id", AdbDeviceList.truncatedPeerId(peerId)).help(peerId)
+                            detail("Last address in the network", env.pairing.lastLanHost ?? "None yet")
+                        }
                         Observing(env.tunnel.latency) { _ in
                             detail("Connection", env.tunnel.routeBadge ?? "None")
                         }
@@ -429,6 +412,28 @@ struct SettingsView: View {
                 }
             }
             .settingsRow("Details")
+            if open.contains(.details) {
+                preferenceRow(
+                    "Find the phone behind a router",
+                    subtitle: behindRouterSubtitle,
+                    icon: "router",
+                    position: .middle,
+                    isOn: Binding(
+                        get: { env.lanDiscovery.findPhoneBehindRouter },
+                        set: { env.lanDiscovery.setFindPhoneBehindRouter($0) }
+                    )
+                )
+                preferenceRow(
+                    "Use the network cable",
+                    subtitle: networkCableSubtitle,
+                    icon: "lan",
+                    position: .last,
+                    isOn: Binding(
+                        get: { env.lanDiscovery.useNetworkCable },
+                        set: { env.lanDiscovery.setUseNetworkCable($0) }
+                    )
+                )
+            }
         }
     }
 
@@ -487,7 +492,12 @@ struct SettingsView: View {
                 ForEach(list) { permission in
                     if !permission.isAllowed || open.contains(.allowed) { permissionRow(permission).settingsRow(permission.grant.rawValue) }
                 }
-                // Not one of the permissions above: "Set up everything" leaves it alone.
+                // None of these is one of the permissions above: "Set up everything" leaves them alone.
+                if env.pairing.pairedPeerId != nil {
+                    let on = env.isScreenBroken
+                    preferenceRow(BrokenScreen.title, subtitle: on ? BrokenScreen.whenOn(staysAllowed: s.staysAllowed) : BrokenScreen.whenOff,
+                                  icon: "mobile_off", position: .middle, isOn: Binding(get: { on }, set: { env.setScreenBroken($0) }))
+                }
                 if let on = s.staysAllowed {
                     preferenceRow(StaysAllowed.title, subtitle: on ? StaysAllowed.whenOn : StaysAllowed.whenOff, icon: "schedule",
                                   position: .middle, isOn: Binding(get: { on }, set: { s.setStaysAllowed($0) }))
@@ -507,14 +517,14 @@ struct SettingsView: View {
                             .disabled(s.busy)
                             .help("Allows what is missing and checks each one: notifications, files, running in the background, finding the phone over Bluetooth, waking its screen, Wireless debugging, the camera, and seeing and controlling the phone from this Mac.")
                         }
-                        PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 38) {
+                        PixelPillButton("Check again", icon: "refresh", role: .surface, height: 38) {
                             s.refresh()
                             store.refreshPermissions()
                         }
                         .disabled(isBusy || env.tunnel.state != .active && !env.adbReachable)
                         Spacer()
                         if list.contains(where: \.isAllowed) {
-                            PixelPillButton(open.contains(.allowed) ? "Hide allowed" : "Show all", role: .tonal, height: 38) {
+                            PixelPillButton(open.contains(.allowed) ? "Hide allowed" : "Show all", role: .surface, height: 38) {
                                 withAnimation(PixelMotion.defaultSpatial) { isOpen(.allowed).wrappedValue.toggle() }
                             }
                         }
@@ -660,7 +670,7 @@ struct SettingsView: View {
                                 PixelPillButton("Turn on", icon: status.armsOverWifi ? "wifi" : "usb", role: .primary, height: 38) { w.arm() }
                                     .help("Opens the phone's adb port 5555, which Shizuku uses too, for Conduit's encrypted connection. By cable when it is plugged in, otherwise through the phone's Wireless debugging (Android 11 or later).")
                             } else {
-                                PixelPillButton(status.menuTitle, icon: "link_off", role: .tonal, height: 38) { w.disarm() }
+                                PixelPillButton(status.menuTitle, icon: "link_off", role: .surface, height: 38) { w.disarm() }
                             }
                             Spacer()
                         }
@@ -705,10 +715,18 @@ struct SettingsView: View {
                     .foregroundStyle(palette.onSurfaceVariant)
                     .padding(.horizontal, 4)
             }
-            Text("Everything goes through Conduit's encrypted connection. Once this was on, the phone's adb port 5555, which Shizuku uses too, stays open on every network the phone joins until it restarts. Other devices can only ask the phone to allow them for USB debugging. After a restart Conduit turns it on again by itself while Wireless debugging is on in the phone's Developer options. Otherwise plug the phone in for a few seconds.")
-                .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.onSurfaceVariant)
-                .padding(.horizontal, 4)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Everything is encrypted. The phone stays ready for it until it restarts, on every network it joins.")
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
+                OpensBelow(title: "What that means", isOpen: $explainsWireless) {
+                    Text("Everything goes through Conduit's encrypted connection. Once this was on, the phone's adb port 5555, which Shizuku uses too, stays open on every network the phone joins until it restarts. Other devices can only ask the phone to allow them for USB debugging. After a restart Conduit turns it on again by itself while Wireless debugging is on in the phone's Developer options. Otherwise plug the phone in for a few seconds.")
+                        .font(PixelTypography.labelMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 4)
         }
     }
 
@@ -948,7 +966,7 @@ struct SettingsView: View {
             PixelSegmentedGroup {
                 preferenceRow(
                     "Keep apps open on the phone when PC Mode ends",
-                    subtitle: "Off: they close with PC Mode, and the phone's own screen stays as it is. Counts from the next start",
+                    subtitle: "Off: they close with PC Mode, and the phone's own screen stays as it is. Works from the next time you open PC Mode",
                     icon: "desktop_windows",
                     position: .first,
                     isOn: Binding(
@@ -989,9 +1007,9 @@ struct SettingsView: View {
     private var pcModeRightClickSubtitle: String {
         switch env.pcMode.settings.rightClick {
         case .contextMenu:
-            return "Opens the menus of apps that have them. Shift-click for Back. Counts from the next start"
+            return "Opens the menus of apps that have them. Shift-click for Back. Works from the next time you open PC Mode"
         case .back:
-            return "Goes back, and a middle-click goes home. Shift-click for menus. Counts from the next start"
+            return "Goes back, and a middle-click goes home. Shift-click for menus. Works from the next time you open PC Mode"
         }
     }
 
@@ -1041,7 +1059,7 @@ struct SettingsView: View {
                 }
 
                 if env.whatsNew.notes != nil {
-                    PixelPillButton("What's new", icon: "auto_awesome", role: .tonal, height: 38) { showsWhatsNew = true }
+                    PixelPillButton("What's new", icon: "auto_awesome", role: .surface, height: 38) { showsWhatsNew = true }
                         .settingsRow("What's new")
                         .sheet(isPresented: $showsWhatsNew) {
                             WhatsNewSheet().environmentObject(env).modifier(SolidInGlass())

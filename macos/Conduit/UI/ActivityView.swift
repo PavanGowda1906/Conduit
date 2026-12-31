@@ -38,7 +38,7 @@ struct ActivityView: View {
     // MARK: Header
 
     private func header(count: Int) -> some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
                     Text("Activity")
@@ -87,11 +87,11 @@ struct ActivityView: View {
     // MARK: Feed
 
     private func feed(_ entries: [ActivityLog<ActivityItem>.Entry]) -> some View {
-        let newest = entries.first?.id
+        let newest = entries.first?.id, oldest = entries.last?.id
         return ScrollView {
             // A minute-level clock for "5 min ago"; only the labels depend on it.
             TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                LazyVStack(spacing: 6) {
+                LazyVStack(spacing: 2) {
                     ForEach(entries) { entry in
                         ActivityEntryView(
                             entryID: entry.id,
@@ -99,6 +99,7 @@ struct ActivityView: View {
                             when: ActivityLog<ActivityItem>.ago(entry.date, now: timeline.date),
                             isOpen: entry.id == newest || opened.contains(entry.id),
                             isNewest: entry.id == newest,
+                            isOldest: entry.id == oldest,
                             blur: env.fileBrowser.privacyBlurEnabled,
                             store: store
                         ) {
@@ -110,8 +111,6 @@ struct ActivityView: View {
                     }
                 }
                 .animation(PixelMotion.defaultSpatial, value: newest)
-                .frame(maxWidth: 760)
-                .frame(maxWidth: .infinity)
             }
             .padding(.bottom, PixelLayout.floatingNavClearance)
         }
@@ -126,6 +125,7 @@ private struct ActivityEntryView: View {
     let when: String
     let isOpen: Bool
     let isNewest: Bool
+    let isOldest: Bool
     let blur: Bool
     @ObservedObject var store: ActivityStore
     let onToggle: () -> Void
@@ -145,11 +145,12 @@ private struct ActivityEntryView: View {
             }
             if isOpen { preview }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, isOpen ? 14 : 9)
+        .padding(.horizontal, 16)
+        .padding(.vertical, isOpen ? 14 : 10)
         .pixelSurface(
-            isOpen ? palette.surfaceContainerHigh : (hovering ? palette.surfaceContainer : palette.surfaceContainerLow),
-            in: RoundedRectangle(cornerRadius: isOpen ? 20 : 14, style: .continuous)
+            hovering && !isNewest ? palette.surfaceContainerHighest : palette.surfaceContainerHigh,
+            in: PixelUnevenRoundedRectangle(topLeading: isNewest ? 24 : 6, bottomLeading: isOldest ? 24 : 6,
+                                            bottomTrailing: isOldest ? 24 : 6, topTrailing: isNewest ? 24 : 6)
         )
         .onHover { hovering = $0 }
     }
@@ -162,7 +163,7 @@ private struct ActivityEntryView: View {
             PixelIcon(d.icon, size: 15, isFilled: true)
                 .foregroundStyle(d.failed ? palette.error : palette.primary)
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(isOpen ? palette.surfaceContainerLow : palette.surfaceContainerHigh))
+                .background(Circle().fill(palette.surfaceContainerLow))
             Text(d.title)
                 .font(PixelTypography.labelLarge)
                 .foregroundStyle(palette.onSurface)

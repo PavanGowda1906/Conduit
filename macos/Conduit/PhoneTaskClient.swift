@@ -25,6 +25,11 @@ enum PhoneShellError: Error, LocalizedError, Equatable {
         return false
     }
 
+    var isUnresolved: Bool {
+        if case .failed(let line) = self { return PhoneShellOutput.isUnresolved(line) }
+        return false
+    }
+
     var isMissingActivity: Bool {
         if case .failed(let line) = self { return PhoneShellOutput.isMissingActivity(line) }
         return false

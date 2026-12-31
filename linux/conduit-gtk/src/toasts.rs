@@ -844,7 +844,7 @@ pub struct CallCard {
     /// Who is calling, if the phone's own alert says so and it may be shown.
     pub caller: Option<String>,
     pub started_ms: i64,
-    /// It rang here: then it stays on screen until it ends, as on the Mac.
+    /// It rang here or was started here: then it stays on screen until it ends, as on the Mac.
     pub rang_here: bool,
     /// While it is up: what the phone lets this computer do with it. `None` from an older phone app.
     pub controls: Option<CallControlsInfo>,

@@ -46,6 +46,17 @@ import Testing
         #expect(titles("nothing like this", commands()).isEmpty)
     }
 
+    @Test func aTypedNumberIsThereToBeCalled() throws {
+        let on = commands { $0.isConnected = true }
+        let found = CommandSearch.results(" +49 30 1234567 ", in: on)
+        let number = try #require(PhoneNumber("+49 30 1234567"))
+        #expect(found.map(\.act) == [.call(number)] && found[0].title == "Call +49 30 1234567" && found[0].isEnabled)
+        #expect(CommandSearch.results("0301234567", in: commands()).map(\.isEnabled) == [false], "no phone")
+        #expect(titles("5555", on) == ["Screen over Wi-Fi", "Call 5555"])
+        #expect(titles("dial", on).first == "Call a number")
+        #expect(!titles("31.12.2026", on).contains { $0.hasPrefix("Call 31") })
+    }
+
     /// What things were called before, and what people say who never read a manual.
     @Test func otherWordsFindTheSameThings() {
         let words = [

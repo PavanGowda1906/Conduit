@@ -62,9 +62,11 @@ public enum CallClock {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s % 60) : String(format: "%d:%02d", m, s % 60)
     }
 
-    /// `1:42 · On this Mac · On hold · Muted · Pixel 8`
-    public static func line(since start: Date, now: Date, buttons: CallButtons?, phone: String, isOnMac: Bool = false) -> String {
-        [text(since: start, now: now), isOnMac ? "On this Mac" : nil, buttons?.isOnHold == true ? "On hold" : nil, buttons?.isMuted == true ? "Muted" : nil, phone]
+    /// `1:42 · Pixel 8`, or what is more to the point: `1:42 · On hold · Muted`, `1:42 · On this Mac`. `ends`: this Mac
+    /// can end the call; if not, `phone` says where to, and always stands there.
+    public static func line(since start: Date, now: Date, buttons: CallButtons?, phone: String, isOnMac: Bool = false, ends: Bool = true) -> String {
+        let place = buttons?.isOnHold == true ? "On hold" : isOnMac ? "On this Mac" : nil
+        return [text(since: start, now: now), place, buttons?.isMuted == true ? "Muted" : nil, place == nil || !ends ? phone : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

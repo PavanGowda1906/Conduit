@@ -14,6 +14,7 @@ use std::time::Duration;
 use conduit_adb::{Adb, Serial};
 use tokio::sync::Mutex;
 
+use crate::dial::PhoneNumber;
 use crate::error::PhoneError;
 use crate::guard::FreeformSettingsGuard;
 use crate::keyboard_layout::{self, PhoneLayout};
@@ -299,6 +300,12 @@ impl PhoneQuickActions {
             toggle_icon(toggle, on),
             format!("{} {}", toggle.title(), if on { "on" } else { "off" }),
         ))
+    }
+
+    /// Starts a phone call.
+    pub async fn call(&self, serial: &Serial, number: &PhoneNumber) -> Result<(), PhoneError> {
+        let _q = self.queue.lock().await;
+        phone::exec(&self.adb, serial, &shell::call(number)).await.map(drop)
     }
 
     /// Ring, Vibrate, Mute, Ring.

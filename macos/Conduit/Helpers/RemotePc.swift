@@ -334,16 +334,22 @@ public enum RemotePcPicture {
     }
 }
 
-/// The phones (peer ids) that may control this Mac. None unless the user said so.
-public struct RemotePcAllowed: Equatable, Sendable {
+/// The phones (peer ids) a switch is on for: those that may control this Mac, those with a broken screen. None unless the
+/// user said so.
+public struct ChosenPhones: Equatable, Sendable {
     public private(set) var peers: [String]
     public init(_ peers: [String]) { self.peers = peers }
 
     public func contains(_ peer: String?) -> Bool { peer.map(peers.contains) ?? false }
 
-    public func setting(_ peer: String, _ on: Bool) -> RemotePcAllowed {
-        RemotePcAllowed(peers.filter { $0 != peer } + (on ? [peer] : []))
+    public func setting(_ peer: String, _ on: Bool) -> ChosenPhones {
+        ChosenPhones(peers.filter { $0 != peer } + (on ? [peer] : []))
     }
 
-    public func keeping(_ paired: [String]) -> RemotePcAllowed { RemotePcAllowed(peers.filter(paired.contains)) }
+    public func keeping(_ paired: [String]) -> ChosenPhones { ChosenPhones(peers.filter(paired.contains)) }
+
+    /// `old` was paired again and is `new` now.
+    public func moving(_ old: String, to new: String) -> ChosenPhones {
+        contains(old) ? setting(old, false).setting(new, true) : self
+    }
 }

@@ -44,6 +44,7 @@
 
 pub(crate) mod captures;
 pub mod at_open;
+pub mod broken;
 mod cards;
 mod controller;
 mod dark_panels;
@@ -166,7 +167,10 @@ fn get(ctx: &Ctx) -> Mirror {
     let double_tap =
         DoubleTap::new(Rc::clone(controller.panel()), Rc::clone(controller.session()), AdbPhone::new(ctx, &scrcpy));
     let say = ctx.clone();
-    double_tap.set_say(move |text| say.toast(text));
+    double_tap.set_say(move |text| {
+        let nobody_can_look = text == conduit_scrcpy::front::HIDDEN && broken::is_on(&say) == Some(true);
+        say.toast(if nobody_can_look { broken::HIDDEN } else { text });
+    });
     let m = Mirror { env, scrcpy, controller, double_tap, tunnel };
     MIRROR.with(|slot| *slot.borrow_mut() = Some(m.clone()));
     page::install(ctx, &m);

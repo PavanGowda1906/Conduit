@@ -30,6 +30,7 @@ import Testing
     /// Nothing playing is the usual state: nothing says so, in either layout.
     @Test func withNothingPlayingThereIsNoPlayerAndTheRestMovesUp() {
         #expect(HomeArrangement(style: .horizontal, width: 1064, hasMedia: false).player == .none)
+        #expect(!HomeArrangement.isTight(width: 1064) && HomeArrangement.isTight(width: 904))
         let vertical = HomeArrangement(style: .vertical, width: 1064, hasMedia: false)
         #expect(vertical.player == .none)
         #expect(vertical.alerts == .side, "the free side column holds the alerts")

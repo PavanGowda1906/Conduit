@@ -41,7 +41,7 @@ struct SendToPhoneSheet: View {
             }
 
             HStack(spacing: 10) {
-                PixelPillButton("Choose File…", icon: "upload_file", role: .tonal, height: 38) { chooseFile() }
+                PixelPillButton("Choose File…", icon: "upload_file", role: .surface, height: 38) { chooseFile() }
                     .disabled(env.handoff.isSending)
                 Text("or drop a file on the Home screen")
                     .font(PixelTypography.labelMedium)

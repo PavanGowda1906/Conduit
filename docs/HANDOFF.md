@@ -2033,6 +2033,48 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
 
 ---
 
+### 10.7x Polish of the whole Mac app, calling a number (2026-12-31)
+
+- **The call panel** (`CallPanelView.swift`): who, the clock, one round red End at a fixed place; four tiles below (Mute, Keypad, Speaker, Hold; Speaker is "Sound"
+  while the call is on the Mac); one thing open at a time, always below the tiles. The arrow makes it a small bar with Mute and End, and it stays so
+  (`conduit.calls.panelSmall`). It can only be closed while nothing runs. Home's card uses the same `CallControls`. The line says the phone's name only when nothing
+  more to the point stands there ("On hold", "Muted", "On this Mac"), or when the call must be ended there.
+- **Moved:** Floating alerts and Hide sensitive apps are in Alerts' ⋮ menu; "Find the phone behind a router" and "Use the network cable" are in Settings' Details fold
+  under Phones; adb and scrcpy are folded under This Mac and open themselves when one is missing. The settings search opens the right fold.
+- **Rules that came out of it:** on a card a button has the role `.surface`, on the page `.tonal` (the colour of cards); a switch that is off has an edge and no ×;
+  below `HomeArrangement.isTight` Home's three cards are equally wide and shorten their titles.
+- **Call a number:** Home › More, or type a number into the search. Our choice instead of the planned dial pad through the companion: it goes `cmd activity start-activity -a android.intent.action.CALL -d tel:…` as the adb shell,
+  which holds CALL_PHONE (seen on simulated 9 to 17). So nothing is asked for and the companion needs no new permission, but it needs the cable or Screen over Wi-Fi.
+  `PhoneNumber` lets only digits and one leading plus through; codes with `*` and `#` are refused (they can cost money or change the phone).
+  - The search only opens the window with the number filled in, and its line comes last: Return on "1080" or "5555" must not place a call.
+  - The number is in memory only. On Linux its `Debug` prints nothing.
+  - `OwnCall`: from the click until the phone says the call is over. It makes the panel show for this outgoing call (others made on the phone still don't), under the
+    number as typed until the phone's alert has a name; never under Privacy Blur. After 8 s without a call it says what may be in the way (which SIM card, an
+    emergency number) and listens for a minute more.
+  - **Tried** on simulated phones 9 to 17 with the screen off, and on 9, 12, 14 and 16 locked with a PIN: the call starts within 2 s; an emergency number is never
+    called. A number with a plus reaches the modem as typed (seen on 9 and 12); the newer simulated networks hang up on it.
+    **Not tried:** a real phone, two SIM cards, a brand that asks before the shell may call.
+- **Linux** has "Call a number" too (`conduit-scrcpy/src/dial.rs`, `features/calls/starter.rs`, `ui/call_sheet.rs`), and the Mac's words and button order on the call card.
+  All its tests ran on Fedora, and `linux/scripts/pretend-phone/dial.py` clicks through it with a pretend adb. That found one bug: during a call begun on the
+  computer the window closed itself without saying "The phone is in a call already". Its call card still has the older rows of buttons.
+- **Picture runs** (outside the repo) shared one settings file when run side by side: a click test in one changed the other. Separate bundle identifiers cure that.
+
+### 10.7y A phone whose screen is broken (2026-12-31)
+
+- **"This phone's screen is broken"** in Settings › Set up your phone, kept for each phone (`conduit.phones.brokenScreen`, peer ids; a phone paired
+  again keeps it on the Mac). Off by default. `BrokenScreen.swift`, `mirror/broken.rs`. The other Linux look has no such page: there it is with Mirror's switches.
+- Mirror opens by itself once each time that phone comes; gone for 20 s counts as gone, so changing from the cable to Wi-Fi opens nothing twice. One that the
+  user closes stays closed (scrcpy ends with 0). On the Mac one that the connection ended comes back after 3 s, at most three times in a row; the Linux
+  mirror reconnects on its own. Never over PC Mode, the camera, a recording or under Privacy Blur. Not the picture without scrcpy: the phone asks there each time.
+- It grants nothing. Its words point to "Keep this Mac allowed" while that is off, and say to do in Mirror what other hints want "on the phone".
+  An app that hides its page no longer sends the user to look at that phone.
+- `RemotePcAllowed` is `ChosenPhones` now: both switches are lists of phones.
+- **Known limit:** over Wi-Fi a dead link can leave scrcpy hanging without an end. Then nothing opens Mirror again until that window is closed.
+- **Linux, clicked through** (`dial.py`, both looks, a pretend phone without a picture): Mirror opens when the switch goes on and at the next start, stays closed
+  when the user closed it, does not open again after a gap of 5 s, does after 23 s.
+- **Mac: built, not tried:** the rules pass their tests and the Settings page was looked at in pictures. No Mirror has opened or come back through this
+  switch in the running app yet. No real phone has had it on either computer.
+
 ## 11. Probes and tooling reference
 
 **`scripts/probes/perf-baseline.sh`** (not read-only: it sends key events, launches the app and resets `gfxinfo`; results in `scripts/probes/results/perf-<timestamp>/`)
@@ -2073,8 +2115,11 @@ phone keeps one control session).
 
 ## 12. Exact next steps, in order
 
-**Current track (2026-12-24):** `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. Phases 0-2 are done (10.7j, 10.7k);
-next is Phase 3, link drops and Mirror recovery, which the user put before the notification bugs of step 1.
+**Current track (2026-12-31):** `docs/design/2026-12-31-what-comes-next-plan.md`: every Apple Continuity feature against Conduit, what only
+Android makes possible, the order to build in, what needs the user's yes, and what adb may do on Android 9 to 17. First in it: "Continue here".
+
+Before that (2026-12-24): `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. Phases 0-2 are done (10.7j, 10.7k);
+then came Phase 3, link drops and Mirror recovery, which the user put before the notification bugs of step 1.
 
 0a. **Zero-touch connection (10.7b):** verified live (commit `5745afe`). What stays manual is OS consent only:
    "Allow USB debugging" on the phone and macOS Local Network approval (once per signing identity).

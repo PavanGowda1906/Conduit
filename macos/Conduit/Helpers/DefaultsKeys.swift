@@ -61,6 +61,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case callSound = "conduit.calls.sound"
     /// The user has read what recording a call means (`CallSound.question`).
     case callRecordingKnown = "conduit.calls.recordingKnown"
+    /// The panel of a running call is only a bar: name, clock, Mute and End.
+    case callPanelSmall = "conduit.calls.panelSmall"
     /// `SoundDevice.saved`: what calls on this Mac listen with and play on. Without them it is what macOS uses (`CallDevices`).
     case callMicrophone = "conduit.calls.microphone"
     case callSpeakers = "conduit.calls.speakers"
@@ -68,6 +70,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case callSpeakersTold = "conduit.calls.speakersTold"
     /// The Mirror starts when Conduit opens. Bool, off by default (`MirrorWhenAppOpens`).
     case mirrorWhenAppOpens = "conduit.mirror.whenAppOpens"
+    /// Peer ids of the phones whose screen is broken (`BrokenScreen`).
+    case brokenScreens = "conduit.phones.brokenScreen"
     /// The Mirror starts when its page opens.
     case mirrorStartOnOpen = "conduit.mirror.startOnOpen"
     /// Lens, angle, shape and zoom (`SavedCameraChoices`).
@@ -93,7 +97,7 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     /// Legacy location of the restore journal; read once and moved to `RecoveryJournalFile`.
     case pcModeLegacySettingsJournal = "conduit.pcMode.settingsJournal"
     // Remote PC
-    /// Peer ids of the phones that may control this Mac (`RemotePcAllowed`; none by default).
+    /// Peer ids of the phones that may control this Mac (`ChosenPhones`; none by default).
     case remotePcAllowed = "conduit.remotePc.allowed"
     // Apps and Alerts pages: package names only
     /// Peer id -> pinned packages (`PackagesByPhone`).

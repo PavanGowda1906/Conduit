@@ -163,6 +163,7 @@ const INDEX: &[Entry] = &[
     entry(CONNECTION, "remote", "Let this phone control this computer", "remote touchpad keyboard mouse input allow"),
     entry(CONNECTION, "firewall", "Firewall", "ufw firewalld port blocked pairing"),
     entry(MIRROR, "mirror_when_app_opens", "Turn on Mirror when app opens", "automatic start launch login by itself screen phone"),
+    entry(MIRROR, "broken_screen", "This phone's screen is broken", "cracked dead dark black touch display damaged mirror opens by itself"),
     entry(MIRROR, "mirror_quality", "Mirror quality", "preset resolution sharp data saver balanced picture"),
     entry(MIRROR, "mirror_fps", "Frame rate", "fps hz smooth 120 60"),
     entry(MIRROR, "mirror_bit_rate", "Bit rate", "mbit bandwidth"),

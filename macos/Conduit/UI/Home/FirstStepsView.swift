@@ -27,7 +27,7 @@ struct FirstStepsView: View {
             broken
         }
         .frame(maxWidth: 720, alignment: .leading)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { guide.appeared() }
         .onDisappear { guide.disappeared() }
     }
@@ -54,7 +54,7 @@ struct FirstStepsView: View {
                             guide.run(action)
                         }
                         if row.hasOtherWay {
-                            PixelPillButton("Another way", icon: icon(.download), role: .tonal, height: 40) { showWireless() }
+                            PixelPillButton("Another way", icon: icon(.download), role: .surface, height: 40) { showWireless() }
                         }
                     }
                     .padding(.top, 4)

@@ -3,6 +3,7 @@
 
 use crate::shortcuts::ShortcutAction;
 use crate::ui::Section;
+use conduit_scrcpy::dial::{OwnCall, PhoneNumber};
 
 /// The parts of the Settings window the search jumps to. The last five are not on the Mac.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +166,10 @@ pub enum Act {
     PairCode,
     Ring,
     SendToPhone,
+    /// Asks for the number.
+    CallNumber,
+    /// The same, with the number that was typed filled in.
+    Call(PhoneNumber),
     RecentClips,
     WhatsNew,
     Help,
@@ -327,6 +332,8 @@ pub fn commands(
             "share url upload push photo",
         )
         .enabled(now.connected),
+        SearchCommand::new(Act::CallNumber, OwnCall::TITLE, "Or just type the number here", "call", "dial telephone phone ring up")
+            .enabled(now.connected),
         SearchCommand::new(
             Act::RecentClips,
             "Recent clips",
@@ -439,6 +446,14 @@ pub fn results<'a>(query: &str, commands: &'a [SearchCommand]) -> Vec<&'a Search
     hits
 }
 
+/// The line for a phone number that was typed. It goes last: "5555" may be meant for something else.
+pub fn call_line(query: &str, commands: &[SearchCommand]) -> Option<SearchCommand> {
+    let number = PhoneNumber::parse(query)?;
+    let title = format!("Call {}", number.shown());
+    let on = commands.iter().any(|c| c.act == Act::CallNumber && c.enabled);
+    Some(SearchCommand::new(Act::Call(number), &title, OwnCall::DETAIL, "call", "").enabled(on))
+}
+
 /// How many letters differ, at most.
 fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
@@ -518,6 +533,18 @@ mod tests {
         assert_eq!(all[0].keys.as_deref(), Some("Ctrl+1"));
         assert!(!all.iter().any(|c| matches!(c.act, Act::Settings(_))));
         assert_eq!(results("   ", &list), all);
+    }
+
+    #[test]
+    fn a_typed_number_is_there_to_be_called() {
+        let on = commands(|n| n.connected = true);
+        let line = |q: &str, l: &[SearchCommand]| call_line(q, l).map(|c| (c.title, c.enabled));
+        assert_eq!(line(" +49 30 1234567 ", &on), Some(("Call +49 30 1234567".to_owned(), true)));
+        assert_eq!(line("0301234567", &plain()), Some(("Call 0301234567".to_owned(), false)), "no phone");
+        assert_eq!(line("31.12.2026", &on), None);
+        assert_eq!(line("camera", &on), None);
+        assert!(!titles("5555", &on).is_empty());
+        assert_eq!(titles("dial", &on).first().map(String::as_str), Some("Call a number"));
     }
 
     #[test]

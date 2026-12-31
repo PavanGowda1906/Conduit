@@ -21,13 +21,13 @@ same pages, controls and shortcuts. Both use the same Android companion and the 
 | Clipboard | Two-way text and image sync, with echo guard; what a password manager hides is skipped; Recent Clips of the last hour, in memory only |
 | Paste and drop into the phone | Copy a file or take a screenshot on the computer, then press ⌘V (Ctrl+V) in the Mirror, PC Mode or an app window, or drop files on it: the app that is open there gets them |
 | Files | Browse, search, upload and download, several files or whole folders at once; the phone as a disk in **Finder** (loopback-only WebDAV) or in the Linux file manager (FUSE) |
-| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark; Game mode and game controllers; Screen over Wi-Fi: wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
+| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark, or be broken: then Mirror opens by itself whenever that phone connects; Game mode and game controllers; Screen over Wi-Fi: wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
 | PC Mode | A DeX-style desktop on a virtual display: taskbar, app drawer, tiling layouts, window controls, Quick Settings |
 | App windows | Open any phone app in its own window; app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
 | Camera | The phone camera in a window, with MP4/MKV recording; on Linux also as a webcam (v4l2loopback) |
 | Handoff | Screenshot and photo handoff, share sheet to the computer, send URLs and files to the phone |
 | Control the computer | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
-| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring phone, call awareness (opt-in), a search for everything (⌘K, Ctrl+K), configurable shortcuts |
+| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring phone, call awareness (opt-in), calling a number typed on the computer, a search for everything (⌘K, Ctrl+K), configurable shortcuts |
 | Look | **Pixel** (solid, the default) or **Liquid Glass** with a slider from Clear to Tinted; Material You / Monet colours on both sides, terminal themes and your own |
 
 The full feature inventory, protocol reference and known issues are in [`docs/HANDOFF.md`](docs/HANDOFF.md).

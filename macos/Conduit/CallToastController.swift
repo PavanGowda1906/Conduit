@@ -18,7 +18,7 @@ final class CallToastController {
         let env = environment
         let call = env.tunnel.state == .active ? env.telemetry.call : nil
         let isHeardHere = env.callSound.sound.isActive
-        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName, caller: env.caller, isHeardHere: isHeardHere) : nil
+        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName, caller: env.caller, isOurs: isHeardHere || env.callStarter.own.isUp) : nil
         env.notifications.callIsShown = popup != nil
         switch keeper.update(popup, isLive: call != nil, isHeardHere: isHeardHere) {
         case .none: break
@@ -133,11 +133,11 @@ final class CallPanel: ConduitToastPanel {
 }
 
 private extension CallPopup {
-    init?(_ call: CallInfo?, phone: String?, caller: String?, isHeardHere: Bool) {
+    init?(_ call: CallInfo?, phone: String?, caller: String?, isOurs: Bool) {
         guard let call else { return nil }
         self.init(phase: .init(call.phase), isIncoming: call.isIncoming, canControl: call.canControl,
                   isShared: call.supported && call.permissionGranted && call.enabled, phone: phone, caller: caller,
-                  isHeardHere: isHeardHere)
+                  isOurs: isOurs)
     }
 }
 

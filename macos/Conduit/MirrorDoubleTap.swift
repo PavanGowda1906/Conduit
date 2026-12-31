@@ -15,6 +15,8 @@ final class MirrorDoubleTap {
     private let front: PhoneFrontWatch
     /// A few words for the user.
     var say: ((_ title: String, _ detail: String) -> Void)?
+    /// Of the phone in use: nobody can look at it.
+    var isScreenBroken: () -> Bool = { false }
     /// The long explanation is given once for each mirror.
     private var explainedLock = false
     /// Said once for each mirror, and again after a click woke the phone.
@@ -65,7 +67,7 @@ final class MirrorDoubleTap {
         case .asksForPin: askForPin()
         case .hidden where !toldHidden:
             toldHidden = true
-            say?(PhoneFront.hiddenTitle, PhoneFront.hiddenDetail)
+            say?(PhoneFront.hiddenTitle, isScreenBroken() ? BrokenScreen.hiddenDetail : PhoneFront.hiddenDetail)
         case .home, .other, .hidden, nil: break
         }
     }

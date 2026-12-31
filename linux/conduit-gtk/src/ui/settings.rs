@@ -89,7 +89,7 @@ pub const INDEX: &[Entry] = &[
     entry(PHONE, "connection", "Connect over", "connection mode usb cable wi-fi wifi only automatic transport route"),
     entry(PHONE, "auto_pair_over_usb", "Pair by itself over the cable", "automatically usb plug in zero click trust"),
     entry(PHONE, "find_phone_behind_router", "Find the phone behind a router", "tether ethernet network extender hop"),
-    entry(PHONE, "phone_setup", "Set up your phone", "permissions grant automatic accessibility notification access keep allowed call hold keypad speaker"),
+    entry(PHONE, "phone_setup", "Set up your phone", "permissions grant automatic accessibility notification access keep allowed call hold keypad speaker broken cracked dead dark black screen display mirror opens by itself"),
     entry(PHONE, "permissions", "What the phone reports", "phone permissions notification access all files restricted settings grant"),
     entry(PHONE, "remote", "Let this phone control this computer", "remote touchpad keyboard mouse input allow"),
     entry(PHONE, "link_facts", "Details", "link encryption keys pairing keyring latency address lan wi-fi wifi android version model peer"),
@@ -2430,7 +2430,7 @@ pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, 
             if let Some(o) = over {
                 offer_text.set_text(&oversize_note(&o));
             }
-            note.set_text(if s.pcmode.is_active() { "Counts from the next start of PC Mode." } else { "" });
+            note.set_text(if s.pcmode.is_active() { "Works from the next time you open PC Mode" } else { "" });
             note.set_visible(s.pcmode.is_active());
         })
     };

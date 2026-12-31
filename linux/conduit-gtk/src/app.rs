@@ -306,6 +306,7 @@ impl Controller {
         if opens {
             crate::mirror::at_open::app_opened(&self.ctx);
         }
+        crate::mirror::broken::watch(&self.ctx);
     }
 
     fn start_hidden(&self, app: &adw::Application) {
@@ -314,6 +315,7 @@ impl Controller {
         self.pending_hidden.set(true);
         self.settle_visibility();
         crate::mirror::at_open::app_opened(&self.ctx);
+        crate::mirror::broken::watch(&self.ctx);
     }
 
     /// Once capabilities are known: a hidden start without a tray opens the window after all, and

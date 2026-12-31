@@ -19,15 +19,15 @@ struct MirrorCameraView: View {
                 headerBar
                 notices
 
-                GeometryReader { proxy in
-                    Color.clear.frame(height: 0)
-                        .preference(key: MirrorWidthKey.self, value: proxy.size.width)
-                }
-                .frame(height: 0)
-
                 screenCard
                 pcModeCard
                 cameraCard
+            }
+            // Behind the content, not a row in it: a zero-height row would double the spacing.
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: MirrorWidthKey.self, value: proxy.size.width)
+                }
             }
             .padding(.horizontal, 28)
             .padding(.top, 20)
@@ -77,7 +77,7 @@ struct MirrorCameraView: View {
             }
         } else if case .unavailable(let why) = env.streamRoute {
             notice(why + ".") {
-                PixelPillButton("How to fix", role: .tonal, height: 32) { env.commands.showSettings(.wirelessMirroring) }
+                PixelPillButton("How to fix", role: .surface, height: 32) { env.commands.showSettings(.wirelessMirroring) }
             }
             if env.tunnel.isWifiRoute { simpleMirror }
         }
@@ -89,7 +89,7 @@ struct MirrorCameraView: View {
     private func notice(_ text: String, isError: Bool = false, @ViewBuilder button: () -> some View) -> some View {
         HStack(spacing: 10) {
             PixelIcon(isError ? "warning" : "info", size: 18, isFilled: isError)
-                .foregroundStyle(isError ? palette.onErrorContainer : palette.onSurfaceVariant)
+                .foregroundStyle(isError ? palette.onErrorContainer : palette.accent)
             Text(text)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(isError ? palette.onErrorContainer : palette.onSurface)
@@ -99,8 +99,8 @@ struct MirrorCameraView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .pixelSurface(isError ? palette.errorContainer : palette.surfaceContainer,
-                      in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: isError ? .error : .neutral)
+        .pixelSurface(isError ? palette.errorContainer : palette.surfaceContainerHigh,
+                      in: RoundedRectangle(cornerRadius: 24, style: .continuous), tone: isError ? .error : .neutral)
     }
 
     /// The mirror without adb: the only one after a phone restart, and still behind scrcpy otherwise.
@@ -187,7 +187,7 @@ struct MirrorCameraView: View {
             }
         }
         .padding(14)
-        .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
         chips("Largest size", "mirror.maxSize", [(Int?.none, "Full"), (1920, "1920 px"), (1280, "1280 px"), (1024, "1024 px"), (800, "800 px")],
               selected: env.scrcpy.screenOptions.maxSize) { env.scrcpy.screenOptions.maxSize = $0 }
@@ -241,7 +241,7 @@ struct MirrorCameraView: View {
 
             if pc.pendingRestore != nil, !pc.isActive {
                 // R-31: the phone kept PC Mode's settings; put them back on request.
-                PixelPillButton("Put the phone's settings back", icon: "restart_alt", role: .tonal, height: 36) {
+                PixelPillButton("Put the phone's settings back", icon: "restart_alt", role: .surface, height: 36) {
                     env.pcMode.restoreNow()
                 }
                 .help("Turns the phone's screen back on and puts back the window settings PC Mode changed")
@@ -311,7 +311,7 @@ struct MirrorCameraView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(palette.surfaceContainer, in: Capsule())
+        .background(palette.surfaceContainerLow, in: Capsule())
     }
 
     // MARK: - Phone camera
@@ -410,7 +410,7 @@ struct MirrorCameraView: View {
                 .foregroundStyle(palette.onSurfaceVariant)
             }
             .padding(14)
-            .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }
 
@@ -420,13 +420,13 @@ struct MirrorCameraView: View {
     private func card(_ card: MirrorCard, state: MirrorCard.State, line: String? = nil, canPress: Bool, press: @escaping () -> Void,
                       @ViewBuilder always: () -> some View, @ViewBuilder options: @escaping () -> some View) -> some View {
         let isOff = state == .off
-        return PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
+        return PixelCard(radius: 24, padding: 20, surfaceColor: palette.surfaceContainerHigh) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
                     PixelIcon(card.icon, size: 22, isFilled: !isOff)
                         .foregroundStyle(isOff ? palette.primary : palette.strong.text)
                         .frame(width: 44, height: 44)
-                        .background(isOff ? palette.surfaceContainer : palette.strong.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(isOff ? palette.surfaceContainerLow : palette.strong.color, in: Circle())
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.title)
@@ -441,7 +441,7 @@ struct MirrorCameraView: View {
 
                     Spacer(minLength: 12)
 
-                    PixelPillButton(isOff ? "Start" : "Stop", icon: isOff ? "play_arrow" : "stop_circle", role: isOff ? .primary : .tonal, height: 40, action: press)
+                    PixelPillButton(isOff ? "Start" : "Stop", icon: isOff ? "play_arrow" : "stop_circle", role: isOff ? .primary : .surface, height: 40, action: press)
                         .disabled(!canPress)
                         .accessibilityLabel("\(isOff ? "Start" : "Stop") \(card.title)")
                 }
@@ -508,13 +508,13 @@ struct MirrorCameraView: View {
         PixelSegmentedButtons(
             items.map { PixelSegment($0.0, $0.1) },
             selection: selection,
-            trackColor: palette.surfaceContainer
+            trackColor: palette.surfaceContainerLow
         )
     }
 
     @ViewBuilder
     private func switchRow(_ title: String, subtitle: String, position: PixelSegmentPosition, isOn: Binding<Bool>) -> some View {
-        PixelGroupRow(position: position, baseColor: palette.surfaceContainer, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+        PixelGroupRow(position: position, baseColor: palette.surfaceContainerLow, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)

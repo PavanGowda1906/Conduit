@@ -26,6 +26,7 @@ struct CommandBarHost: View {
                 case .sendToPhone: SendToPhoneSheet()
                 case .recentClips: RecentClipsSheet(recent: env.clipboard.recent)
                 case .whatsNew: WhatsNewSheet()
+                case .callNumber: CallNumberSheet(starter: env.callStarter)
                 case .phones: PhoneListView(isSheet: true) { commands.sheet = nil }.onExitCommand { commands.sheet = nil }
                 }
             }
@@ -61,7 +62,7 @@ private struct CommandBarView: View {
                 HStack(spacing: 12) {
                     PixelIcon("search", size: 20)
                         .foregroundStyle(colors.onSurfaceVariant)
-                    CommandField(text: $query, placeholder: "Search pages, actions and settings", color: NSColor(colors.onSurface), hint: NSColor(colors.onSurfaceVariant),
+                    CommandField(text: $query, placeholder: "Search, or type a phone number to call", color: NSColor(colors.onSurface), hint: NSColor(colors.onSurfaceVariant),
                                  move: { selected = CommandSearch.moved(selected, by: $0, count: found.count) },
                                  submit: { pick(found, selected) }, cancel: close)
                         .frame(height: 24)

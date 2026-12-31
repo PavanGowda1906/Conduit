@@ -18,6 +18,7 @@
 
 mod buttons;
 pub mod sound;
+mod starter;
 
 use self::buttons::CallButtons;
 use crate::client::{error_text, HubEvent};
@@ -30,6 +31,7 @@ use crate::state::{Changes, StateData};
 use crate::toasts::{call_elapsed, call_place, call_standing, call_symbol, now_ms, CallCard, CallCommand, CallKind, CallPresenter};
 use crate::ui::Ctx;
 use conduit_ffi::{CallAction, CallControlsInfo, CallInfo, CallPhase, ConduitError, TelemetryInfo, TelemetryUpdate};
+use conduit_scrcpy::dial::OwnCall;
 use conduit_scrcpy::shell::call_handover;
 use gtk::{glib, prelude::*};
 use std::cell::{Cell, RefCell};
@@ -131,6 +133,12 @@ pub struct CallAwareness {
     card: RefCell<Option<CallCard>>,
     /// The call's sound on this computer.
     pub sound: Rc<sound::CallSound>,
+    /// The call that was started here.
+    pub own: RefCell<OwnCall>,
+    own_attempt: Cell<u64>,
+    own_line: RefCell<Option<String>>,
+    /// How that call goes.
+    pub own_changed: Observers,
     /// Runs on every view change (main thread).
     pub observers: Observers,
 }
@@ -164,6 +172,10 @@ impl CallAwareness {
                 controls: RefCell::default(),
                 card: RefCell::new(None),
                 sound,
+                own: RefCell::default(),
+                own_attempt: Cell::new(0),
+                own_line: RefCell::default(),
+                own_changed: Observers::default(),
                 observers: Observers::default(),
             }
         });
@@ -202,15 +214,27 @@ impl CallAwareness {
         this
     }
 
+    /// Who is on the phone: as its alert says, else the number that was typed here.
+    fn caller(&self) -> Option<String> {
+        if design::demo::enabled() {
+            return Some("Ana Torres".into());
+        }
+        let own = || self.own.borrow().caller().filter(|_| !crate::features::transfers::is_private()).map(str::to_owned);
+        self.notifications.caller().or_else(own)
+    }
+
     /// The phone's alerts or Privacy Blur changed.
     pub fn caller_may_have_changed(&self) {
         let Some(card) = self.card() else { return };
-        if self.notifications.caller() != card.caller {
+        if self.caller() != card.caller {
             self.apply(self.view.get(), card.phone);
         }
     }
 
-    fn on_event(&self, ev: &HubEvent) {
+    fn on_event(self: &Rc<Self>, ev: &HubEvent) {
+        if let HubEvent::PhoneChanged = ev {
+            self.forget_own();
+        }
         match ev {
             HubEvent::Telemetry(TelemetryUpdate::Call { call } | TelemetryUpdate::Snapshot { snapshot: TelemetryInfo { call, .. } }) => {
                 if call.phase != CallPhase::OffHook {
@@ -231,7 +255,9 @@ impl CallAwareness {
         }
     }
 
-    fn refresh(&self, d: &StateData) {
+    fn refresh(self: &Rc<Self>, d: &StateData) {
+        let is_incoming = d.telemetry.as_ref().is_some_and(|t| t.call.is_incoming);
+        self.follow_own(starter::call_now(d.telemetry.as_ref(), d.telemetry_stale), is_incoming);
         let on = call_alerts_on(&self.ctx.settings.borrow().extra);
         let view = call_view(on, d.telemetry.as_ref(), d.telemetry_stale);
         let is_known = !on || d.telemetry.is_some() && !d.telemetry_stale;
@@ -242,7 +268,7 @@ impl CallAwareness {
         }
     }
 
-    fn sound_changed(&self) {
+    fn sound_changed(self: &Rc<Self>) {
         if design::demo::enabled() {
             if let Some(card) = self.card() {
                 self.apply(self.view.get(), card.phone);
@@ -263,12 +289,13 @@ impl CallAwareness {
             kind,
             can_control: view.can_control(),
             phone,
-            caller: if design::demo::enabled() { Some("Ana Torres".into()) } else { self.notifications.caller() },
+            caller: self.caller(),
             started_ms: match view {
                 CallView::Ongoing { since_ms, .. } => call_started_ms(since_ms, self.first_seen.get(), now_ms()),
                 _ => self.first_seen.get(),
             },
-            rang_here: matches!(view, CallView::Ringing { incoming: true, .. } | CallView::Ongoing { incoming: true, .. }),
+            rang_here: matches!(view, CallView::Ringing { incoming: true, .. } | CallView::Ongoing { incoming: true, .. })
+                || self.own.borrow().is_up(),
             controls: sound.controls(self.controls.borrow().clone()).filter(|_| kind == CallKind::Ongoing),
             sound,
         });
@@ -420,9 +447,14 @@ impl CallAwareness {
         col.append(&title);
         col.append(&detail);
         let answer = PillButton::new("call", "Answer", Role::Primary).button;
+        // One to refuse a call, one to hang up; only one of them shows. In the order the pop-up has them.
+        let decline = PillButton::new("call_end", "Decline", Role::Danger).button;
+        set_accessible_label(&decline, "Decline call", true);
         let end = PillButton::new("call_end", "End", Role::Danger).button;
+        set_accessible_label(&end, "End call", true);
         row.append(&circle);
         row.append(&col);
+        row.append(&decline);
         row.append(&answer);
         row.append(&end);
         whole.append(&row);
@@ -431,7 +463,7 @@ impl CallAwareness {
         whole.append(&sound.root);
         let root = card(&whole, 24.0);
         root.set_visible(false);
-        for (b, f) in [(&answer, Self::answer as fn(&Self)), (&end, Self::end)] {
+        for (b, f) in [(&answer, Self::answer as fn(&Self)), (&decline, Self::end), (&end, Self::end)] {
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(this) = weak.upgrade() {
@@ -442,13 +474,13 @@ impl CallAwareness {
 
         let ticking = Rc::new(Cell::new(false));
         let weak = Rc::downgrade(self);
-        let parts = (root.downgrade(), title.downgrade(), detail.downgrade(), glyph.downgrade(), answer.downgrade(), end.downgrade());
+        let parts = (root.downgrade(), title.downgrade(), detail.downgrade(), glyph.downgrade(), answer.downgrade(), decline.downgrade(), end.downgrade());
         let render = move || {
             // Nobody else keeps it.
             let _row = &sound;
             let Some(this) = weak.upgrade() else { return };
-            let (Some(root), Some(title), Some(detail), Some(glyph), Some(answer), Some(end)) =
-                (parts.0.upgrade(), parts.1.upgrade(), parts.2.upgrade(), parts.3.upgrade(), parts.4.upgrade(), parts.5.upgrade())
+            let (Some(root), Some(title), Some(detail), Some(glyph), Some(answer), Some(decline), Some(end)) =
+                (parts.0.upgrade(), parts.1.upgrade(), parts.2.upgrade(), parts.3.upgrade(), parts.4.upgrade(), parts.5.upgrade(), parts.6.upgrade())
             else {
                 return;
             };
@@ -461,8 +493,8 @@ impl CallAwareness {
             detail.set_text(&home_detail(&card, now_ms()));
             design::icon::set_symbol(&glyph, home_symbol(Some(card.kind)));
             answer.set_visible(card.can_control && ringing_in);
-            end.set_visible(card.can_control);
-            set_accessible_label(&end, if ringing_in { "Decline call" } else { "End call" }, true);
+            decline.set_visible(card.can_control && ringing_in);
+            end.set_visible(card.can_control && !ringing_in);
             let who = card.caller.as_ref().map(|c| format!(", {c}")).unwrap_or_default();
             set_accessible_label(&root, &format!("{} on {}{who}", home_title(card.kind), card.phone), false);
             if card.kind == CallKind::Ongoing && !ticking.replace(true) {
@@ -492,7 +524,7 @@ fn home_title(kind: CallKind) -> &'static str {
     match kind {
         CallKind::Incoming => "Incoming call",
         CallKind::Outgoing => "Outgoing call",
-        CallKind::Ongoing => "Call in progress",
+        CallKind::Ongoing => "On a call",
     }
 }
 
@@ -508,11 +540,16 @@ fn home_symbol(kind: Option<CallKind>) -> &'static str {
 fn home_detail(c: &CallCard, now: i64) -> String {
     if c.kind == CallKind::Ongoing {
         let time = call_elapsed(c.started_ms, now);
-        let place = if c.can_control { c.phone.as_str() } else { "End it on the phone" };
         let recording = c.sound.line(now);
+        let standing: Vec<&str> = call_standing(c.controls.as_ref()).into_iter().chain(call_place(c)).collect();
+        // The phone's name only stands there when nothing more to the point does.
+        let place = match c.can_control {
+            false => Some("End it on the phone"),
+            true => standing.is_empty().then_some(c.phone.as_str()),
+        };
         return std::iter::once(time.as_str())
-            .chain(call_standing(c.controls.as_ref()))
-            .chain([call_place(c).unwrap_or(place)])
+            .chain(standing)
+            .chain(place)
             .chain(recording.as_deref())
             .collect::<Vec<_>>()
             .join(" · ");
@@ -582,6 +619,7 @@ mod tests {
         assert_eq!(home_detail(&card(CallKind::Incoming, true), 90_000), "Answer or decline it here");
         assert_eq!(home_detail(&card(CallKind::Ongoing, true), 84_000), "1:23 · Phone");
         assert_eq!(home_detail(&card(CallKind::Ongoing, false), 84_000), "1:23 · End it on the phone");
+        assert_eq!(home_title(CallKind::Ongoing), "On a call");
         let mut here = card(CallKind::Ongoing, true);
         here.sound.place = sound::rules::Place::Here;
         here.sound.recording_since = Some(74_000);

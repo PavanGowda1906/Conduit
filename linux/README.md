@@ -154,6 +154,8 @@ Build needs Rust stable, `pkg-config`, and the GTK4 + libadwaita development fil
 3. Without a cable, install the companion on the phone, then scan the QR code or use the pairing code.
 4. *Set up everything* in Settings allows the rest with one click: mirroring without a tap on the phone, and
    controlling the phone from here.
+5. A phone with a broken screen: switch on *This phone's screen is broken* there. Mirror then opens by itself every time
+   that phone connects.
 
 Without USB debugging the phone app asks for each permission itself. On Android 15/16, sideloaded apps may need
 **Restricted Settings** enabled first: App info, then the ⋮ menu, then *Allow restricted settings*.
@@ -265,6 +267,9 @@ together. Turning it off takes that back. Only a desktop without such a portal n
 
 ## Calls
 
+*Call a number* (Home › More, or type the number into the search, Ctrl+K) lets the phone dial it, with its own SIM card.
+It needs the cable or *Screen over Wi-Fi*. Emergency numbers have to be dialled on the phone.
+
 While you are in a call, its card on Home and its notification have more than *End*, as far as the phone allows it:
 
 - **Talk on this computer** takes the call to this computer's microphone and speakers, and *Back to phone* returns it.
@@ -274,7 +279,7 @@ While you are in a call, its card on Home and its notification have more than *E
 - **Microphone** and **Speaker** can be changed during the call, and in Settings before it. One that is unplugged is
   used again when it is back.
 
-Both need the cable or *Screen over Wi-Fi*: a small helper of Conduit's own runs on the phone through adb for as long
+Talking here and recording need the cable or *Screen over Wi-Fi*: a small helper of Conduit's own runs on the phone through adb for as long
 as the call uses it (`linux/crates/conduit-mirror/call-helper`), installs nothing and removes itself. The other
 person's echo is taken out by GStreamer's `webrtcdsp`; without it (Arch: `gst-plugins-bad`) use headphones. One switch
 in Settings, *Record calls, talk through this computer*, turns all of this off.

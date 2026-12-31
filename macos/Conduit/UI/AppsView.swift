@@ -226,7 +226,7 @@ struct AppsView: View {
             if isAway, env.adbReachable { installButton }
             if !isAway {
                 sortMenu
-                PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 38, action: refresh)
+                PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 36, action: refresh)
                     .disabled(env.tunnel.state != .active || env.appCatalog.isLoading)
             }
         }
@@ -266,7 +266,7 @@ struct AppsView: View {
             }
             .foregroundStyle(palette.onSurface)
             .padding(.horizontal, 12)
-            .frame(height: 38)
+            .frame(height: 36)
             .pixelSurface(palette.surfaceContainer, in: Capsule(), isControl: true)
         }
         .menuStyle(.button)
@@ -452,7 +452,7 @@ struct AppsView: View {
         let windowPhase = env.appWindows.phase(app.package)
         let validPkg = AndroidName.isValidPackage(app.package)
 
-        PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainer) {
+        PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainerHigh) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 12) {
                     if let icon = env.appCatalog.icons[app.package] {
@@ -505,14 +505,14 @@ struct AppsView: View {
                 HStack(spacing: 8) {
                     switch windowPhase {
                     case .open:
-                        PixelPillButton("Close window", icon: "close", role: .tonal, height: 34, fillWidth: true) {
+                        PixelPillButton("Close window", icon: "close", role: .surface, height: 34, fillWidth: true) {
                             env.appWindows.stop(package: app.package)
                         }
                     case .opening:
-                        PixelPillButton("Opening…", role: .tonal, height: 34, fillWidth: true) {}
+                        PixelPillButton("Opening…", role: .surface, height: 34, fillWidth: true) {}
                             .disabled(true)
                     case .closed:
-                        PixelPillButton("Open here", role: .tonal, height: 34, fillWidth: true) { openInWindow(app) }
+                        PixelPillButton("Open here", role: .surface, height: 34, fillWidth: true) { openInWindow(app) }
                             .disabled(!env.scrcpy.isAvailable || !validPkg)
                     }
 
@@ -579,7 +579,7 @@ struct AppsView: View {
             PixelIcon("more_vert", size: 18)
                 .foregroundStyle(palette.onSurface)
                 .frame(width: 30, height: 30)
-                .background(palette.surfaceContainerHigh, in: Circle())
+                .background(palette.surfaceContainerLow, in: Circle())
                 .contentShape(Circle())
         }
         // Not `.borderlessButton`: that one flattens the label and cuts off the icon font.

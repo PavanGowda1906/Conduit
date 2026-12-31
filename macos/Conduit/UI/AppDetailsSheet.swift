@@ -64,7 +64,7 @@ struct AppDetailsSheet: View {
 
             HStack {
                 Spacer()
-                PixelPillButton("Close", role: .tonal, height: 38) { dismiss() }
+                PixelPillButton("Close", role: .surface, height: 38) { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -189,8 +189,9 @@ struct AppDetailsSheet: View {
         switch answer {
         case .asking:
             waiting("Reading permissions…")
-        case .failed(let why):
-            text(why)
+        case .failed:
+            // "About" says why.
+            text("Not known right now.")
         case .known(let d):
             let allowed = d.grantedGroups
             if allowed.isEmpty {

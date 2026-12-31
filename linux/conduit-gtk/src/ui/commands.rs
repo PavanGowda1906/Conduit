@@ -10,7 +10,7 @@ use crate::features::mount::MountStatus;
 use crate::scrcpy_ui;
 use crate::shortcuts::{self, ShortcutAction};
 use crate::state::PairingActivity;
-use crate::ui::{home, pairing, phones, recent_clips, send_sheet, settings, whats_new, Ctx, Section};
+use crate::ui::{call_sheet, home, pairing, phones, recent_clips, send_sheet, settings, whats_new, Ctx, Section};
 use crate::session;
 use gtk::prelude::*;
 use search::{Act, OtherPhone, SearchCommand, Situation};
@@ -103,12 +103,13 @@ pub fn install(ctx: &Ctx, bar: &CommandBar) {
         let list = search::commands(&now, |a| can_perform(a, &able), |a| shortcuts::combo(a).map(|c| c.display()));
         let ctx = ctx2.clone();
         Rc::new(move |query: &str| {
+            let call = search::call_line(query, &list);
             let mut found = search::results(query, &list);
-            let guessed = found.is_empty();
+            let guessed = found.is_empty() && call.is_none();
             if guessed {
                 found = search::closest(query, &list);
             }
-            Found { lines: found.into_iter().map(|c| line(&ctx, c, &now)).collect(), guessed }
+            Found { lines: found.into_iter().chain(&call).map(|c| line(&ctx, c, &now)).collect(), guessed }
         })
     });
     add_scenes(ctx);
@@ -140,6 +141,8 @@ fn run(ctx: &Ctx, act: &Act) {
         Act::PairCode => pairing::present_code(ctx),
         Act::Ring => session::toggle_ring(ctx),
         Act::SendToPhone => send_sheet::present(ctx),
+        Act::CallNumber => call_sheet::present(ctx, None),
+        Act::Call(number) => call_sheet::present(ctx, Some(number.clone())),
         Act::RecentClips => recent_clips::present(ctx, &crate::features::start(ctx).clipboard),
         Act::WhatsNew => whats_new::present(ctx),
         Act::Help => help::present(ctx),

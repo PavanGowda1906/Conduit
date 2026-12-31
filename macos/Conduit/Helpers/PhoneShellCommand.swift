@@ -57,6 +57,12 @@ public enum PhoneShellCommand {
              "--windowingMode", String(windowingMode.rawValue), "-n", componentArg(component)]
     }
 
+    /// Dials at once, also on a dark and locked phone: Android lets its shell call (tried on simulated phones, 9 to 17). It never calls an
+    /// emergency number this way; at most the phone's dial pad opens with it.
+    public static func call(_ number: PhoneNumber) -> [String] {
+        ["cmd", "activity", "start-activity", "-a", "android.intent.action.CALL", "-d", "tel:" + number.dial]
+    }
+
     /// Relaunching a task's launcher activity brings that task to the front.
     public static func focus(component: String, display: Int) throws -> [String] {
         try ["cmd", "activity", "start-activity", "--display", displayArg(display), "-n", componentArg(component)]
@@ -451,6 +457,9 @@ public enum PhoneShellOutput {
     public static func isUnknown(_ line: String) -> Bool {
         ["Unknown command", "No shell command implementation", "cmd: Can't find service"].contains { line.hasPrefix($0) }
     }
+
+    /// No app on the phone does such a thing.
+    public static func isUnresolved(_ line: String) -> Bool { line.contains("unable to resolve Intent") }
 
     /// The app has no such activity (any more). `Error type 3` comes first, the sentence after it.
     public static func isMissingActivity(_ line: String) -> Bool {

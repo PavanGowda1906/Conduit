@@ -158,14 +158,14 @@ final class WirelessScrcpyController: ObservableObject {
             if !autoArm { return "Turn on Screen over Wi-Fi in Settings" }
             if phoneSwitchRefused { return "Turn on Screen over Wi-Fi in the Conduit app on the phone" }
             return canArmOverWifi && !status.cableOnly
-                ? "Turning on Screen over Wi-Fi: keep Wireless debugging on in the phone's Developer options"
+                ? "Switch on Wireless debugging on the phone, or plug in the cable once"
                 : "Plug the phone in once to use its screen over Wi-Fi"
         }
         if isArmed { return "Connecting to the phone's screen over Wi-Fi…" }
         if canArmOverWifi {
             return userDisarmed && !needsRearm
                 ? "Screen over Wi-Fi is off: turn it on in Settings"
-                : "Turning on Screen over Wi-Fi: keep Wireless debugging on in the phone's Developer options"
+                : "Switch on Wireless debugging on the phone, or plug in the cable once"
         }
         if needsRearm { return "Your phone restarted: plug it in for a few seconds to turn Screen over Wi-Fi on again" }
         return "Plug the phone in once to use its screen over Wi-Fi"

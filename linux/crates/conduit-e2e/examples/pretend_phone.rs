@@ -86,6 +86,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ..CallControls::default()
                 }));
             }
+            // The call that was started from the computer is up.
+            "dialled" => {
+                p.push(
+                    TelemetryPush::Call(CallState {
+                        supported: true,
+                        permission_granted: true,
+                        enabled: true,
+                        can_control: true,
+                        phase: CallPhase::OffHook,
+                        is_incoming: false,
+                        since_ms: 0,
+                    })
+                    .to_push()?,
+                );
+            }
             // photo NAME BYTES: just taken with its camera. It tells of it only if it was asked to.
             "photo" => {
                 let (name, bytes) = rest.split_once(' ').ok_or("photo NAME BYTES")?;

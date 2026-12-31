@@ -83,15 +83,15 @@ public struct CallSound: Equatable, Sendable {
     /// The phone's buttons as they are while the Mac has the call: its microphone is off for good reason, and where the
     /// phone would play doesn't matter.
     public func buttons(_ phone: CallButtons?) -> CallButtons? {
-        guard var b = phone, place != .phone else { return phone }
+        guard place != .phone else { return phone }
+        // An older phone app has no buttons, but this microphone is the Mac's own.
+        var b = phone ?? CallButtons()
         (b.canMute, b.isMuted, b.place, b.places) = (true, isMuted, nil, [])
         return b
     }
 
-    /// `Recording · 0:42`
-    public func line(now: Date) -> String? {
-        recordingSince.map { "Recording · \(CallClock.text(since: $0, now: now))" }
-    }
+    /// How long it has been recorded.
+    public func recorded(now: Date) -> String? { recordingSince.map { CallClock.text(since: $0, now: now) } }
 
     /// "Record calls, talk through this Mac" in Settings: on until the user turns it off, as nothing starts without a click.
     public static func isWanted(in defaults: UserDefaults = .standard) -> Bool {

@@ -30,6 +30,7 @@ use adw::prelude::*;
 use conduit_adb::Serial;
 use conduit_ffi::{ConnState, NotificationItem, StorageInfo, WirelessStreamKind};
 use conduit_scrcpy::config::CameraFacing;
+use conduit_scrcpy::dial::OwnCall;
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
 use face::{Face, Step};
@@ -377,6 +378,7 @@ struct Home {
     open_mount: Cell<bool>,
     /// Those the Mac has elsewhere, shown by "More".
     t_shot: Tile,
+    t_call: Tile,
     t_ringer: Tile,
     t_dnd: Tile,
     more: gtk::Button,
@@ -526,11 +528,12 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let t_send = Tile::new("upload_file", "Send to phone");
     let t_mount = Tile::new("folder_shared", "Show in Files");
     let t_ring = Tile::new(sym::RING, "Ring phone");
+    let t_call = Tile::new("call", OwnCall::TITLE);
     let t_shot = Tile::new("screenshot", "Screenshot");
     let t_ringer = Tile::new("vibration", "Ringer");
     let t_dnd = Tile::new("do_not_disturb_on", "Do Not Disturb");
     let tiles = TileGrid::new(&[&t_mirror, &t_pc, &t_camera, &t_send, &t_mount, &t_ring], 3);
-    let more_tiles = TileGrid::new(&[&t_shot, &t_ringer, &t_dnd], 3);
+    let more_tiles = TileGrid::new(&[&t_call, &t_shot, &t_ringer, &t_dnd], 3);
     more_tiles.root.set_margin_top(12);
     let more_slide = pixel::slide(&more_tiles.root);
     let more = pixel::link("More", false);
@@ -653,6 +656,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         t_ring,
         open_mount: Cell::new(false),
         t_shot,
+        t_call,
         t_ringer,
         t_dnd,
         more,
@@ -798,6 +802,11 @@ impl Home {
             }
         });
         go(&self.t_ring.button, |h| session::toggle_ring(&h.ctx));
+        go(&self.t_call.button, |h| {
+            if h.demo || h.quick("Calling a number").is_some() {
+                crate::ui::call_sheet::present(&h.ctx, None);
+            }
+        });
         go(&self.t_shot.button, Home::screenshot);
         go(&self.t_ringer.button, Home::cycle_ringer);
         go(&self.t_dnd.button, Home::toggle_dnd);
@@ -1345,9 +1354,10 @@ impl Home {
         }
         let need = self.adb_need();
         let words = |ready: &'static str| need.as_ref().map_or(ready, Need::line);
-        for t in [&self.t_shot, &self.t_ringer, &self.t_dnd] {
+        for t in [&self.t_call, &self.t_shot, &self.t_ringer, &self.t_dnd] {
             t.set_waiting(need.is_some());
         }
+        self.t_call.set(false, true, words("The phone dials it"), None);
         let shot = self.shot_busy.get();
         self.t_shot.set(shot, true, if shot { "Taking it…" } else { words("Copy the phone's screen") }, None);
         let ringer = self.ringer.borrow().clone();

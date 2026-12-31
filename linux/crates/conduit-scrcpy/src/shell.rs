@@ -13,6 +13,7 @@
 
 use conduit_adb::ShellLine;
 
+use crate::dial::PhoneNumber;
 use crate::names;
 use crate::system::{RingerMode, SystemToggle};
 use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
@@ -281,6 +282,13 @@ pub fn launch(
         "-n".into(),
         component_arg(component)?,
     ]))
+}
+
+/// Dials at once, also on a dark and locked phone: Android lets its shell call (tried on simulated phones, 9 to 17). It
+/// never calls an emergency number this way; at most the phone's dial pad opens with it.
+pub fn call(number: &PhoneNumber) -> ShellCommand {
+    let to = format!("tel:{}", number.dial());
+    ShellCommand::words(["cmd", "activity", "start-activity", "-a", "android.intent.action.CALL", "-d", &to])
 }
 
 /// Relaunching a task's launcher activity brings that task to the front.
@@ -841,6 +849,11 @@ pub fn is_unknown(line: &str) -> bool {
     ["Unknown command", "No shell command implementation", "cmd: Can't find service"].iter().any(|w| line.starts_with(w))
 }
 
+/// No app on the phone does such a thing.
+pub fn is_unresolved(line: &str) -> bool {
+    line.contains("unable to resolve Intent")
+}
+
 // MARK: Apps tab: package manager
 
 /// Longest phone reason passed on to the UI.
@@ -1154,6 +1167,13 @@ mod tests {
         assert_eq!(says("36", "2"), "cmd audio set-ringer-mode SILENT");
         assert_eq!(says("33", "0"), "cmd audio set-ringer-mode SILENT");
         assert_eq!(says("34", "2"), "cmd audio set-ringer-mode SILENT; No shell command implementation.");
+    }
+
+    #[test]
+    fn a_call_carries_nothing_but_digits() {
+        let number = PhoneNumber::parse("+1 (212) 555-0100").expect("a number");
+        assert_eq!(call(&number).render(), "cmd activity start-activity -a android.intent.action.CALL -d tel:+12125550100");
+        assert!(is_unresolved("Error: Activity not started, unable to resolve Intent { act=android.intent.action.CALL }"));
     }
 
     #[test]

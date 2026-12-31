@@ -76,7 +76,7 @@ struct ToastIcon: View {
             case .initial(let letter):
                 tile(palette.accent.opacity(0.18)) {
                     Text(letter)
-                        .font(PixelFonts.uiFont(size: 20, weight: .bold))
+                        .font(PixelFonts.uiFont(size: letter.count > 1 ? 16 : 20, weight: .bold))
                         .foregroundStyle(palette.accent)
                 }
             case .symbol(let name, let tone):
@@ -208,12 +208,14 @@ struct ToastCaption: View {
 /// Takes the card away here; the phone keeps what it has. Quiet until the pointer is on the card.
 struct ToastCloseButton: View {
     @Environment(\.pixelPalette) private var palette
+    var icon = "close"
+    var label = "Hide this"
     let isHovered: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            PixelIcon("close", size: 15, weight: .medium)
+            PixelIcon(icon, size: icon == "close" ? 15 : 19, weight: .medium)
                 .foregroundStyle(isHovered ? palette.onSurface : palette.onSurfaceVariant.opacity(0.75))
                 .frame(width: 26, height: 26)
                 .background(palette.onSurface.opacity(isHovered ? 0.12 : 0), in: Circle())
@@ -221,8 +223,8 @@ struct ToastCloseButton: View {
         }
         .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
         .animation(PixelMotion.fastEffects, value: isHovered)
-        .help("Hide this")
-        .accessibilityLabel("Hide this")
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 
@@ -240,6 +242,7 @@ struct ToastButton: View {
     var icon: String?
     var role = Role.tonal
     var fillsWidth = false
+    var height: CGFloat?
     let action: () -> Void
 
     var body: some View {
@@ -255,7 +258,7 @@ struct ToastButton: View {
             .foregroundStyle(ink)
             .padding(.horizontal, 12)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .frame(height: fillsWidth ? 36 : 30)
+            .frame(height: height ?? (fillsWidth ? 36 : 30))
             .background(fill, in: Capsule())
             .contentShape(Capsule())
             .opacity(isEnabled ? 1 : 0.45)
@@ -292,6 +295,8 @@ enum ToastStatus: Equatable {
 struct ToastStatusLine: View {
     @Environment(\.pixelPalette) private var palette
     let status: ToastStatus
+    /// A toast has little room.
+    var lines = 2
 
     var body: some View {
         HStack(spacing: 6) {
@@ -313,6 +318,6 @@ struct ToastStatusLine: View {
         Text(text)
             .font(PixelFonts.uiFont(size: 12, weight: .medium))
             .foregroundStyle(color)
-            .lineLimit(2)
+            .lineLimit(lines)
     }
 }

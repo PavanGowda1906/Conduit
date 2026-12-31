@@ -194,8 +194,8 @@ import Testing
     }
 
     @Test func onlyPhonesTheUserAllowedMayControl() {
-        #expect(!RemotePcAllowed([]).contains("a"))
-        let one = RemotePcAllowed([]).setting("a", true)
+        #expect(!ChosenPhones([]).contains("a"))
+        let one = ChosenPhones([]).setting("a", true)
         #expect(one.contains("a") && !one.contains("b") && !one.contains(nil))
         #expect(one.setting("a", true).peers == ["a"])
         #expect(one.setting("b", true).setting("a", false).peers == ["b"])

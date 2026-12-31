@@ -51,9 +51,17 @@ fn child_reaches() {
         for id in ids {
             scroll.vadjustment().set_value(0.0);
             scroll_to(&scroll, id);
-            wait(80).await;
-            let seen = find_named(&page, id).filter(|w| w.is_mapped()).and_then(|w| w.compute_bounds(&scroll));
-            if !seen.is_some_and(|b| b.y() >= -1.0 && b.y() < scroll.height() as f32) {
+            // It takes two frames; a busy computer needs longer for them.
+            let mut there = false;
+            for _ in 0..25 {
+                wait(80).await;
+                let seen = find_named(&page, id).filter(|w| w.is_mapped()).and_then(|w| w.compute_bounds(&scroll));
+                there = seen.is_some_and(|b| b.y() >= -1.0 && b.y() < scroll.height() as f32);
+                if there {
+                    break;
+                }
+            }
+            if !there {
                 lost.push(id);
             }
         }

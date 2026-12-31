@@ -98,18 +98,18 @@ import Testing
         #expect(b.canMute && !b.isMuted && b.canHold && b.canKeypad && b.places.isEmpty && b.place == nil)
         s.isMuted = true
         #expect(s.buttons(phone)?.isMuted == true)
-        #expect(s.buttons(nil) == nil)
+        #expect(s.buttons(nil) == CallButtons(canMute: true, isMuted: true), "an older phone app: the microphone is still the Mac's")
         #expect(s.isActive)
     }
 
     @Test func aRunningRecordingShows() {
         var s = CallSound()
         let now = Date()
-        #expect(s.line(now: now) == nil)
+        #expect(s.recorded(now: now) == nil)
         s.isStarting = true
-        #expect(s.isActive && s.line(now: now) == nil)
+        #expect(s.isActive && s.recorded(now: now) == nil)
         s.recordingSince = now.addingTimeInterval(-102)
-        #expect(s.line(now: now) == "Recording · 1:42")
+        #expect(s.recorded(now: now) == "1:42")
     }
 
     @Test func isOfferedUntilTheUserTurnsItOff() throws {

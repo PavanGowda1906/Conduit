@@ -58,7 +58,7 @@ struct PhoneListView: View {
                 }
                 Spacer(minLength: 8)
                 let stopped = env.tunnel.state == .disconnected
-                PixelPillButton(stopped ? "Connect" : "Disconnect", icon: stopped ? "link" : "link_off", role: .tonal, height: 32) {
+                PixelPillButton(stopped ? "Connect" : "Disconnect", icon: stopped ? "link" : "link_off", role: .surface, height: 32) {
                     close()
                     if stopped { env.tunnel.connect() } else { env.tunnel.disconnect() }
                 }

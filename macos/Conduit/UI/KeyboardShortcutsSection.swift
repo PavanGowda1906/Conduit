@@ -143,7 +143,7 @@ private struct KeyboardShortcutsEditor: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 searchField
-                PixelPillButton("Reset all…", icon: "restart_alt", role: .tonal, height: 38) {
+                PixelPillButton("Reset all…", icon: "restart_alt", role: .surface, height: 38) {
                     confirmingResetAll = true
                 }
                 .disabled(!store.hasCustomizations)

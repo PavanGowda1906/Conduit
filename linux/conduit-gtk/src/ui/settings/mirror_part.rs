@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::embed::host;
-use crate::mirror::at_open;
+use crate::mirror::{at_open, broken};
 
 pub(crate) fn when_app_opens_row(ctx: &Ctx) -> gtk::ListBoxRow {
     let on = at_open::wanted(&ctx.settings.borrow().extra);
@@ -16,6 +16,46 @@ pub(crate) fn when_app_opens_row(ctx: &Ctx) -> gtk::ListBoxRow {
         |s, v| at_open::set_wanted(&mut s.extra, v),
         |_, _| {},
     )
+}
+
+/// For the look without "Set up your phone", which has this switch too. There is none without a phone.
+pub(crate) fn broken_screen_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    let (r, sw) = plain_switch_row("broken_screen", "mobile_off", broken::TITLE, "", false);
+    let row = r.row.clone();
+    let following = Rc::new(Cell::new(false));
+    let show = {
+        let (ctx, sw, following) = (ctx.clone(), sw.downgrade(), Rc::clone(&following));
+        move || {
+            let Some(sw) = sw.upgrade() else { return };
+            let on = broken::is_on(&ctx);
+            r.row.set_visible(on.is_some());
+            let on = on == Some(true);
+            r.set_subtitle(&if on { broken::when_on(None) } else { broken::WHEN_OFF.into() });
+            following.set(true);
+            sw.set_active(on);
+            following.set(false);
+        }
+    };
+    show();
+    let id = ctx.state.listen(move |_, ch| {
+        if ch.contains(Changes::SETTINGS | Changes::PAIRING) {
+            show();
+        }
+    });
+    let (state, id) = (Rc::clone(&ctx.state), Cell::new(Some(id)));
+    row.connect_destroy(move |_| {
+        if let Some(id) = id.take() {
+            state.unlisten(id);
+        }
+    });
+    let ctx = ctx.clone();
+    sw.connect_active_notify(move |sw| {
+        if !following.get() {
+            let (ctx, on) = (ctx.clone(), sw.is_active());
+            glib::idle_add_local_once(move || broken::switch(&ctx, on));
+        }
+    });
+    row
 }
 
 pub(super) fn rows(ctx: &Ctx, list: &gtk::ListBox) {

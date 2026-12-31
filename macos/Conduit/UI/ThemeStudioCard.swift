@@ -65,18 +65,6 @@ struct ThemeStudioCard: View {
                     .foregroundStyle(palette.onSurfaceVariant)
             }
             Spacer()
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(palette.accent)
-                    .frame(width: 8, height: 8)
-                Text("Accent \(palette.seedHex)")
-                    .font(PixelTypography.numeric(11, weight: .semibold))
-                    .foregroundStyle(palette.primary)
-                    .contentTransition(.interpolate)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(palette.surfaceContainerLow, in: Capsule())
         }
     }
 
@@ -97,22 +85,24 @@ struct ThemeStudioCard: View {
             )
             .frame(maxWidth: 520)
 
-            HStack(spacing: 8) {
-                PixelIcon(theme.dynamicSource.icon, size: 16, isFilled: theme.isDynamicActive)
-                    .foregroundStyle(theme.isDynamicActive ? palette.primary : palette.onSurfaceVariant)
-                Text(theme.dynamicStatusLine)
-                    .font(PixelTypography.bodyMedium)
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if theme.dynamicSource == .wallpaper {
-                    PixelPillButton("Re-read", icon: "refresh", role: .surface, height: 30) {
-                        theme.wallpaper.refresh(force: true)
+            if theme.dynamicSource != .off {
+                HStack(spacing: 8) {
+                    PixelIcon(theme.dynamicSource.icon, size: 16, isFilled: theme.isDynamicActive)
+                        .foregroundStyle(theme.isDynamicActive ? palette.primary : palette.onSurfaceVariant)
+                    Text(theme.dynamicStatusLine)
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if theme.dynamicSource == .wallpaper {
+                        PixelPillButton("Re-read", icon: "refresh", role: .surface, height: 30) {
+                            theme.wallpaper.refresh(force: true)
+                        }
+                        .help("Read the current desktop picture again")
                     }
-                    .help("Read the current desktop picture again")
                 }
+                .animation(PixelMotion.defaultEffects, value: theme.dynamicStatusLine)
             }
-            .animation(PixelMotion.defaultEffects, value: theme.dynamicStatusLine)
         }
     }
 
@@ -136,7 +126,7 @@ struct ThemeStudioCard: View {
 
             PixelSegmentedButtons(
                 [
-                    PixelSegment(ThemeTab.material, "Material You"),
+                    PixelSegment(ThemeTab.material, "Colors"),
                     PixelSegment(ThemeTab.terminal, "Terminal themes"),
                     PixelSegment(ThemeTab.mine, "My themes"),
                 ],

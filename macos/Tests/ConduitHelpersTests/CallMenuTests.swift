@@ -126,12 +126,12 @@ import Testing
         #expect(CallClock.text(since: now.addingTimeInterval(-3_723), now: now) == "1:02:03")
         #expect(CallClock.text(since: now.addingTimeInterval(5), now: now) == "0:00")
         let both = CallButtons(isMuted: true, isOnHold: true)
-        #expect(CallClock.line(since: now.addingTimeInterval(-102), now: now, buttons: both, phone: "Pixel 8") == "1:42 · On hold · Muted · Pixel 8")
+        #expect(CallClock.line(since: now.addingTimeInterval(-102), now: now, buttons: both, phone: "Pixel 8") == "1:42 · On hold · Muted")
         #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8") == "0:00 · Pixel 8")
     }
 
     @Test func whatIsHeardHereShowsWhateverHappens() throws {
-        let made = { CallPopup(phase: .talking, isIncoming: false, canControl: true, isShared: true, phone: "Pixel 8", isHeardHere: $0) }
+        let made = { CallPopup(phase: .talking, isIncoming: false, canControl: true, isShared: true, phone: "Pixel 8", isOurs: $0) }
         #expect(made(false) == nil, "a call made on the phone has its place on Home")
         let popup = try #require(made(true))
         var keeper = CallPopupKeeper()
@@ -143,7 +143,16 @@ import Testing
         #expect(keeper.update(popup, isLive: true, isHeardHere: true) == .none)
         #expect(keeper.update(nil, isLive: true) == .hide)
         let now = Date()
-        #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8", isOnMac: true) == "0:00 · On this Mac · Pixel 8")
+        #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8", isOnMac: true) == "0:00 · On this Mac")
+        #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8. End it on the phone.", isOnMac: true, ends: false)
+            == "0:00 · On this Mac · Pixel 8. End it on the phone.")
+    }
+
+    @Test func aNameHasInitialsAndANumberHasNone() {
+        #expect(CallPopup.initials(of: "Ana Torres") == "AT" && CallPopup.initials(of: "Ana Maria de la Torre") == "AT")
+        #expect(CallPopup.initials(of: "mum") == "M" && CallPopup.initials(of: "Émile") == "É")
+        #expect(CallPopup.initials(of: "+44 20 7946 0000") == nil && CallPopup.initials(of: "") == nil && CallPopup.initials(of: nil) == nil)
+        #expect(CallPopup.initials(of: "Dr. Li (work)") == "DL")
     }
 
     @Test func onlyItsOwnClickAllowsIt() {

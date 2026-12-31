@@ -421,10 +421,12 @@ struct FilesView: View {
                     } label: {
                         Text(crumb.label)
                             .font(PixelTypography.labelMedium)
-                            .foregroundStyle(isLast ? palette.strong.text : palette.onSurface)
-                            .padding(.horizontal, 12)
+                            .fontWeight(isLast ? .bold : nil)
+                            .foregroundStyle(isLast ? palette.onSurface : palette.onSurfaceVariant)
+                            .padding(.horizontal, isLast ? 8 : 12)
                             .frame(height: 30)
-                            .background(isLast ? palette.strong.color : palette.surfaceContainer, in: Capsule())
+                            // Where one is needs no button.
+                            .background(isLast ? .clear : palette.surfaceContainer, in: Capsule())
                             .blur(radius: (index > 0 && env.fileBrowser.privacyBlurEnabled) ? 6 : 0)
                             .overlay {
                                 if targetCrumb == crumb.path { Capsule().strokeBorder(palette.primary, lineWidth: 2) }

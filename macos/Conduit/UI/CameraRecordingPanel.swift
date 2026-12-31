@@ -57,7 +57,7 @@ struct CameraRecordingPanel: View {
                     recorder.chooseFolder()
                 }
                 .disabled(recorder.isActive)
-                PixelPillButton("Open", icon: "folder_open", role: .tonal, height: 44) {
+                PixelPillButton("Open", icon: "folder_open", role: .surface, height: 44) {
                     recorder.openFolder()
                 }
                 .help("Show the recordings folder in Finder")
@@ -185,7 +185,7 @@ struct CameraRecordingPanel: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
-                PixelPillButton("Open", icon: "play_arrow", role: .tonal, height: 32, fillWidth: true) {
+                PixelPillButton("Open", icon: "play_arrow", role: .surface, height: 32, fillWidth: true) {
                     recorder.openLastRecording()
                 }
                 .help("Open in the default video player")

@@ -7,6 +7,7 @@ struct ThisMacSection: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
     @State private var adb: String?
+    @Binding var showsPrograms: Bool
 
     var body: some View {
         let health = MacHealth(facts)
@@ -24,7 +25,7 @@ struct ThisMacSection: View {
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
                         Spacer()
-                        PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 34, action: check)
+                        PixelPillButton("Check again", icon: "refresh", role: .surface, height: 34, action: check)
                     }
                 }
                 .settingsRow("What this Mac needs")
@@ -34,16 +35,20 @@ struct ThisMacSection: View {
                     PixelGroupRow(position: item.id == items.last?.id ? .last : .middle) { row(item) }
                 }
             }
-            header("Programs Conduit uses")
-                .padding(.top, 8)
             PixelSegmentedGroup {
-                ToolPathRow(tool: .scrcpy, inUse: env.scrcpy.scrcpyPath, icon: "screen_share", position: .first,
-                            note: "Shows the phone's screen, PC Mode and the camera. Conduit brings its own, which can do more")
-                    .settingsRow("scrcpy")
-                ToolPathRow(tool: .adb, inUse: env.scrcpy.adbPath, icon: "usb", position: .last,
-                            note: "Talks to the phone over the cable. Leave this empty to find it in the usual places")
-                    .settingsRow("adb")
+                PixelGroupRow(position: showsPrograms ? .first : .single) {
+                    OpensBelow(title: "Programs Conduit uses", detail: "It finds them by itself", isOpen: $showsPrograms) {}
+                }
+                if showsPrograms {
+                    ToolPathRow(tool: .scrcpy, inUse: env.scrcpy.scrcpyPath, icon: "screen_share", position: .middle,
+                                note: "Shows the phone's screen, PC Mode and the camera. Conduit brings its own, which can do more")
+                        .settingsRow("scrcpy")
+                    ToolPathRow(tool: .adb, inUse: env.scrcpy.adbPath, icon: "usb", position: .last,
+                                note: "Talks to the phone over the cable. Leave this empty to find it in the usual places")
+                        .settingsRow("adb")
+                }
             }
+            .padding(.top, 8)
         }
         .onAppear(perform: check)
     }
@@ -65,7 +70,11 @@ struct ThisMacSection: View {
 
     private func check() {
         env.remotePc.refreshPermissions()
-        Task { adb = await Task.detached(priority: .utility) { TunnelModel.locateADB() }.value }
+        Task {
+            adb = await Task.detached(priority: .utility) { TunnelModel.locateADB() }.value
+            // What is missing is not to be looked for.
+            if adb == nil || env.scrcpy.scrcpyPath == nil { showsPrograms = true }
+        }
     }
 
     private func fix(_ kind: MacHealth.Kind) {
@@ -97,7 +106,7 @@ struct ThisMacSection: View {
             }
             Spacer()
             if let title = item.fix {
-                PixelPillButton(title, icon: "open_in_new", role: .tonal, height: 34) { fix(item.kind) }
+                PixelPillButton(title, icon: "open_in_new", role: .surface, height: 34) { fix(item.kind) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -107,16 +116,9 @@ struct ThisMacSection: View {
         switch state {
         case .ready: return "check_circle"
         case .missing: return "warning"
-        case .notNeeded: return "circle"
+        case .notNeeded: return "remove"
         case .unknown: return "info"
         }
-    }
-
-    private func header(_ text: String) -> some View {
-        Text(text)
-            .font(PixelTypography.labelLarge)
-            .foregroundStyle(palette.onSurfaceVariant)
-            .accessibilityAddTraits(.isHeader)
     }
 
     private func badge(_ icon: String, on: Bool) -> some View {
@@ -161,7 +163,7 @@ private struct ToolPathRow: View {
                             .onSubmit(apply)
                             .onChange(of: text) { _ in problem = nil }
                             .accessibilityLabel("Path of \(tool.rawValue)")
-                        PixelPillButton("Apply", role: .tonal, height: 34, action: apply)
+                        PixelPillButton("Apply", role: .surface, height: 34, action: apply)
                             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines) == saved)
                     }
                     Text(line)
@@ -241,7 +243,7 @@ struct PermissionFixButton: View {
     var body: some View {
         // Only the phone in use, and only when the cable proves it.
         let serial = SessionSecretStore.roster.addressable(env.tunnel.cable)
-        PixelPillButton(isBusy ? "Asking…" : "Fix over USB", icon: "usb", role: .tonal, height: 32) {
+        PixelPillButton(isBusy ? "Asking…" : "Fix over USB", icon: "usb", role: .surface, height: 32) {
             if let serial { fix(serial) }
         }
         .disabled(isBusy || serial == nil)

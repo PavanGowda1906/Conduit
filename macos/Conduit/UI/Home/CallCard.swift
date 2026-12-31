@@ -19,19 +19,23 @@ struct CallCard: View {
                         Circle()
                             .fill(palette.primaryContainer)
                             .frame(width: 44, height: 44)
-                        PixelIcon(call.phase == .ringing ? "phone_in_talk" : "call", size: 22, isFilled: true)
-                            .foregroundStyle(palette.onPrimaryContainer)
+                        if let initials = CallPopup.initials(of: env.caller) {
+                            Text(initials)
+                                .font(PixelFonts.uiFont(size: initials.count > 1 ? 16 : 20, weight: .bold))
+                                .foregroundStyle(palette.onPrimaryContainer)
+                        } else {
+                            PixelIcon(call.phase == .ringing ? "call" : "phone_in_talk", size: 22, isFilled: true)
+                                .foregroundStyle(palette.onPrimaryContainer)
+                        }
                     }
+                    .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        let state = call.phase == .ringing ? (call.isIncoming ? "Incoming call" : "Outgoing call") : "Call in progress"
-                        Text(env.caller ?? state)
-                            .font(PixelTypography.titleMedium)
-                            .foregroundStyle(palette.onSurface)
-                            .lineLimit(1)
+                        let state = call.phase == .ringing ? (call.isIncoming ? "Incoming call" : "Outgoing call") : "On a call"
+                        CallTitle(title: env.caller ?? state, font: PixelTypography.titleMedium, sound: here.sound)
                         if call.phase == .offHook, let started = env.telemetry.callStarted {
                             CallTimeLine(started: started, buttons: buttons, detail: call.canControl ? env.phoneName ?? "your phone" : "End it on the phone",
-                                         sound: here.sound)
+                                         ends: call.canControl, sound: here.sound)
                         } else {
                             let todo = call.canControl ? (rings ? "Answer or decline it here" : "End it here or on the phone") : "Take it on the phone"
                             Text(env.caller == nil ? todo : "\(state) · \(todo)")
@@ -43,18 +47,17 @@ struct CallCard: View {
                     Spacer()
 
                     if call.canControl {
+                        ToastButton(title: rings ? "Decline" : "End", icon: "call_end", role: .bad, height: 36) { env.telemetry.endCall() }
                         if rings {
-                            PixelPillButton("Answer", icon: "call", role: .primary, height: 36) { env.telemetry.answerCall() }
+                            ToastButton(title: "Answer", icon: "call", role: .good, height: 36) { env.telemetry.answerCall() }
                         }
-                        PixelPillButton(rings ? "Decline" : "End", icon: "call_end", role: .destructive, height: 36) { env.telemetry.endCall() }
                     }
                 }
-                if call.phase == .offHook, let buttons {
-                    CallButtonRow(buttons: here.sound.buttons(buttons) ?? buttons, run: here.runs { env.telemetry.callCommand($0) }, allowMore: allowMore)
-                        .frame(maxWidth: 520)
+                if call.phase == .offHook || here.sound.isActive {
+                    CallControls(buttons: call.phase == .offHook ? buttons : nil, here: here, isWide: true,
+                                 run: { env.telemetry.callCommand($0) }, allowMore: allowMore)
+                    CallStatusLines(own: status, here: here)
                 }
-                if call.phase == .offHook || here.sound.isActive { CallSoundRow(here: here).frame(maxWidth: 520, alignment: .leading) }
-                if let status { ToastStatusLine(status: status) }
             }
         }
     }
