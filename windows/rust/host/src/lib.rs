@@ -3,6 +3,7 @@
 //! Privacy (same rules as the Mac app): nothing here logs or writes phone content, session keys or
 //! credential payloads; secret buffers are zeroized after use.
 
+pub mod adapters;
 pub mod adb;
 pub mod clipboard;
 pub mod companion;
