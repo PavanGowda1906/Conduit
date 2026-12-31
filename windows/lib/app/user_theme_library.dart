@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import '../theme/terminal_themes.dart';
 import '../theme/theme_parser.dart';
+import 'windows_safety.dart';
 
 class UserThemeEntry {
   UserThemeEntry({required this.id, required this.fileName, this.theme, this.format, this.error, required this.isLive, required this.sourceLabel});
@@ -80,7 +81,7 @@ class UserThemeLibrary extends ChangeNotifier {
     final dir = Directory(themesFolder)..createSync(recursive: true);
     _rewatch();
     if (Platform.isWindows) {
-      await Process.run('explorer.exe', [dir.path]);
+      await Process.run(explorerExe, [dir.path]);
     } else if (Platform.isMacOS) {
       await Process.run('open', [dir.path]);
     }

@@ -15,6 +15,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../app/windows_safety.dart';
 import 'camera_controller.dart';
 import 'camera_recording.dart';
 import 'scrcpy_command_builder.dart';
@@ -228,7 +229,7 @@ class CameraRecordingController extends ChangeNotifier {
     final take = lastRecording;
     if (take == null) return;
     if (windows) {
-      await _run('explorer.exe', ['/select,${take.path}']);
+      await _run(explorerExe, ['/select,${take.path}']);
     } else {
       await _run('/usr/bin/open', ['-R', take.path]);
     }
@@ -236,7 +237,7 @@ class CameraRecordingController extends ChangeNotifier {
 
   Future<void> _open(List<String> paths) async {
     if (windows) {
-      await _run('explorer.exe', paths);
+      await _run(explorerExe, paths);
     } else {
       await _run('/usr/bin/open', paths);
     }

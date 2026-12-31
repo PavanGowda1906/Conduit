@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../src/rust/api/files.dart' as rf;
 import '../src/rust/api/handoff.dart' as rh;
 import '../src/rust/api/types.dart';
+import 'windows_safety.dart';
 
 /// http/https with a host, no whitespace/control characters, at most 2048 bytes.
 Uri? validatedLink(String raw) {
@@ -19,21 +20,8 @@ Uri? validatedLink(String raw) {
   return u;
 }
 
-/// One safe path component: no directories, control characters or leading dots; <= 180 bytes.
-String sanitizeFileName(String raw, {String fallback = 'Shared File'}) {
-  var name = raw.replaceAll('\\', '/').split('/').where((s) => s.isNotEmpty).lastOrNull ?? '';
-  name = String.fromCharCodes(name.runes.where((r) => r >= 0x20 && r != 0x7F)).trim();
-  while (name.startsWith('.')) {
-    name = name.substring(1);
-  }
-  if (name.isEmpty || name == '..') return fallback;
-  if (name.length > 180) {
-    final dot = name.lastIndexOf('.');
-    final ext = dot > 0 ? name.substring(dot) : '';
-    name = name.substring(0, 180 - ext.length) + ext;
-  }
-  return name;
-}
+/// One safe path component; see [windowsSafeFileName].
+String sanitizeFileName(String raw, {String fallback = 'Shared File'}) => windowsSafeFileName(raw, fallback: fallback);
 
 class HandoffController extends ChangeNotifier {
   String statusLine = '';

@@ -18,17 +18,10 @@ import '../toasts/toast_process.dart';
 import 'files_store.dart' show formatBytes;
 import 'handoff_controller.dart' show sanitizeFileName, validatedLink;
 import 'settings_store.dart';
+import 'windows_safety.dart';
 
-const _riskyExtensions = {
-  'app', 'command', 'sh', 'zsh', 'bash', 'tool', 'pkg', 'mpkg', 'dmg', 'scpt', 'scptd', 'workflow', 'action', 'jar', 'exe',
-  'bat', 'cmd', 'com', 'msi', 'pif', 'terminal', 'webloc', 'url', 'inetloc', 'fileloc', 'py', 'pl', 'rb', 'js', 'vbs', 'ps1',
-  'apk', 'lnk', 'scr', 'hta', 'wsf', 'reg', 'cpl', 'msc', 'appx', 'msix',
-};
-
-bool isRiskyToOpen(String name) {
-  final dot = name.lastIndexOf('.');
-  return dot >= 0 && _riskyExtensions.contains(name.substring(dot + 1).toLowerCase());
-}
+/// Anything not on the viewer allowlist ([isSafeToOpen]) is only revealed in Explorer, never opened.
+bool isRiskyToOpen(String name) => !isSafeToOpen(name);
 
 String? _userDir(String sub) {
   final home = Platform.isWindows ? Platform.environment['USERPROFILE'] : Platform.environment['HOME'];
@@ -52,7 +45,7 @@ File? uniqueFile(String dir, String name) {
 /// Opens a file or URL with the default app (argument arrays, never a shell string).
 Future<void> openWithDefault(String target) async {
   if (Platform.isWindows) {
-    await Process.run('explorer.exe', [target]);
+    await Process.run(explorerExe, [target]);
   } else if (Platform.isMacOS) {
     await Process.run('open', [target]);
   }
@@ -60,7 +53,7 @@ Future<void> openWithDefault(String target) async {
 
 Future<void> revealInFolder(String path) async {
   if (Platform.isWindows) {
-    await Process.run('explorer.exe', ['/select,', path]);
+    await Process.run(explorerExe, ['/select,', path]);
   } else if (Platform.isMacOS) {
     await Process.run('open', ['-R', path]);
   }

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart' show showDialog, Dialog, TextField
 
 import '../../../app/env.dart';
 import '../../../app/files_store.dart';
+import '../../../app/windows_safety.dart';
 import '../../../src/rust/api/files.dart' as rf;
 import '../../../theme/pixel_icon.dart';
 import '../../../theme/pixel_theme.dart';
@@ -171,7 +172,7 @@ Future<void> showTransferHistory(BuildContext context) {
 Future<void> revealOnPc(String localPath) async {
   try {
     if (Platform.isWindows) {
-      await Process.run('explorer', ['/select,', localPath]);
+      await Process.run(explorerExe, ['/select,', localPath]);
     } else if (Platform.isMacOS) {
       await Process.run('open', ['-R', localPath]);
     } else if (Platform.isLinux) {
