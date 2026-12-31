@@ -126,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private lazy var statusItems: [StatusMenu: NSMenuItem] = {
         let actions: [StatusMenu: Selector] = [
             .connect: #selector(toggleConnection), .open: #selector(openWorkspace),
-            .screen: #selector(toggleMirror), .pcMode: #selector(togglePCMode), .camera: #selector(toggleCamera),
+            .screen: #selector(toggleMirror), .continueHere: #selector(continueHere), .pcMode: #selector(togglePCMode), .camera: #selector(toggleCamera),
             .send: #selector(sendToPhone), .ring: #selector(toggleRing), .quit: #selector(quit),
             .sharedClipboard: #selector(toggleAutoSync), .screenshots: #selector(toggleScreenshotHandoff),
             .copyScreenshots: #selector(toggleScreenshotAutoCopy), .floatingAlerts: #selector(toggleFloatingAlerts),
@@ -192,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let help: [StatusMenu: String] = [
             .wirelessOff: "On the phone, open Conduit › Connect and turn on Wi-Fi, so this Mac can switch to Wi-Fi (or the phone's hotspot) when you unplug the cable.",
             .sharedClipboard: "What you copy on the phone or on this Mac can be pasted on the other.",
+            .continueHere: ContinueHere.detail + ". Closing its window sends it back.",
             .screenshots: "A new photo or screenshot of the phone appears here as a preview.",
             .copyScreenshots: "Each new photo or screenshot of the phone is in this Mac's clipboard at once.",
             .hideSensitive: "Alerts of banks, wallets, authenticators and password managers show without their text.",
@@ -390,6 +391,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             CallMenu.isWanted() && self?.telemetry.call.map { $0.supported && $0.permissionGranted && $0.enabled } ?? false
         }
         callStarter.onChange = { [weak self] in self?.storeDidChange() }
+        callStarter.find = { [weak self] text in
+            guard let self else { return .failed }
+            let answer = await self.telemetry.findContacts(text)
+            // Names nobody asked for don't belong on a screen others can see.
+            if case .people = answer, text.isEmpty, self.environment.fileBrowser.privacyBlurEnabled { return .people([]) }
+            return answer
+        }
         phoneSound.onProblem = { [weak self] in self?.storeDidChange() }
         scrcpy.onPanelReport = { [weak self] key, on in
             if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
@@ -432,6 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         pcMode.onChange = { [weak self] in self?.storeDidChange() }
         appWindows.onChange = { [weak self] in self?.storeDidChange() }
+        environment.continueHere.showWholeScreen = { [weak self] in self?.showMirror() }
+        environment.continueHere.label = { [weak self] in self?.appName($0) ?? $0 }
+        environment.continueHere.say = { [weak self] in self?.phoneActions.toast.show(icon: $0, title: $1, detail: $2, seconds: 5) }
         // Every window poll: tiling bookkeeping, and the windowed taskbar follows scrcpy's window.
         pcMode.onWindowsChanged = { [weak self] windows, startedAt in
             guard let self else { return }
@@ -460,12 +471,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         environment.callStarter.phoneInUse(pairing.pairedPeerId)
     }
 
+    /// As the phone shows it; made from the package when the list has not come yet.
+    private func appName(_ package: String) -> String {
+        let label = appCatalog.apps.first { $0.package == package }?.label ?? ""
+        return label.isEmpty ? PcModeTaskbarController.fallbackLabel(package) : label
+    }
+
     private func makeHandOver() -> HandOverController {
         HandOverController(scrcpy: scrcpy, surroundings: .init(
-            appName: { [unowned self] package in
-                let label = self.appCatalog.apps.first { $0.package == package }?.label ?? ""
-                return label.isEmpty ? PcModeTaskbarController.fallbackLabel(package) : label
-            },
+            appName: { [unowned self] in self.appName($0) },
             pcMode: { [unowned self] in self.pcMode.phase.display.map { (self.pcMode.windows, $0.width, $0.height) } },
             focus: { try await PhoneTaskClient().focusWindow(serial: $0, window: $1, display: $2) },
             say: { [unowned self] in self.phoneActions.toast.show(icon: $0.icon, title: $0.title, detail: $0.detail, seconds: 8) },
@@ -799,6 +813,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return model.state == .active
         case #selector(toggleMirror):
             return environment.isMirroring || Self.routeUsable(environment.streamRoute)
+        case #selector(continueHere):
+            return environment.streamRoute.isScrcpy
         case #selector(togglePCMode):
             return pcMode.isActive || environment.streamRoute.isScrcpy
         case #selector(toggleWirelessScrcpyArm):
@@ -819,6 +835,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func openWorkspace() {
         workspaceController.show()
+    }
+
+    @objc private func continueHere() {
+        environment.continueHere.start()
     }
 
     @objc private func performShortcut(_ sender: NSMenuItem) {
@@ -947,6 +967,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func toggleMirror() {
         environment.toggleMirror(ScrcpyConfig(mode: .screen(scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+    }
+
+    private func showMirror() {
+        if environment.isMirroring { scrcpy.bringToFront(.screen) } else { toggleMirror() }
     }
 
     private static func routeUsable(_ route: PhoneStreamRoute) -> Bool {

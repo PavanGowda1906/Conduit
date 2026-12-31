@@ -97,7 +97,7 @@ extension PhoneShellCommand {
 
     /// `front`: what `PhoneFront` calls the state. The phone has several home screens when the user added one;
     /// all count. A window that is only just being replaced leaves no focus: then nothing has changed.
-    private static let frontFunctions = "H=' '; for c in $(cmd package query-activities --brief "
+    static let frontFunctions = "H=' '; for c in $(cmd package query-activities --brief "
         + "-c android.intent.category.HOME -a android.intent.action.MAIN </dev/null 2>/dev/null); do "
         + "case $c in (*/.*) H=\"$H${c%%/*}/${c%%/*}${c#*/} \";; (*/*) H=\"$H$c \";; esac; done; "
         // Android 9 lists the focused window elsewhere.

@@ -12,6 +12,7 @@ import com.conduit.companion.AndroidVfsBackend
 import com.conduit.companion.CallAwarenessPrefs
 import com.conduit.companion.CallerLookup
 import com.conduit.companion.CompanionPrefs
+import com.conduit.companion.ContactsBridge
 import com.conduit.companion.BleBeacon
 import com.conduit.companion.CompanionService
 import com.conduit.companion.ConduitInputAccessibilityService
@@ -37,6 +38,7 @@ object Names {
     const val WIFI = "Wi-Fi"
     const val CALLS = "Calls"
     const val CALLER = "Who is calling"
+    const val CONTACTS = "Contacts for calls"
     const val CONTROL_COMPUTER = "Control the computer"
     /** Android's own list keeps the service's label, "Conduit Input". */
     const val CONTROL_FROM = "Control from the computer"
@@ -125,6 +127,8 @@ data class CompanionStatus(
     val inputTried: Boolean = false,
     /** Whether Conduit looks up who is calling, where the phone's own alert doesn't say it. */
     val callerLookup: CallerLookup = CallerLookup.NotNeeded,
+    /** The computer may find people by name when a call is started there. */
+    val contactsForComputer: Boolean = false,
     /** At the last call the phone's own alert didn't say who it was. */
     val callerIsKept: Boolean = false,
 ) {
@@ -269,6 +273,7 @@ data class CompanionStatus(
                     contacts = has(Manifest.permission.READ_CONTACTS),
                     alertSaysIt = callPrefs.alertSaysIt,
                 ),
+                contactsForComputer = ContactsBridge(context).isOn,
                 callerIsKept = callPrefs.alertSaysIt == false,
             )
         }

@@ -596,18 +596,13 @@ impl Scrcpy {
                     }
                 }
             }
-            SessionEvent::DisplayId { key, info } => {
-                match &key {
-                    SessionKey::Desktop => self.pcmode.display_ready(info),
-                    SessionKey::App(package) => {
-                        let serial = self.running.borrow().get(&key).cloned();
-                        if let Some(serial) = serial {
-                            crate::features::start(&self.ctx).app_windows.display_ready(package, info.display_id, serial);
-                        }
-                    }
-                    _ => {}
+            SessionEvent::DisplayId { key, serial, info } => match &key {
+                SessionKey::Desktop => self.pcmode.display_ready(info),
+                SessionKey::App(package) => {
+                    crate::features::start(&self.ctx).app_windows.display_ready(package, info.display_id, serial);
                 }
-            }
+                _ => {}
+            },
             SessionEvent::Exited { key, code, requested, summary } => {
                 // A newer process under the same key is up or launching: this is the exit of the
                 // one it replaced (a camera relaunch), already accounted for.

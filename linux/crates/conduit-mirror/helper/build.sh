@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds conduit-mouse.jar, the small program that gives the phone true mouse events (src/, our own code),
-# and writes its checksum beside it. The app takes the jar in when it is here (../build.rs); without it the
+# Builds conduit-mouse.jar, the small programs that give the phone true mouse events (Main) and a window's screen the
+# touch panel "Continue here" needs (Twin) (src/, our own code), and writes its checksum beside it. The app takes the jar in when it is here (../build.rs); without it the
 # app builds as well and the mouse goes through scrcpy. The same source and tools (JDK 17, build-tools
 # 34.0.0, platform 35) always give the same bytes. Nothing is downloaded and no device is touched.
 set -euo pipefail
@@ -11,8 +11,9 @@ android="$ANDROID_HOME/platforms/android-35/android.jar"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 cd "$here"
-"$JAVA_HOME/bin/javac" -d "$out/test" src/io/conduit/mouse/Strokes.java test/io/conduit/mouse/StrokesTest.java
+"$JAVA_HOME/bin/javac" -d "$out/test" src/io/conduit/mouse/{Strokes,Abilities}.java test/io/conduit/mouse/*.java
 "$JAVA_HOME/bin/java" -cp "$out/test" io.conduit.mouse.StrokesTest
+"$JAVA_HOME/bin/java" -cp "$out/test" io.conduit.mouse.AbilitiesTest
 "$JAVA_HOME/bin/javac" -Xlint:-options -source 8 -target 8 -bootclasspath "$android" \
   -cp "$tools/core-lambda-stubs.jar" -d "$out/classes" src/io/conduit/mouse/*.java
 "$tools/d8" --release --min-api 28 --lib "$android" --output "$out" "$out"/classes/io/conduit/mouse/*.class

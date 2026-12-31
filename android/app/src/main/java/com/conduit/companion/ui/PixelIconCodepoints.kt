@@ -21,6 +21,7 @@ internal val PixelIconCodepoints: Map<String, Char> = mapOf(
     "check_circle" to '\ue86c',
     "chevron_right" to '\ue409',
     "close" to '\ue14c',
+    "contacts" to '\ue0ba',
     "content_copy" to '\ue14d',
     "content_paste" to '\ue14f',
     "contrast" to '\ueb37',

@@ -16,8 +16,11 @@
 //!   focused monitor (later windows cascade), focused and never tiled or fullscreen; see
 //!   [`place`]. Elsewhere scrcpy sizes its own window to the virtual display.
 //!
+//! * [`AppWindows::continue_here`] moves the app that is open on the phone into such a window ([`continued`]).
+//!
 //! Logs carry the session kind and exit status only, never package names or titles.
 
+mod continued;
 mod place;
 
 pub use place::Orientation;
@@ -27,6 +30,7 @@ use crate::ui::Ctx;
 use conduit_adb::{Adb, Serial};
 use conduit_platform::hyprland::{Dispatch, DispatchSyntax, Geometry, Hyprland, WindowAddress};
 use conduit_scrcpy::config::window_title;
+use conduit_scrcpy::continue_here::RunningApp;
 use conduit_scrcpy::phone::{self, RefusalCheck};
 use conduit_scrcpy::tasks::{DisplayWindowingMode, TaskWindowingMode};
 use conduit_scrcpy::{shell, PhoneError};
@@ -159,6 +163,12 @@ pub struct AppWindows {
     hypr: RefCell<Option<Hyprland>>,
     /// Window rules already installed in this run (identical rules are sent once).
     rules: RefCell<HashSet<String>>,
+    /// The apps that ran on the phone and moved, or are moving, into their window, by package.
+    continued: RefCell<HashMap<String, continued::Continued>>,
+    /// Phones (serial numbers) that said that a running app would start over in a window.
+    starts_over: RefCell<HashSet<String>>,
+    /// The phone is being asked what is open on it.
+    asking: Cell<bool>,
 }
 
 impl AppWindows {
@@ -173,6 +183,9 @@ impl AppWindows {
             addresses: RefCell::new(HashMap::new()),
             hypr: RefCell::new(None),
             rules: RefCell::new(HashSet::new()),
+            continued: RefCell::default(),
+            starts_over: RefCell::default(),
+            asking: Cell::new(false),
         })
     }
 
@@ -219,9 +232,12 @@ impl AppWindows {
             .is_some_and(|s| matches!(s.pcmode.phase(), conduit_scrcpy::pcmode::PcModePhase::Running(_)))
     }
 
-    /// Forgets addresses of windows that closed.
+    /// Forgets what is known of windows that closed.
     fn prune(&self) {
         let Some(s) = crate::scrcpy_ui::existing() else { return };
+        self.continued
+            .borrow_mut()
+            .retain(|pkg, _| self.is_launching(pkg) || s.is_running(&SessionKey::App(pkg.clone())));
         self.addresses
             .borrow_mut()
             .retain(|pkg, _| s.is_running(&SessionKey::App(pkg.clone())));
@@ -230,8 +246,14 @@ impl AppWindows {
     /// Opens `package` in its own window on a new virtual display, or brings its window to the
     /// front when it is already open.
     pub fn open_window(self: &Rc<Self>, package: &str, label: &str, orientation: Orientation) {
+        self.open(package, label, orientation, None);
+    }
+
+    /// `running`: it runs on the phone already and moves into the window, once that is there.
+    fn open(self: &Rc<Self>, package: &str, label: &str, orientation: Orientation, running: Option<RunningApp>) {
+        let say = |text: &str| self.ctx.toasts.tell(text);
         if !conduit_scrcpy::names::is_valid_package(package) {
-            return self.ctx.toast("That app can't be opened in a window");
+            return say("That app can't be opened in a window");
         }
         let scrcpy = self.scrcpy();
         let key = SessionKey::App(package.to_owned());
@@ -242,7 +264,7 @@ impl AppWindows {
             return;
         }
         if let Some(why) = scrcpy.scrcpy_blocker() {
-            return self.ctx.toast(&why);
+            return say(&why);
         }
         let Some(serial) = scrcpy.stream_target() else { return };
         let adb = self.ctx.adb();
@@ -254,6 +276,10 @@ impl AppWindows {
         let installed = self.rules.borrow().clone();
         self.launching.borrow_mut().insert(package.to_owned());
         self.labels.borrow_mut().insert(package.to_owned(), label.to_owned());
+        let continues = running.is_some();
+        if let Some(app) = running {
+            self.continued.borrow_mut().insert(package.to_owned(), app.into());
+        }
         self.changed.notify();
 
         let (weak, phone) = (Rc::downgrade(self), self.ctx.hub.for_this_phone());
@@ -274,9 +300,13 @@ impl AppWindows {
                 }
                 if !phone.is_current() {
                     this.launching.borrow_mut().remove(&pkg);
+                    this.continued.borrow_mut().remove(&pkg);
                     return this.changed.notify();
                 }
-                let config = window_config(&pkg, &lbl, prep.display);
+                let mut config = window_config(&pkg, &lbl, prep.display);
+                if continues {
+                    config.mode = ScrcpyMode::AppWindow(AppWindowOptions::continued(pkg.as_str()));
+                }
                 let weak = Rc::downgrade(&this);
                 let package = pkg.clone();
                 let (hypr, want) = (prep.hypr, prep.want);
@@ -294,7 +324,10 @@ impl AppWindows {
                                 });
                             }
                         }
-                        Err(e) => this.ctx.toast(&format!("The app window did not open: {e}")),
+                        Err(e) => {
+                            this.continued.borrow_mut().remove(&package);
+                            this.ctx.toasts.tell(&format!("The app window did not open: {e}"));
+                        }
                     }
                     this.changed.notify();
                 });
@@ -345,26 +378,34 @@ impl AppWindows {
     pub fn display_ready(self: &Rc<Self>, package: &str, display: u32, serial: Serial) {
         let Some(adb) = self.ctx.adb() else { return };
         let (weak, key) = (Rc::downgrade(self), SessionKey::App(package.to_owned()));
-        self.ctx.hub.spawn(async move { make_fullscreen(&adb, &serial, display).await }, move |problem| {
-            let (Some(this), Some(why)) = (weak.upgrade(), problem) else { return };
+        let phone = serial.clone();
+        self.ctx.hub.spawn(async move { make_fullscreen(&adb, &phone, display).await }, move |problem| {
+            let (Some(this), SessionKey::App(package)) = (weak.upgrade(), &key) else { return };
             // Closed, or opened again on another display meanwhile.
-            let SessionKey::App(package) = &key else { return };
-            if crate::scrcpy_ui::existing().and_then(|s| s.display_of(&key)) == Some(display) {
+            if crate::scrcpy_ui::existing().and_then(|s| s.display_of(&key)) != Some(display) {
+                return;
+            }
+            if let Some(why) = problem {
                 this.ctx.toast(&format!("{} may show as a small window inside its window: {why}", this.label(package)));
             }
+            this.bring(package, display, serial, false);
         });
     }
 
     /// The window is gone without Conduit having closed it.
     pub fn ended(&self, package: &str, code: Option<i32>, summary: Option<&str>) {
+        let stayed = self.left(package);
         if let Some(line) = closed_line(&self.label(package), code, summary) {
             self.ctx.toast(&line);
+        } else if let Some(line) = stayed {
+            self.ctx.toasts.tell(&line);
         }
     }
 
     /// Closes `package`'s window.
     pub fn close_window(self: &Rc<Self>, package: &str) {
         self.scrcpy().stop(SessionKey::App(package.to_owned()));
+        self.continued.borrow_mut().remove(package);
         self.addresses.borrow_mut().remove(package);
         self.changed.notify();
     }

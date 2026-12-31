@@ -312,6 +312,9 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     public var imePolicy: ScrcpyDisplayImePolicy?
     /// Plays the phone's whole sound, not this app's alone: Android forwards all of it or nothing.
     public var audioEnabled = true
+    /// The window opens empty for an app that runs already, and hands it back to the phone when it ends, however it ends
+    /// (`ContinueHere`).
+    public var takesRunningApp = false
 
     public init(package: String, width: Int? = nil, height: Int? = nil, dpi: Int? = nil,
                 renderDriver: ScrcpyRenderDriver = .metal, keyboard: ScrcpyKeyboardMode? = nil,
@@ -333,6 +336,15 @@ public struct ScrcpyAppWindowOptions: Equatable, Sendable {
     /// every button (right-click is BUTTON_SECONDARY; Shift+click keeps Back / Home).
     public static func conduitDefault(package: String) -> ScrcpyAppWindowOptions {
         ScrcpyAppWindowOptions(package: package, keyboard: .uhid, mouse: .sdk, mouseBind: "++++:bhsn", imePolicy: .local)
+    }
+
+    /// The window for "Continue here". Always as large and as dense as the phone's screen, and without a made-up keyboard:
+    /// any other size, and a keyboard the phone's screen does not have, make Android build the app's page anew.
+    public static func continued(package: String) -> ScrcpyAppWindowOptions {
+        var options = conduitDefault(package: package)
+        options.takesRunningApp = true
+        options.keyboard = .sdk
+        return options
     }
 
     /// The same App Window on a display of its own size; scrcpy takes the density from the phone's.

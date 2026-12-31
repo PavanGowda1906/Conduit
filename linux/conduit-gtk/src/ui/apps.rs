@@ -59,6 +59,7 @@ use adw::prelude::*;
 use catalog::*;
 pub use catalog::{KEY_PINNED, KEY_RECENT};
 use conduit_ffi::AppInfo;
+use conduit_scrcpy::continue_here::BACK_TO_PHONE;
 use conduit_scrcpy::shell;
 use conduit_scrcpy::shell::apps::PackageDetails;
 use gtk::{gdk, glib};
@@ -828,7 +829,8 @@ impl Page {
         add(&b, Box::new(move |p| p.show_details(&pk2)));
         v.append(&menu_sep());
         if is_open {
-            let b = menu_item(sym::CLOSE, "Close window");
+            let goes_back = self.cat.goes_back_to_phone(package);
+            let b = menu_item(if goes_back { sym::PHONE } else { sym::CLOSE }, if goes_back { BACK_TO_PHONE } else { "Close window" });
             let pk2 = pk.clone();
             add(&b, Box::new(move |p| p.close_window(&pk2)));
         }

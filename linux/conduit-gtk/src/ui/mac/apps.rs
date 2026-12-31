@@ -25,6 +25,7 @@ use crate::ui::apps::catalog::{
 use crate::ui::Ctx;
 use adw::prelude::*;
 use conduit_ffi::AppInfo;
+use conduit_scrcpy::continue_here::BACK_TO_PHONE;
 use conduit_scrcpy::shell;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -982,7 +983,7 @@ impl View {
         let mut m = if open {
             vec![
                 act("Show its window", ic::WINDOW, |v, a| v.cat.show_window(&a.package)),
-                act("Close its window", ic::CLOSE, |v, a| v.cat.close_window(&a.package)),
+                act(if self.cat.goes_back_to_phone(&a.package) { BACK_TO_PHONE } else { "Close its window" }, ic::CLOSE, |v, a| v.cat.close_window(&a.package)),
             ]
         } else {
             vec![

@@ -194,6 +194,9 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "tune" => "preferences-other-symbolic",
         "sports_esports" => "input-gaming-symbolic",
         "mouse" | "touch_app" => "input-mouse-symbolic",
+        "star" => "starred-symbolic",
+        "person" => "avatar-default-symbolic",
+        "contacts" => "x-office-address-book-symbolic",
         "auto_awesome" => "starred-symbolic",
         _ => "image-missing-symbolic",
     }

@@ -43,6 +43,7 @@ mod queue;
 mod session;
 mod sink;
 pub mod true_mouse;
+pub mod twin;
 #[cfg(feature = "testing")]
 pub mod testing;
 

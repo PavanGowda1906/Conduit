@@ -50,4 +50,5 @@ pub use adb::{Adb, AdbOutput, ShellLine};
 pub use devices::{announced_serial_no, is_usb_candidate, parse_devices_l, DeviceEntry, Serial, COMPANION_PACKAGE};
 pub use error::AdbError;
 pub use mirror_server::Scid;
+pub use mouse_helper::HelperProgram;
 pub use path::AdbPath;

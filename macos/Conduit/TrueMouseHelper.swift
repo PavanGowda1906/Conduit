@@ -2,6 +2,21 @@ import ConduitHelpers
 import CryptoKit
 import Foundation
 
+/// Conduit's own helpers on the phone, one file for all of them.
+enum PhoneHelperFile {
+    /// Puts it where `command` runs it, and makes sure that the phone has exactly this app's.
+    static func put(_ command: TrueMouseCommand, adb: String, serial: String) async -> Bool {
+        guard let jar = Bundle.main.url(forResource: "conduit-mouse", withExtension: "jar"),
+              let bytes = await Task.detached(operation: { try? Data(contentsOf: jar) }).value else { return false }
+        let sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let pushed = await ProcessRunner.run(adb, ["-s", serial, "push", jar.path, command.file], options: .init(timeout: 10))
+        guard pushed?.succeeded == true else { return false }
+        let check = await ProcessRunner.run(adb, ["-s", serial, "shell"] + command.checksum,
+                                            options: .init(timeout: 10, outputLimit: 4096))
+        return check.map { TrueMouseCommand.matches($0.outputString, sha256: sha256) } ?? false
+    }
+}
+
 /// The mouse helper on the phone for one window of Conduit's own scrcpy. The client writes to a pipe that is
 /// the input of our `adb shell`, so nothing else can reach the helper and nothing passes through this app. The
 /// pipe gets the name the client looks for only when the helper is ready; until then, and whenever something
@@ -30,16 +45,9 @@ final class TrueMouseHelper {
     }
 
     func start() async {
-        guard let jar = Bundle.main.url(forResource: "conduit-mouse", withExtension: "jar"),
-              let bytes = await Task.detached(operation: { try? Data(contentsOf: jar) }).value else { return lost() }
-        let sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-        let pushed = await ProcessRunner.run(adb, ["-s", serial, "push", jar.path, command.file], options: .init(timeout: 10))
+        let isThere = await PhoneHelperFile.put(command, adb: adb, serial: serial)
         guard !isStopped else { return clean() }
-        guard pushed?.succeeded == true else { return lost() }
-        let check = await ProcessRunner.run(adb, ["-s", serial, "shell"] + command.checksum,
-                                            options: .init(timeout: 10, outputLimit: 4096))
-        guard !isStopped else { return clean() }
-        guard let check, TrueMouseCommand.matches(check.outputString, sha256: sha256) else { return lost() }
+        guard isThere else { return lost() }
 
         let (adb, arguments, gate) = (adb, ["-s", serial, "shell"] + command.run, gate)
         let helper = await Task.detached { [ready, exit] in

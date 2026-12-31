@@ -49,6 +49,17 @@ class SameScripts(unittest.TestCase):
         for said in re.findall(r"[A-Z][a-z' ]{12,}[.]", literals(swift.split("func message(", 1)[1].split("func target", 1)[0])):
             self.assertIn(said, words)
 
+    def test_the_app_in_front(self):
+        swift = read("macos", "Conduit", "Helpers", "PhoneShellCommand.swift")
+        apps = literals(swift.split("static let openApps", 1)[1].split("\n    ]\n", 1)[0])
+        self.assertGreater(len(apps), 60)
+        self.assertEqual(apps, literals(self.rust.split("macro_rules! open_apps", 1)[1].split("\n}\n", 1)[0]))
+        asked = literals(swift.split("static let appInFront", 1)[1].split("\n    ]\n", 1)[0].replace("openApps[0]", ""))
+        for name, mark in re.findall(r'let (\w+Mark) = "(@@[\w-]+@@)"', read("macos", "Conduit", "Helpers", "ContinueHere.swift")):
+            asked = asked.replace(rf"\(ContinueHere.{name})", mark)
+        self.assertEqual(asked, literals(self.rust.split("pub fn app_in_front", 1)[1].split("\n}\n", 1)[0]))
+        self.assertEqual(subprocess.run(["sh", "-n", "-c", asked + apps]).returncode, 0)
+
     def test_no_awk_and_no_name_leaves_the_phone(self):
         script = "".join(self.pair(n, r)[0] for n, r in (("watchFront", "pub fn watch_front"), ("frontFunctions", "macro_rules! functions")))
         self.assertNotIn("awk", script)
@@ -75,6 +86,33 @@ class SameWords(unittest.TestCase):
         rust = rust.split("pub const BROKEN_TITLE", 1)[1].split("///", 1)[0]
         self.assertGreater(len(literals(swift)), 900)
         self.assertEqual(self.plain(literals(swift)), self.plain(literals(re.sub(r"\\\n\s*", "", rust))))
+
+    def test_continue_here(self):
+        def words(code):
+            code = code.replace(r"\(app)", "{app}")
+            return sorted(s for s in re.findall(r'"([^"\n]*)"', code) if re.match(r"([A-Z{]).* ", s) and "::" not in s)
+        swift = read("macos", "Conduit", "Helpers", "ContinueHere.swift")
+        rust = read("linux", "crates", "conduit-scrcpy", "src", "continue_here.rs").split("mod tests", 1)[0]
+        mac = words(self.plain(swift))
+        self.assertGreater(len(mac), 18)
+        # Where to switch the connection on is said by the Mac's controller.
+        no_way = "Plug in the cable, or turn on Screen over Wi-Fi in Settings"
+        self.assertIn(no_way, read("macos", "Conduit", "ContinueHereController.swift"))
+        linux = [w for w in words(rust) if w != no_way and not w.startswith(("RunningApp(", "RootTask ", "Stack "))]
+        self.assertEqual([w for w in mac if not w.startswith(("RootTask ", "Stack "))], linux)
+
+    def test_people_to_call(self):
+        def words(code):
+            return sorted(s for s in re.findall(r'"([^"\n]*)"', code) if re.match(r"[A-Z].* ", s))
+        mac = words(read("macos", "Conduit", "Helpers", "ContactSearch.swift"))
+        self.assertGreater(len(mac), 9)
+        self.assertEqual(mac, words(read("linux", "crates", "conduit-scrcpy", "src", "contact_search.rs").split("mod tests", 1)[0]))
+        asks = literals(read("macos", "Conduit", "Helpers", "PhoneShellCommand.swift").split("func askForContacts", 1)[1].split("}", 1)[0])
+        self.assertIn(".AskForContacts", asks)
+        self.assertEqual(asks, literals(read("linux", "crates", "conduit-scrcpy", "src", "shell.rs").split("pub fn ask_for_contacts", 1)[1].split("}", 1)[0]))
+        # The names on the phone that the words above send people to.
+        self.assertIn('"Contacts for calls"', read("android", "app", "src", "main", "java", "com", "conduit", "companion", "ui", "CompanionStatus.kt"))
+        self.assertIn('android:name=".AskForContacts"', read("android", "app", "src", "main", "AndroidManifest.xml"))
 
     def test_a_page_that_hides_itself(self):
         swift = read("macos", "Conduit", "Helpers", "PhoneFront.swift").split("static let hiddenDetail", 1)[1].split("public", 1)[0]

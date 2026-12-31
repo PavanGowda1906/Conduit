@@ -52,6 +52,23 @@ public enum PhoneShellCommand {
             + " dumpsys activity activities | grep -E '^Display #|^ {2,4}[*] Task[{]'",
     ]
 
+    /// Every open app with its display, how it is shown and what kind it is, topmost first (`ContinueHere`). The lines of
+    /// each root's configuration would be hundreds of KiB: only two of its words are kept.
+    public static let openApps: [String] = [
+        "cmd activity stack list | grep -oE '^(RootTask|Stack) id=.*|^ +taskId=[0-9]+: [^ ]+|m(WindowingMode|ActivityType)=[a-z-]+'",
+    ]
+
+    /// What the phone shows (`frontFunctions`), whether its lock is closed, and `openApps`.
+    public static let appInFront: [String] = [
+        frontFunctions + "front; echo \(ContinueHere.lockMark); dumpsys trust </dev/null 2>/dev/null | grep '(current)' | "
+            + "grep -oE 'deviceLocked=[01]'; echo \(ContinueHere.listMark); " + openApps[0],
+    ]
+
+    /// Moves a running app to another display of the phone. Android says nothing when it refuses: `openApps` tells.
+    public static func move(rootTaskId: Int, toDisplay display: Int) throws -> [String] {
+        try ["cmd", "activity", "display", "move-stack", taskArg(rootTaskId), displayArg(display)]
+    }
+
     public static func launch(component: String, display: Int, windowingMode: DisplayWindowingMode) throws -> [String] {
         try ["cmd", "activity", "start-activity", "--display", displayArg(display),
              "--windowingMode", String(windowingMode.rawValue), "-n", componentArg(component)]
@@ -61,6 +78,13 @@ public enum PhoneShellCommand {
     /// emergency number this way; at most the phone's dial pad opens with it.
     public static func call(_ number: PhoneNumber) -> [String] {
         ["cmd", "activity", "start-activity", "-a", "android.intent.action.CALL", "-d", "tel:" + number.dial]
+    }
+
+    /// Opens Conduit on the phone with its question about contacts, in the window it may have already. The answer is the user's.
+    /// Asked for as the home screen opens an app: otherwise a tap on Conduit's icon later puts a second page on top of this one.
+    public static func askForContacts() -> [String] {
+        ["cmd", "activity", "start-activity", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-f", "0x34000000",
+         "-n", "com.conduit.companion/.AskForContacts"]
     }
 
     /// Relaunching a task's launcher activity brings that task to the front.

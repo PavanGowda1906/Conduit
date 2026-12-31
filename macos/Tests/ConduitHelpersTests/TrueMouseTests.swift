@@ -20,6 +20,12 @@ struct TrueMouseTests {
         // The phone's own screen has to be asked for.
         #expect(try #require(TrueMouseCommand(id: .max, display: 0)).run.suffix(3) == ["scid=7fffffff", "display=0", "phone"])
         #expect(TrueMouseCommand(id: 1, display: -1) == nil)
+        // "Continue here".
+        let twin = try #require(TrueMouseCommand(id: 0xabc, display: 7, program: .twin))
+        #expect(twin.file == window.file)
+        #expect(twin.run.dropFirst().prefix(3) == ["nohup", "app_process", "/"])
+        #expect(twin.run.suffix(3) == ["io.conduit.mouse.Twin", "scid=00000abc", "display=7"])
+        #expect(twin.clean.hasSuffix("pkill -f 'conduit[.]mouse.Twin scid=00000abc'"))
     }
 
     @Test func onlyTheFileThatWasSent() {

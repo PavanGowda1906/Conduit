@@ -329,6 +329,43 @@ impl From<CallControls> for CallControlsInfo {
     }
 }
 
+/// One number of a person in the phone's contacts.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneContact {
+    pub name: String,
+    /// As people write it.
+    pub number: String,
+    /// "Mobile", "Work" or the user's own word, in the phone's language; may be empty.
+    pub kind: String,
+    pub is_favourite: bool,
+}
+
+/// So that no log line can carry a name or a number.
+impl fmt::Debug for PhoneContact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PhoneContact(…)")
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneContacts {
+    /// Switched on by the user on the phone, and allowed by Android.
+    pub is_allowed: bool,
+    pub people: Vec<PhoneContact>,
+}
+
+impl From<conduit_protocol::ContactsFound> for PhoneContacts {
+    fn from(f: conduit_protocol::ContactsFound) -> Self {
+        let one = |c: conduit_protocol::Contact| PhoneContact {
+            name: c.name,
+            number: c.number,
+            kind: c.kind,
+            is_favourite: c.is_favourite,
+        };
+        Self { is_allowed: f.is_allowed, people: f.people.into_iter().map(one).collect() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum CallCommand {
     Mute { on: bool },
@@ -570,6 +607,13 @@ impl ConduitClient {
     pub async fn call_command(&self, command: CallCommand) -> Result<(), ConduitError> {
         let command = command.try_into()?;
         Ok(self.handle().call_command(command).await?)
+    }
+
+    /// The people on the phone whose name or number fits `text`; without text its favourites. For the moment only:
+    /// never kept, never logged. `Remote(404)`: the app on the phone is older than this.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn find_contacts(&self, text: String, limit: u8) -> Result<PhoneContacts, ConduitError> {
+        Ok(self.handle().find_contacts(&text, limit).await?.into())
     }
 
     /// Rings the phone at alarm volume for `duration_ms` (clamped to 1 s ..= 30 s).

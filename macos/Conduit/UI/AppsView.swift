@@ -505,7 +505,9 @@ struct AppsView: View {
                 HStack(spacing: 8) {
                     switch windowPhase {
                     case .open:
-                        PixelPillButton("Close window", icon: "close", role: .surface, height: 34, fillWidth: true) {
+                        let goesBack = env.appWindows.goesBackToPhone(app.package)
+                        PixelPillButton(goesBack ? ContinueHere.backToPhone : "Close window", icon: goesBack ? "smartphone" : "close",
+                                        role: .surface, height: 34, fillWidth: true) {
                             env.appWindows.stop(package: app.package)
                         }
                     case .opening:

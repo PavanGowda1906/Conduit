@@ -1,6 +1,7 @@
 //! Telemetry feed and clipboard / control RPCs against an in-process mock companion on 127.0.0.1.
 
 use conduit_protocol::calls::{METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
+use conduit_protocol::contacts::{Contact, ContactsFound, ContactsQuery, METHOD_CONTACTS_FIND};
 use conduit_protocol::device::{
     decode_action_body, decode_bool_body, decode_clip_text, decode_ring_start,
     CallAction, CallPhase, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY, METHOD_CALL_CONTROL,
@@ -178,6 +179,11 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                                     seen.lock().expect("lock").push(format!("call:{c:?}"));
                                     (200, vec![])
                                 }
+                                METHOD_CONTACTS_FIND => {
+                                    let q = ContactsQuery::decode(&req.body).expect("query");
+                                    let one = Contact { name: q.text, number: "555 0102".into(), kind: "Mobile".into(), is_favourite: true };
+                                    (200, ContactsFound { is_allowed: true, people: vec![one; q.limit.into()] }.encode().expect("found"))
+                                }
                                 METHOD_RING_START => {
                                     let d = decode_ring_start(&req.body).expect("ring");
                                     seen.lock().expect("lock").push(format!("ring:{d}"));
@@ -285,6 +291,8 @@ async fn feed_resyncs_pushes_and_fetches_artwork_on_track_change() {
     assert_eq!(handle.call_control(CallAction::End).await, Err(TransportError::Remote(409)));
     handle.call_command(CallCommand::Key('5')).await.expect("key");
     assert!(handle.call_command(CallCommand::Key('x')).await.is_err(), "refused here");
+    let found = handle.find_contacts(" Ana ", 2).await.expect("contacts");
+    assert!(found.is_allowed && found.people.len() == 2 && found.people[0].name == "Ana");
     handle.ring_start(999_999).await.expect("ring");
     handle.ring_stop().await.expect("stop");
     let mac_theme = MacTheme { name: "Nord".into(), is_dark: true, colors: vec![0x2E3440; 20] };

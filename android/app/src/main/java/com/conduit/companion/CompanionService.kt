@@ -202,7 +202,7 @@ class CompanionService : Service() {
         )
         telemetryBridge = telemetry
         telemetryInstance = telemetry
-        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry)
+        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry, ContactsBridge(this))
         telemetry.start()
         registerNetworkWatchers()
         appsBridge = AppsBridge(this)

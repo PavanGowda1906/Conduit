@@ -25,6 +25,8 @@ use crate::state::{battery_line, Changes, StateData};
 use crate::ui::home::face;
 use crate::ui::{activity, alerts, apps, files, home, mirror, pairing, settings, Ctx, Immersion, Section};
 use adw::prelude::*;
+use conduit_scrcpy::continue_here;
+use conduit_scrcpy::dial::OwnCall;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -414,6 +416,14 @@ pub(crate) fn add_commands(ctx: &Ctx, bar: &Rc<CommandBar>) {
     let c = ctx.clone();
     bar.add_command(sym::PHONE, "Phone screen", "Start or stop the phone's screen in a window", "mirror scrcpy screen cast", move || {
         crate::scrcpy_ui::toggle_mirror(&c)
+    });
+    let c = ctx.clone();
+    bar.add_command("open_in_new", continue_here::TITLE, continue_here::DETAIL, "handoff hand off take over resume move open app window", move || {
+        crate::features::start(&c).app_windows.continue_here()
+    });
+    let c = ctx.clone();
+    bar.add_command("call", OwnCall::TITLE, OwnCall::DETAIL, "call dial ring phone number telephone", move || {
+        crate::ui::call_sheet::present(&c, None)
     });
     let c = ctx.clone();
     bar.add_command(sym::DESKTOP, "PC Mode", "Open PC Mode", "pc mode desktop dex", move || show_mirror_page(&c, "pcmode"));

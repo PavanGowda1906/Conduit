@@ -15,6 +15,7 @@ use conduit_e2e::{battery, call_notification, chat_notification, MockPhone, SECR
 use conduit_platform::secrets::{PairedDevice, SecretStore};
 use conduit_platform::settings::{PhoneEntry, Settings};
 use conduit_protocol::calls::{CallControls, CallRoute};
+use conduit_protocol::{Contact, ContactsFound};
 use conduit_protocol::device::{CallPhase, TelemetryPush};
 use conduit_protocol::handoff::ScreenshotEvent;
 use conduit_protocol::{AppEntry, CallState, LanStatus, MediaState, PlayerButton, PlayerState, RatingKind};
@@ -85,6 +86,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     routes: if is_old { Vec::new() } else { routes },
                     ..CallControls::default()
                 }));
+            }
+            // contacts old|off|on: made-up people, a phone that doesn't allow it, or one with an older app.
+            "contacts" => {
+                let one = |name: &str, number: &str, kind: &str, is_favourite| Contact {
+                    name: name.into(),
+                    number: number.into(),
+                    kind: kind.into(),
+                    is_favourite,
+                };
+                let mut people = vec![
+                    one("Ana Torres", "+34 600 000 001", "Mobile", true),
+                    one("Ben <b>Okafor</b>", "555 0102", "Work", false),
+                    one("Ben <b>Okafor</b>", "555 0103", "Mobile", false),
+                    one("आशा राव", "555 0104", "", true),
+                ];
+                people.extend((1..=9).map(|n| one(&format!("Neighbour {n}"), &format!("555 020{n}"), "Home", false)));
+                let found = match rest {
+                    "old" => None,
+                    "off" => Some(ContactsFound { is_allowed: false, people: Vec::new() }),
+                    _ => Some(ContactsFound { is_allowed: true, people }),
+                };
+                p.with_state(|s| s.contacts = found);
             }
             // The call that was started from the computer is up.
             "dialled" => {

@@ -169,7 +169,7 @@ private struct CommandRow: View {
 }
 
 /// A plain text field that hands ↑, ↓, Return and Esc on (SwiftUI's own keeps the arrows on macOS 13).
-private struct CommandField: NSViewRepresentable {
+struct CommandField: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let color: NSColor
@@ -195,6 +195,7 @@ private struct CommandField: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.parent = self
+        field.isEditable = context.environment.isEnabled
         field.textColor = color
         field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
             .foregroundColor: hint, .font: field.font ?? .systemFont(ofSize: 16),

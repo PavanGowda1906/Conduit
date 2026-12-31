@@ -47,6 +47,10 @@ class DeviceSessionTest {
         override fun callControl(action: Int) { throw DeviceException(409, "no ringing call") }
         override fun callControls() = CallControls(canMute = true, isMuted = true)
         override fun callCommand(command: CallCommand) { calls += "$command" }
+        override fun findContacts(text: String, limit: Int): ContactsFound {
+            calls += "contacts:${text.length}:$limit"
+            return ContactsFound(listOf(PhoneContact("Ana", "555 0102", "Mobile", true)))
+        }
         override fun ringStart(durationMs: Long): Long { calls += "ring:$durationMs"; return durationMs }
         override fun ringStop() { calls += "ring_stop" }
         var phoneTheme = PhoneTheme.UNAVAILABLE

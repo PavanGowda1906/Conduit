@@ -36,7 +36,7 @@ say why in plain words. A feature is done when it was tried on simulated phones 
 real phone; say which versions and brands were not tried.
 
 1. **Privacy.** Zero telemetry and zero runtime network calls beyond the paired phone. Never log, print or write
-   to disk notification text, OTPs, clipboard contents, file contents, session keys or Keychain payloads. Zero /
+   to disk notification text, OTPs, clipboard contents, file contents, names and numbers of contacts and calls, session keys or Keychain payloads. Zero /
    wipe secret buffers after use (`zeroize` in Rust, `Arrays.fill` in Kotlin, `resetBytes` in Swift). Test and
    probe output may contain lengths, counts and keys of records, never content.
 2. **Paired-phone-only ADB.** Never run bare `adb <cmd>` against a device. Every device-level command passes
@@ -96,7 +96,7 @@ build. `bash scripts/test-all.sh` runs Rust + Android (`testDebugUnitTest assemb
 the Python script tests, but **not** `swift test`.
 
 ```sh
-# Rust (538 tests)
+# Rust (542 tests)
 cargo test --workspace
 cargo test -p conduit-ffi --example rtt_probe          # probe unit tests (6), not part of --workspace
 
@@ -105,21 +105,21 @@ bash scripts/build-rust-ffi.sh                          # universal release (aar
 bash scripts/build-rust-ffi.sh --dev                    # host arch, debug profile (fast, slow crypto)
 
 # macOS (needs the FFI library first)
-swift test --package-path macos                         # 1148 tests: 1055 Swift Testing + 93 XCTest
+swift test --package-path macos                         # 1168 tests: 1074 Swift Testing + 94 XCTest
 (cd macos && xcodegen generate)
 xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO
 bash scripts/run-macos.sh                               # Debug app + --dev FFI, signed, staged, launched
 bash scripts/run-macos.sh --release                     # Release app + universal release FFI (use for perf)
 
 # Android (JDK 17 + SDK via android-env.sh)
-. scripts/android-env.sh && (cd android && ./gradlew test)           # 695 debug unit tests (testDebugUnitTest)
+. scripts/android-env.sh && (cd android && ./gradlew test)           # 701 debug unit tests (testDebugUnitTest)
 . scripts/android-env.sh && (cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug)
 . scripts/android-env.sh && (cd android && ./gradlew :app:assembleOptimized)  # R8, debug-signed
 adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimized/app-optimized.apk
 
 # Probes (resolve the phone safely; see docs/HANDOFF.md section 11). Not read-only: perf-baseline.sh sends key
 # events, launches the app and resets gfxinfo; pc-mode-probe.sh writes settings and restores them.
-python3 -m unittest discover -s scripts/tests          # 42 script tests (supply-chain pins, symbols, words alike on all apps)
+python3 -m unittest discover -s scripts/tests          # 45 script tests (supply-chain pins, symbols, words alike on all apps)
 ./scripts/probes/perf-baseline.sh phone|route|sizes|android|android-service|mac <label>|transport|guided|mini
 ./target/release/examples/rtt_probe --selftest|--pairing-check|--auth-check
 SERIAL="$CONDUIT_PHONE_SERIAL" MODE=cp4 bash scripts/probes/pc-mode-probe.sh

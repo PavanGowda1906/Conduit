@@ -805,6 +805,8 @@ list.cg-cmd-list { background: transparent; }
 list.cg-cmd-list > row.cg-cmd-row { min-height: 56px; padding: 0 10px; border-radius: 14px; background-color: transparent; color: @cg_ink; }
 list.cg-cmd-list > row.cg-cmd-row:hover { background-color: alpha(@cg_ink, 0.05); }
 list.cg-cmd-list > row.cg-cmd-row:selected { background-color: @cg_accent_soft; }
+/* Under a pointer that rests, another row is lit too. */
+list.cg-people > row.cg-cmd-row:selected { background-color: alpha(@cg_accent, 0.28); }
 .cg-cmd-key { padding: 2px 6px; border-radius: 6px; background-color: alpha(@cg_ink, 0.08); color: @cg_ink_muted; font-size: 11px; }
 
 /* Focus: 2 px accent ring, offset 2 px, on every control. */

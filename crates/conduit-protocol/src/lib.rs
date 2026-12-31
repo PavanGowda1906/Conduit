@@ -10,6 +10,7 @@ pub mod auth;
 pub mod ble;
 pub mod calls;
 pub mod clipboard;
+pub mod contacts;
 pub mod device;
 pub mod ecdh;
 pub mod error;
@@ -64,6 +65,7 @@ pub use pairing::{
     PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
 pub use calls::{CallCommand, CallControls, CallRoute};
+pub use contacts::{Contact, ContactsFound, ContactsQuery};
 pub use player::{PlayerAction, PlayerArtwork, PlayerButton, PlayerCommand, PlayerState, Rating, RatingKind};
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{

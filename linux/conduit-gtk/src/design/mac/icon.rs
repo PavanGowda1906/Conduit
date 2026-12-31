@@ -93,6 +93,8 @@ pub mod ic {
     pub const FILTER: &str = "M4 6h16M7 12h10M10 18h4";
     pub const SWAP: &str = "M7 7h13M16 3l4 4-4 4M17 17H4M8 13l-4 4 4 4";
     pub const LOGOUT: &str = "M10 4H5v16h5M14 8l4 4-4 4M18 12H9";
+    pub const PERSON: &str = "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M4 20.5a8 8 0 0 1 16 0";
+    pub const STAR: &str = "M12 3.5l2.7 5.5 6 .9-4.4 4.2 1.1 6L12 17.3 6.6 20.1l1.1-6L3.3 9.9l6-.9z";
     pub const CALL: &str = "M5 3h4l2 5-3 2a12 12 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 5a2 2 0 0 1 2-2";
     pub const BATTERY: &str = "M3 8h16v8H3zM21 11v2";
     pub const WINDOW: &str = "M4 5h16v14H4zM4 9h16";

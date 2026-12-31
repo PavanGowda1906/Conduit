@@ -367,6 +367,18 @@ final class ScrcpyCommandBuilderTests: XCTestCase {
         XCTAssertThrowsError(try args(.appWindow(ScrcpyAppWindowOptions(package: "org.a.b", width: 1080))))
     }
 
+    /// "Continue here": nothing is started, and the app outlives its window. Always the phone's own size.
+    func testAWindowForAnAppThatRunsAlready() throws {
+        let all = try args(.appWindow(.continued(package: "org.a.b")))
+        XCTAssertEqual(all.prefix(2), ["--new-display", "--no-vd-destroy-content"])
+        XCTAssertFalse(all.contains { $0.hasPrefix("--start-app") || $0.contains("org.a.b") })
+        // A keyboard the phone's screen does not have would start the app's page over.
+        XCTAssertTrue(all.contains("--keyboard=sdk"))
+        XCTAssertEqual([28, 29, 30, 31, 33, 34, 36].map { ScrcpyNeeds.canMoveRunningApps(sdk: $0) }, [false, false, true, false, false, true, true])
+        XCTAssertTrue(ScrcpyNeeds.canMoveRunningApps(sdk: nil))
+        XCTAssertFalse(try args(.appWindow(.conduitDefault(package: "org.a.b"))).contains("--no-vd-destroy-content"))
+    }
+
     /// Apps tab › Open in Window: phone-sized display, G5 keyboard / IME / mouse, `Conduit · ` title.
     func testConduitAppWindowFlags() throws {
         let o = ScrcpyAppWindowOptions.conduitDefault(package: "com.spotify.music")

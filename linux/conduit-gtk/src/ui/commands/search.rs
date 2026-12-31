@@ -3,6 +3,7 @@
 
 use crate::shortcuts::ShortcutAction;
 use crate::ui::Section;
+use conduit_scrcpy::continue_here;
 use conduit_scrcpy::dial::{OwnCall, PhoneNumber};
 
 /// The parts of the Settings window the search jumps to. The last five are not on the Mac.
@@ -166,6 +167,8 @@ pub enum Act {
     PairCode,
     Ring,
     SendToPhone,
+    /// Moves the app that is open on the phone to this computer.
+    ContinueHere,
     /// Asks for the number.
     CallNumber,
     /// The same, with the number that was typed filled in.
@@ -247,6 +250,10 @@ pub struct Situation {
     pub ringing: bool,
     pub has_paired_phone: bool,
     pub pairing: bool,
+    /// adb reaches the phone, so a running app can be moved.
+    pub can_continue_here: bool,
+    /// A running app would start over in a window: the whole screen is shown instead.
+    pub keeps_apps: bool,
     /// What everything that goes through adb waits for, in a few words.
     pub adb_waits: Option<&'static str>,
     pub other_phones: Vec<OtherPhone>,
@@ -298,6 +305,14 @@ pub fn commands(
         Section::ALL.iter().filter_map(|s| page(*s).map(|(a, sub)| shortcut(a, s.title(), sub))).collect();
     list.extend([
         shortcut(ToggleMirror, pick(now.mirroring, "Close phone screen", "Phone screen"), "See and use it here"),
+        SearchCommand::new(
+            Act::ContinueHere,
+            continue_here::TITLE,
+            if now.keeps_apps { continue_here::WHOLE_SCREEN_LINE } else { continue_here::DETAIL },
+            "open_in_new",
+            "handoff hand off take over resume move open app window phone",
+        )
+        .enabled(now.can_continue_here),
         shortcut(TogglePcMode, pick(now.pc_mode_active, "Close PC Mode", "PC Mode"), "Phone apps on a desktop"),
         shortcut(ToggleCamera, pick(now.camera_running, "Close phone camera", "Phone camera"), "As a picture or webcam"),
         SearchCommand::new(
@@ -332,7 +347,7 @@ pub fn commands(
             "share url upload push photo",
         )
         .enabled(now.connected),
-        SearchCommand::new(Act::CallNumber, OwnCall::TITLE, "Or just type the number here", "call", "dial telephone phone ring up")
+        SearchCommand::new(Act::CallNumber, OwnCall::TITLE, "By name or number", "call", "dial telephone phone ring up contacts people")
             .enabled(now.connected),
         SearchCommand::new(
             Act::RecentClips,
@@ -409,7 +424,7 @@ pub fn reason(command: &SearchCommand, now: &Situation) -> &'static str {
         Act::Connect => "Pair a phone first",
         Act::PairQr | Act::PairCode => "Pairing is already open",
         _ if !now.connected => "Connect the phone first",
-        _ if by_adb => now.adb_waits.unwrap_or("Not possible right now"),
+        _ if by_adb || command.act == Act::ContinueHere => now.adb_waits.unwrap_or("Not possible right now"),
         _ => "Not possible right now",
     }
 }

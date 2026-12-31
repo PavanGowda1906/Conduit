@@ -45,7 +45,8 @@
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <!-- A switch of its own, off by default, for phones that keep their call alert to themselves (CallAlert.kt):
          Android tells the number of the call only with the first, and its saved name takes the second. The call
-         history itself is never read, and of the contacts only the one who is calling. -->
+         history itself is never read, and of the contacts only the one who is calling. Contacts also serves another
+         switch, off by default too: finding people by name when a call is started on the computer (Contacts.kt). -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Mute, hold, keypad and speaker of a running call from the computer (CallControls.kt). Android 12 and newer hand
@@ -117,6 +118,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- "Allow on the phone" in the computer's "Call a number" opens the app with its question about contacts.
+             Guarded by DUMP: only adb can start it, and the answer is still the user's. -->
+        <activity-alias
+            android:name=".AskForContacts"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:targetActivity=".MainActivity" />
 
         <activity
             android:name=".QrPairActivity"

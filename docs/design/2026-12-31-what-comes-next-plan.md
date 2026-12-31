@@ -34,8 +34,7 @@ Link: **any** works over Conduit's own encrypted connection · **adb** needs the
 - **Newer scrcpy.** We bundle 5.0.1. 5.1 and 5.2 repair apps that did not open when clicked on a display of their own on some
   Android 17 phones, recordings after a rotation, and sound that stayed captured. Our twelve patches have to be fitted to it, and 5.1
   changes what window sizes mean. First look whether PC Mode and app windows have that fault at all: Conduit starts apps itself.
-- **Linux** has "Call a number" and the new call card's words, but was not seen running with them, and its call card still has the
-  older buttons.
+- **Linux** has "Call a number" and the new call card's words, but its call card still has the older buttons.
 - **Real phones.** Only a vivo, a POCO and a Samsung J6 were ever tried. Samsung's One UI, Pixel, OnePlus/OPPO and Motorola are missing.
 
 **Needs your yes first**
@@ -63,7 +62,7 @@ Taken from Apple's own list (support.apple.com/108046 and apple.com/macos/contin
 | **AirPlay to Mac** | have | The phone's screen and sound on the computer. The other way, the computer's sound on the phone: M, any, idea |
 | **iPhone Mirroring** | have, and more | See section 3: the iPhone has to stay locked meanwhile, and its camera and microphone don't work |
 | **Universal Clipboard** | have | Text and pictures both ways, files into the open app |
-| **iPhone calls on the Mac** | have | Answer, end, mute, hold, keypad, record, talk through the computer, call a number (not yet tried on a real phone). Open: a call history (S, any) |
+| **iPhone calls on the Mac** | have | Answer, end, mute, hold, keypad, record, talk through the computer, call a number or somebody by name. Open: a call history (S, any) |
 | **Text Message Forwarding** | partly | Answering an alert works. Reading older texts and starting a chat needs your yes. Until then: "Messages" as an app window |
 | **Handoff** | partly | Links and files go both ways. **Continue here** (section 4) goes further than Apple: it needs no help from the app |
 | **Notifications and Live Activities** | partly | Alerts are there. **What's running on the phone** is missing: S, any, idea |
@@ -121,7 +120,7 @@ These are finished and hardly anybody knows them. They belong on the page "What 
 | **Phone shell** | A terminal on the phone, always the right one | 9 on | adb does it already | S, adb |
 | **Record PC Mode** | A film of the phone's desktop | 10 on | Mirror and camera can be recorded | S, adb |
 
-## 5. Continue here, the first one to build
+## 5. Continue here, the first one to build (written on 2026-12-31, see HANDOFF 10.7z)
 
 **What was tried** (2026-12-31, simulated phones): one app was opened on the phone's own screen, moved to a second display with
 `am display move-stack`, and moved back.
@@ -140,9 +139,9 @@ with Settings: on 11, 12, 14 and 17 it goes over and comes back, same process. W
 (scrcpy's `--no-vd-destroy-content`), the app is back on the phone's screen and still running. On 10 it could not be tried: the simulated
 phone's video encoder fails (two encoders tried) before scrcpy shows a picture. 13, 15 and 16 were not tried this way.
 
-**What this does not show yet:** the same process does not mean that nothing is lost. Android may build a page anew when it changes displays,
-and an app that does not save its text then loses it. So the window gets exactly the phone's size and density, to leave Android little reason,
-and how often pages are rebuilt is measured before the feature promises anything.
+**Measured afterwards** (HANDOFF 10.7z): the same process does not mean that nothing is lost, because Android may build a page anew when it changes
+displays. With exactly the phone's size and density no simulated phone did that. The real one (vivo, Android 16) does it at every move, since the new
+display has no touch panel. That is what turning the phone does to an app; text in a new contact was still there afterwards. The user's first try lost a typed search and a video that way, so it was fixed the same day for Android 14 and later (HANDOFF 10.7z).
 
 **Android 9 can't have it:** the window needs a display of its own, which scrcpy makes from Android 10 on. There the button is hidden and Conduit says why.
 
@@ -150,7 +149,7 @@ and how often pages are rebuilt is measured before the feature promises anything
 
 **How it should work**
 
-1. *Continue here* stands in the Mirror's rail, in the menu bar and in the search, and names the app: "Continue WhatsApp here".
+1. *Continue here* stands in the menu bar, on Home and in the search. It does not name the app: that would mean watching all the time what is open on the phone.
 2. Conduit makes a display in the size of the phone (as app windows do), moves the task there and shows the window. The phone goes to its home screen.
 3. The window has *Back to the phone*. Closing it does the same: nothing may be lost by closing a window. scrcpy's
    `--no-vd-destroy-content` does that, and PC Mode uses it already.

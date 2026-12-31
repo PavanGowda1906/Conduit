@@ -95,6 +95,14 @@ fun SettingsScreen(
                     onCheckedChange = actions::setCallerLookup,
                 )
             }
+            if (status.hasTelephony) {
+                PixelToggleRow(
+                    SegmentPosition.Middle, "contacts", Names.CONTACTS,
+                    stringResource(if (status.contactsForComputer) R.string.contacts_on else R.string.contacts_off),
+                    checked = status.contactsForComputer,
+                    onCheckedChange = actions::setContactsForComputer,
+                )
+            }
             PixelGroupRow(SegmentPosition.Last) {
                 PixelText(stringResource(R.string.call_description), PixelType.bodySmall, p.onSurfaceVariant)
             }

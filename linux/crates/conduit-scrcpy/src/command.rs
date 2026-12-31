@@ -396,7 +396,12 @@ fn append_app_window(o: &AppWindowOptions, args: &mut Vec<String>) -> Result<(),
             ))
         }
     }
-    args.push(format!("--start-app={}", o.package));
+    if o.takes_running_app {
+        // Else Android closes what is on the display with it.
+        args.push("--no-vd-destroy-content".into());
+    } else {
+        args.push(format!("--start-app={}", o.package));
+    }
     if !o.audio_enabled {
         args.push("--no-audio".into());
     }
@@ -729,6 +734,12 @@ mod tests {
                 "--window-title=Conduit · YouTube",
             ]
         );
+        // "Continue here": nothing is started, and the app outlives its window. Always the phone's own size.
+        let running = args(ScrcpyMode::AppWindow(AppWindowOptions::continued("org.a.b")));
+        assert_eq!(running[..2], ["--new-display", "--no-vd-destroy-content"]);
+        assert!(!running.iter().any(|a| a.starts_with("--start-app") || a.contains("org.a.b")));
+        // A keyboard the phone's screen does not have would start the app's page over.
+        assert!(running.iter().any(|a| a == "--keyboard=sdk"));
         let sized = AppWindowOptions {
             width: Some(1080),
             height: Some(2400),

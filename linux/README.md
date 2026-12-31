@@ -265,9 +265,19 @@ and Sway. On GNOME and KDE they go through the desktop's own remote control, wit
 turn on "Let this phone control this computer", the desktop asks once, for the pointer, the keyboard and the screen
 together. Turning it off takes that back. Only a desktop without such a portal needs a writable `/dev/uinput` or ydotool.
 
+## Continue here
+
+*Continue here* (the tray menu, Home › More, or the search, Ctrl+K) moves the app that is open on the phone into a window on
+this computer. It goes on running. Close the window, or pick *Back to phone* for the app under Apps, and it is on the phone again.
+The app stays where it was, with a half-written text, on Android 14 or later and on 11. On other phones it would start
+over in a window of its own, so the phone's whole screen opens here instead. It needs the cable or *Screen over Wi-Fi*. The phone has
+to be unlocked. Apps that hide their page from computers, such as banks, stay on the phone.
+
 ## Calls
 
 *Call a number* (Home › More, or type the number into the search, Ctrl+K) lets the phone dial it, with its own SIM card.
+Type a name instead, and it finds people in the phone's contacts: Enter picks somebody, Enter again calls. The phone
+asks you once whether it may (*Contacts for calls*, off until then). It sends only the few that fit; nothing is saved here.
 It needs the cable or *Screen over Wi-Fi*. Emergency numbers have to be dialled on the phone.
 
 While you are in a call, its card on Home and its notification have more than *End*, as far as the phone allows it:

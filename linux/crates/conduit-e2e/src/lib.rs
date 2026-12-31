@@ -13,6 +13,7 @@
 //! helpers compare without printing values.
 
 use conduit_protocol::calls::{CallCommand, CallControls, METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
+use conduit_protocol::contacts::{ContactsFound, ContactsQuery, METHOD_CONTACTS_FIND};
 use conduit_protocol::device::{
     decode_clip_text, encode_clip_text, CallPhase, MediaAction, TelemetryPush, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_TEXT,
     METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET,
@@ -73,6 +74,8 @@ pub struct PhoneState {
     pub call_controls: Option<CallControls>,
     /// Every `call.command`, in order.
     pub call_commands: Vec<CallCommand>,
+    /// Its contacts; without them it answers like one from before the search in them.
+    pub contacts: Option<ContactsFound>,
     /// Asked to tell of new photos and screenshots.
     pub tells_pictures: bool,
     /// How long the phone takes for each piece of a file.
@@ -579,6 +582,14 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             .map_err(bad)?
         }
         METHOD_CALL_CONTROLS => lock(&shared.state).call_controls.as_ref().ok_or(STATUS_NOT_FOUND)?.encode(),
+        METHOD_CONTACTS_FIND => {
+            let q = ContactsQuery::decode(b).map_err(bad)?;
+            let typed = q.text.to_lowercase();
+            let mut found = lock(&shared.state).contacts.clone().ok_or(STATUS_NOT_FOUND)?;
+            found.people.retain(|c| if typed.is_empty() { c.is_favourite } else { c.name.to_lowercase().contains(&typed) || c.number.contains(&typed) });
+            found.people.truncate(q.limit.into());
+            found.encode().map_err(bad)?
+        }
         METHOD_CALL_COMMAND => {
             let command = CallCommand::decode(b).map_err(bad)?;
             let mut st = lock(&shared.state);

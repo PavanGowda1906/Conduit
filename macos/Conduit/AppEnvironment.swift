@@ -35,6 +35,7 @@ final class AppEnvironment: ObservableObject {
     var canOpenInPcMode: Bool { openInPcMode != nil && pcMode.displayId != nil }
     let pcMode: PcModeController
     let appWindows: AppWindowController
+    let continueHere: ContinueHereController
     let camera: CameraController
     /// Not forwarded into `objectWillChange`: its 1 s tick only re-renders views observing it.
     /// Phase changes reach the rest of the UI through `notifyChanged()`.
@@ -129,6 +130,8 @@ final class AppEnvironment: ObservableObject {
         scrcpy.phoneSdk = { [weak tunnel] in tunnel?.phoneSdk }
         self.pcMode = pcMode
         self.appWindows = appWindows
+        continueHere = ContinueHereController(windows: appWindows)
+        continueHere.phoneSdk = { [weak tunnel] in tunnel?.phoneSdk }
         self.camera = camera
         self.cameraRecording = cameraRecording
         self.appCatalog = appCatalog
@@ -240,7 +243,7 @@ final class AppEnvironment: ObservableObject {
     var caller: String? {
         guard !fileBrowser.privacyBlurEnabled, let call = telemetry.call, call.phase != .idle else { return nil }
         // Its alert may come later, or have no name for a number that was typed here.
-        return callerName(alerts: notifications.active.values.filter(\.isCall)) ?? (callStarter.own.isUp ? callStarter.own.number?.shown : nil)
+        return callerName(alerts: notifications.active.values.filter(\.isCall)) ?? (callStarter.own.isUp ? callStarter.own.who : nil)
     }
 
     /// Tells the sound of the call how the call stands. Without its place on this Mac nothing of it may run either.

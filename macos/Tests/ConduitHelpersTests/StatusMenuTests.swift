@@ -6,7 +6,7 @@ import Testing
         #expect(StatusMenu.main.map { $0.map { $0.title() }.filter { !$0.isEmpty } } == [
             ["macOS blocks the way to your phone (Local Network)", "Wireless is off on the phone: cable only", "Connect", "Open Conduit",
              "Switch phone"],
-            ["Phone screen", "PC Mode", "Phone camera", "Send to phone…", "Ring phone"],
+            ["Phone screen", "Continue here", "PC Mode", "Phone camera", "Send to phone…", "Ring phone"],
             ["Options", "Settings…"],
             ["Quit Conduit"],
         ])

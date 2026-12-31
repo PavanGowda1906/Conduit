@@ -245,6 +245,9 @@ public struct PixelIcon: View {
         "mic_off": "\u{e02b}",
         // A call (checked against the bundled font's glyph names).
         "dialpad": "\u{e0bc}",
+        "contacts": "\u{e0ba}",
+        "person": "\u{e7fd}",
+        "star": "\u{e838}",
         "headphones": "\u{f01f}",
         // App details (checked against the bundled font's glyph names).
         "push_pin": "\u{f10d}",
@@ -273,6 +276,9 @@ public struct PixelIcon: View {
         case "desktop_windows": return "desktopcomputer"
         case "ring_volume": return "bell.badge"
         case "dialpad": return "circle.grid.3x3.fill"
+        case "contacts": return "person.crop.rectangle.fill"
+        case "person": return "person.fill"
+        case "star": return "star.fill"
         case "headphones": return "headphones"
         case "volume_up": return "speaker.wave.2.fill"
         case "volume_off": return "speaker.slash.fill"

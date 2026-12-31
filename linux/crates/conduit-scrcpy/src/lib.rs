@@ -46,6 +46,8 @@
 pub mod camera;
 pub mod command;
 pub mod config;
+pub mod contact_search;
+pub mod continue_here;
 pub mod dial;
 pub mod double_tap;
 pub mod encoder;

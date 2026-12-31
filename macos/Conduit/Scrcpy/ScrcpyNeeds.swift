@@ -7,6 +7,13 @@ public enum ScrcpyNeeds {
     public static let sound = 30
     public static let camera = 31
 
+    /// Whether a running app can move to another screen of the phone and go on where it was (`ContinueHere`). Android 9 has no
+    /// other screen. All but 11 build the app's page anew there, unless that screen gets a touch panel too, and only from 14
+    /// on may adb's shell give it one. Those phones say it themselves (`ScreenTwin`).
+    public static func canMoveRunningApps(sdk: Int?) -> Bool {
+        sdk.map { $0 == 30 || $0 >= 34 } ?? true
+    }
+
     /// Why this can't run on a phone with that API level; nil: it can, or the level is not known.
     public static func problem(_ mode: ScrcpyMode, arguments: [String], sdk: Int?) -> String? {
         guard let sdk else { return nil }

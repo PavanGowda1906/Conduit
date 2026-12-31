@@ -68,20 +68,17 @@ Principles that shape every change:
 ## 3. Repository, branches, worktrees and environment
 
 **This checkout is a git worktree.** `.git` contains `gitdir: ~/Developer/conduit-v2/.git/worktrees/conduit-v2-pixel`.
-No remotes are configured. 27 commits on the current branch.
+The remote is `origin` on GitHub; push only with the user's OK.
 
-| Branch | Tip | Worktree |
+| Branch (2026-12-31) | What it is | Worktree |
 |---|---|---|
-| `ui/pixelos-expressive` (current) | `a226d77` Checkpoint 4 | `~/Developer/conduit-v2-pixel` |
-| `master` | `2e74ef6` Checkpoint: Slice 6 baseline + Antigravity fixes | `~/Developer/conduit-v2` |
-| `ui/stitch-liquid-glass` | `2e74ef6` | `~/Developer/conduit-v2-liquid` |
-| `backend/slice-7.5-encrypted-lan` | `e23cf82` Slice 7.5 | `~/Developer/conduit-v2-backend` |
-| `backend/slice-7.4-pfs-pairing` | `20baa20` | none |
-| `backend/slice-7.3-aead` | `11bfbbe` | none |
-| `backend/slice-7.1` | `925730a` | none |
+| `opt/audit-sweep` (current) | all work since the first release; pushed as a backup | `~/Developer/conduit-v2-pixel` |
+| `main` (GitHub only) | the releases. Linux came in with pull request 1, squashed (`63987f8`) | none |
+| `linux` (GitHub only) | the older Flutter app for Windows and Linux; in no pull request | none |
+| `master` | the project before the companion's encryption | `~/Developer/conduit-v2` |
+| `ui/stitch-liquid-glass` | an unfinished theme editor and look, nowhere else | none |
 
-`ui/pixelos-expressive` contains every slice through 8.4 plus PC Mode, Shortcuts, Camera Recording and
-Checkpoint 4. Do not touch the sibling worktrees.
+Do not touch the sibling worktree.
 
 **Git-ignored** (`.gitignore`): `/target`, `.DS_Store`, `macos/Libs/`, `macos/ConduitFFI/`,
 `macos/Conduit/Generated/`, `macos/build/`, `macos/DerivedData/`, `macos/.build/`, `android/.gradle/`,
@@ -2074,6 +2071,68 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
   when the user closed it, does not open again after a gap of 5 s, does after 23 s.
 - **Mac: built, not tried:** the rules pass their tests and the Settings page was looked at in pictures. No Mirror has opened or come back through this
   switch in the running app yet. No real phone has had it on either computer.
+
+### 10.7z Continue here (2026-12-31)
+
+- **What it does:** the app that is open on the phone moves, still running, into a window on the computer; closing the window sends it back. In the menu bar or
+  tray, Home › More and the search; the app's row under Apps then has "Back to phone". `ContinueHere.swift` and `continue_here.rs` hold the same rules, words and
+  test cases (`scripts/tests/test_phone_front.py` compares words and phone commands), `ContinueHereController.swift` and `features/app_windows/continued.rs` do the work.
+- **How:** one read-only question (what is in front, is the lock closed, `cmd activity stack list`), then scrcpy with `--new-display` without a size (exactly the
+  phone's own size and density) and `--no-vd-destroy-content` instead of `--start-app`, then the display goes full screen, then `cmd activity display move-stack ROOT DISPLAY`.
+  Android says nothing when it refuses, so the phone is asked 0.2, 0.5 and 1 s later where the app is: here; stayed (the empty window closes); ended (starts again
+  in the window). Which app it is, is only read at the click and never logged.
+- **It says no, with words,** when the phone is locked, shows its home screen or two apps side by side, when the app hides its page (Android 12+ tells), and for
+  Conduit itself. A phone that is only dark, without a PIN, is fine. Android 9 has no second display for it: the phone's whole screen opens instead.
+- **Seen on simulated phones 10 to 17** (Contacts with a new entry, the apps' own commands through `continue_here.rs`): right answers when open, asleep, at home, in the overview
+  and locked; side by side was only really set on 13, 15, 16 and 17 and refused there. The app arrives within 0.2 s, the phone shows its home screen meanwhile, and the app is
+  on the phone again, same process, after the window closed, scrcpy or its server was killed, and the adb link was cut. On 10 scrcpy's picture ends by itself (its encoder fails).
+- **Opened on the phone again while its window is here** (simulated 16): Contacts gets a second page there and the first stays here; Settings, which has one page only, goes
+  back and leaves the window empty. The next click brings what is in front on the phone into the same window (`fetchAgain`, `fetch_again`). A window from the Apps page is left
+  alone, because its app ends with it: there the words are "… is open already".
+- **Clicked through on Fedora** (`continue_here.py`, pretend adb and scrcpy, both looks). It found two faults: scrcpy's display line was dropped when it came before the start had returned
+  (it now carries the phone's serial; ordinary app windows could miss their full-screen step the same way), and the Mac-like look's own search list had neither this nor "Call a number".
+- **Seen on the vivo (Android 16, OriginOS 6),** with Settings: the question takes 0.25 s; over in 0.2 s and back, same process, also when scrcpy is killed.
+- **An app goes on where it was only when both screens offer the same.** The user's first try (vivo, 2026-12-31): the file app lost a typed search and YouTube its video, at each move. The event log named the change
+  as 8, `CONFIG_TOUCHSCREEN`, same process: the phone's screen has `finger`, scrcpy's display `-touch`. Without a running Mirror the mask is 0x38, because scrcpy's made-up keyboard counts too.
+  So the window uses `--keyboard=sdk`, and a helper on the phone makes its screen a twin of the phone's: `Twin.java` in `conduit-mouse.jar` compares both in `dumpsys window displays`, makes a
+  touch panel (UHID, it never sends anything) and, while the phone's screen has a keyboard, a keyboard too, and ties them to that display (`addUniqueIdAssociation`, `…ByPort` from 15 on). It says `ready` only when Android counts
+  them; Android 15 often counted too early, so a device that comes and goes makes it count again. It holds until its input ends *and* the display is gone, so the way back is the same, also
+  with the window's own close button; `nohup`, because adbd ends it with a pulled cable otherwise. `ScreenTwin.swift`, `conduit_mirror::twin`.
+- **Android 10, 12 and 13 can't do that:** adb's shell may tie a device to a display only from 14 on. There, on Android 9, and wherever the helper says `refused`, nothing moves and the phone's whole screen (the Mirror)
+  opens instead, with words why; the app stays where it is. After `unsure` or a failed start it does so for that click only. Android 11 builds no page anew for a touch panel (`canMoveRunningApps`, `can_move_running_apps`).
+- **Simulated phones hid the fault,** because their eleven touch panels and their keyboard count for every display. With all but one panel and the keyboards unplugged (`/sys/bus/virtio/drivers/virtio_input/unbind`, root) they act
+  like a real phone. Counted there with a page of my own that handles no change itself and holds a half-typed text. Without the helper: built twice more and empty on 10, 12 and 13 (10 on an overlay display, because scrcpy's picture ends there), 0 on 11.
+  With it: **0 on 14, 15, 16 and 17**, there and back; the text was looked at afterwards on 14, 15 and 16. On 14 and 16 also 0 when scrcpy and the helper's adb were killed at once. The helper takes 0.5 to 2.8 s.
+  With a Mirror open: 0 on 15, 16 and 17. Only when the Mirror was opened a moment ago on 15 it is one, before the move: Android notices the Mirror's own keyboard late, at the next device that comes.
+- **On the vivo (Android 16, OriginOS 6, a Mirror open):** the finished helper with the Settings app, started from a script: `ready`, 0 rebuilds there and back by the event log, nothing left behind.
+- **The user's try with the finished Mac app and the vivo (2026-12-31):** a half-typed search in the file app and a playing YouTube video both went on where they were. That phones with Android 9, 10, 12 and 13 show the whole
+  screen instead is fine with the user (decision, same day).
+- **Not tried:** the finished Linux app with a real phone, games, an app that refuses other displays, any other brand, a Mirror that is opened or closed while the window is there (its keyboard then makes the two screens differ).
+
+### 10.7za Calling somebody by name (2026-12-31)
+
+The user's wish: "no one remembers the whole number". "Call a number" on the Mac and on Linux now takes a name too.
+
+- **The phone looks, the address book never leaves it.** `contacts.find` (text, limit) → allowed or not, and at most 50 people with name, number, kind and star; without
+  text the starred ones. `conduit-protocol/src/contacts.rs` and `Contacts.kt` read the same golden bytes (`testdata/contacts.hex`). Asked 0.25 s after the last key,
+  only the newest answer counts, nothing is kept once the window is closed, and `Debug`/`toString` print no content.
+- **Its own switch on the phone,** Settings › Calls › "Contacts for calls", off at first. Contacts may already be allowed for the name of who is calling; that does not cover
+  the search (the reply is "not allowed" then). From the computer "Allow on the phone" starts `.AskForContacts` over adb, a second name of `MainActivity` guarded by
+  DUMP: it shows Conduit's own question, then Android's. Never `pm grant`. The open window looks again every 1.5 s, so it also notices a switch turned on by hand.
+- **Return picks, a second Return calls.** Picking only fills the number in; a number typed in full is called by one Return as before. Rules, words and test cases are the same in
+  `ContactSearch.swift` and `contact_search.rs` (`scripts/tests/test_phone_front.py` compares the words). The search of the app (⌘K, Ctrl+K) does not look for people: it would send every key to the phone.
+- **What is left out:** numbers with `*` or `#`, with a pause or an extension, and with letters; `PhoneNumber` checks each again on the computer. The same number of the same person
+  in several accounts is there once. A number that looks like a date in its country's spelling (12-34-5678) is shown bare.
+- **Three seconds at most** on the phone (`CancellationSignal`): all its answers go through one line. An older companion answers 404, and the window says to update it.
+- **Privacy Blur** keeps the favourites out of the window; a typed name still works.
+- **Found on the way:** GTK's `is_visible()` is false while a parent is hidden, so the "Allow on the phone" part never showed; `set_text` tells of two changes, the first to nothing, which
+  made the window forget who was picked. Android's own question ignores a tap while something lies over it (here a simulated second display left over from another test).
+- **The question is started the way the home screen starts an app** (MAIN, LAUNCHER). Without that a later tap on Conduit's icon put a second page on top of the first one (simulated 9).
+- **Seen:** simulated 9, 10, 11, 12, 13, 14, 15, 16 and 17 with made-up people: refused, asked, "Cancel", allowed, found by name, by number and in Devanagari, favourites, a limit of one,
+  taken back; 2 to 21 ms for each search, no name in the phone's log from Conduit. On 9 and 16 also: Conduit closed before the question, over another app, Android's "Don't allow", then from the launcher and
+  from Recents, where the question does not come back. The Linux window clicked through on Fedora with a pretend phone (`dial.py`, both looks, real key presses); the Mac's only as pictures and by its unit tests.
+  **Not tried:** any real phone, thousands of contacts, the contacts apps of Samsung, Xiaomi, vivo and other brands, the arrow keys and Return in the Mac's window.
+- **adbd on Android 17 writes every shell command into the phone's own log,** so also the number of a call that is started from the computer. Other apps can't read that log. Names never go over adb.
 
 ## 11. Probes and tooling reference
 

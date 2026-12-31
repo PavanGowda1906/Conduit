@@ -308,6 +308,12 @@ impl PhoneQuickActions {
         phone::exec(&self.adb, serial, &shell::call(number)).await.map(drop)
     }
 
+    /// Has the phone ask its user whether contacts may be found from here.
+    pub async fn ask_for_contacts(&self, serial: &Serial) -> Result<(), PhoneError> {
+        let _q = self.queue.lock().await;
+        phone::exec(&self.adb, serial, &shell::ask_for_contacts()).await.map(drop)
+    }
+
     /// Ring, Vibrate, Mute, Ring.
     pub async fn cycle_ringer(&self, serial: &Serial) -> Result<QuickMessage, PhoneError> {
         let _q = self.queue.lock().await;

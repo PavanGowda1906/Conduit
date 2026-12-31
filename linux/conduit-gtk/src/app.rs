@@ -404,6 +404,7 @@ impl Controller {
         if let Some(s) = crate::scrcpy_ui::existing() {
             status.recording_line = s.camera.take_progress().map(|(secs, bytes)| tray::recording_line(secs, bytes));
             status.pc_mode = TrayStream { on: s.pcmode.is_busy(), usable: status.paired && s.blocker().is_none() };
+            status.can_continue = status.paired && s.scrcpy_blocker().is_none();
             status.wireless = tray::wireless_row(&s.wireless.status());
         }
         status.mount = match f.mount.status() {
@@ -454,6 +455,7 @@ impl Controller {
                 }
             }
             TrayCommand::Mount => handlers::toggle_mount(&self.ctx),
+            TrayCommand::ContinueHere => crate::features::start(&self.ctx).app_windows.continue_here(),
             TrayCommand::PcMode => handlers::toggle_pc_mode(&self.ctx),
             TrayCommand::Camera => crate::scrcpy_ui::get(&self.ctx).camera.toggle(),
             TrayCommand::Wireless => {

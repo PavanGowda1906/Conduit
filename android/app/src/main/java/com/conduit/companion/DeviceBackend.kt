@@ -18,6 +18,9 @@ interface DeviceBackend {
     /** 409 when the call is over, or it can't do this. */
     fun callCommand(command: CallCommand)
 
+    /** The people whose name or number fits; without text the favourites. */
+    fun findContacts(text: String, limit: Int): ContactsFound
+
     /** The playing app's own controls; [PlayerState.NONE] when nothing plays. */
     fun player(): PlayerState
 
@@ -50,6 +53,7 @@ interface DeviceBackend {
         override fun callControl(action: Int) = unavailable()
         override fun callControls(): CallControls = unavailable()
         override fun callCommand(command: CallCommand) = unavailable()
+        override fun findContacts(text: String, limit: Int): ContactsFound = unavailable()
         override fun player(): PlayerState = unavailable()
         override fun playerCommand(command: PlayerCommand) = unavailable()
         override fun playerIcon(packageName: String, icon: Int): ByteArray = unavailable()
@@ -62,6 +66,7 @@ interface DeviceBackend {
 class DefaultDeviceBackend(
     private val clipboard: ClipboardBridge,
     private val telemetry: TelemetryBridge,
+    private val contacts: ContactsBridge,
 ) : DeviceBackend {
     override fun setClipText(text: String) = clipboard.setText(text)
     override fun getClipText() = clipboard.getText()
@@ -82,6 +87,8 @@ class DefaultDeviceBackend(
 
     override fun callControls() = telemetry.callControls.controls()
     override fun callCommand(command: CallCommand) = telemetry.callControls.run(command)
+
+    override fun findContacts(text: String, limit: Int) = contacts.find(text, limit)
 
     override fun ringStart(durationMs: Long) = telemetry.ring.start(durationMs)
     override fun ringStop() {

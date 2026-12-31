@@ -79,7 +79,9 @@ fn look(ctx: &Ctx) -> (Situation, Able) {
     let scrcpy = scrcpy_ui::existing();
     now.pc_mode_active = scrcpy.as_ref().is_some_and(|s| s.pcmode.is_active());
     now.adb_waits = home::adb_waits(ctx);
+    now.keeps_apps = !crate::features::start(ctx).app_windows.moves_apps();
     let video = now.has_paired_phone && (now.connected || home::adb_available(ctx));
+    now.can_continue_here = now.has_paired_phone && scrcpy.as_ref().is_some_and(|s| s.scrcpy_blocker().is_none());
     let able = Able {
         mirroring: now.mirroring,
         camera_running: now.camera_running,
@@ -141,6 +143,7 @@ fn run(ctx: &Ctx, act: &Act) {
         Act::PairCode => pairing::present_code(ctx),
         Act::Ring => session::toggle_ring(ctx),
         Act::SendToPhone => send_sheet::present(ctx),
+        Act::ContinueHere => crate::features::start(ctx).app_windows.continue_here(),
         Act::CallNumber => call_sheet::present(ctx, None),
         Act::Call(number) => call_sheet::present(ctx, Some(number.clone())),
         Act::RecentClips => recent_clips::present(ctx, &crate::features::start(ctx).clipboard),

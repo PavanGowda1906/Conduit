@@ -258,6 +258,20 @@ final class TelemetryStore {
              impossible: "The phone can't do that with this call", done: done)
     }
 
+    /// For "Call a number": the people who fit, for the moment only. Nothing of it is logged or kept.
+    func findContacts(_ text: String) async -> ContactSearch.Answer {
+        guard let client else { return .failed }
+        do {
+            let found = try await client.findContacts(text: text, limit: ContactSearch.limit)
+            guard found.isAllowed else { return .notAllowed }
+            return .people(found.people.compactMap { ContactMatch(name: $0.name, number: $0.number, kind: $0.kind, isFavourite: $0.isFavourite) })
+        } catch ConduitError.NotFound, ConduitError.Remote(status: 404) {
+            return .tooOld
+        } catch {
+            return .failed
+        }
+    }
+
     private func controlCall(_ action: CallAction, _ done: ((String?) -> Void)?) {
         send({ try await $0.callControl(action: action) }, refused: "Call control is off in Conduit on the phone", done: done)
     }

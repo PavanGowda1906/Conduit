@@ -51,7 +51,7 @@ struct SwitchCameraButton: View {
     }
 }
 
-/// Behind "More" under the quick controls: the phone's sound, a call, a screenshot, the ringer and Do not disturb. What the
+/// Behind "More" under the quick controls: the open app, the phone's sound, a call, a screenshot, the ringer and Do not disturb. What the
 /// phone is set to is read when they appear and after each press.
 struct MoreQuickControls: View {
     @EnvironmentObject private var env: AppEnvironment
@@ -64,6 +64,13 @@ struct MoreQuickControls: View {
         let need = reachable ? nil : env.screenNeed ?? .cable
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: HomeArrangement.tileSpacing), count: columns),
                   spacing: HomeArrangement.tileSpacing) {
+            let isMoving = env.continueHere.isBusy
+            HomeTile(title: ContinueHere.title, line: isMoving ? ContinueHere.moving : ContinueHere.line,
+                     icon: "open_in_new", need: need) {
+                env.commands.run(.continueHere)
+            }
+            .disabled(isMoving)
+            .help(env.continueHere.movesApps ? ContinueHere.detail : ContinueHere.wholeScreenLine)
             Observing(env.phoneSound) { sound in
                 let isHere = sound.output == .mac
                 HomeTile(title: "Phone sound here",

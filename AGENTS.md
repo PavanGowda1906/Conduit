@@ -43,7 +43,7 @@ Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / Ori
   say why in plain words. A feature is done when it was tried on simulated phones from Android 9 to the newest and on one
   real phone; say which versions and brands were not tried.
 - **Privacy:** no telemetry, no runtime network calls except to the paired phone. Never log or persist
-  notification text, OTPs, clipboard data, file contents, session keys or Keychain payloads. Wipe secret buffers.
+  notification text, OTPs, clipboard data, file contents, names and numbers of contacts and calls, session keys or Keychain payloads. Wipe secret buffers.
 - **Network binding:** Mac listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1`. The phone binds
   `127.0.0.1:27777`, or `*:27777` only with Wireless Mode on and a pairing present, behind `LanAccessGuard` and
   v3 mutual auth. QR and code pairing turn Wireless Mode on; zero-click USB pairing only if the user never turned it off. The Mac's QR pairing listener binds one chosen LAN interface for at most 120 s. LAN peers must be
@@ -77,13 +77,13 @@ Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / Ori
 
 ## Build and test gates
 
-Run all four before reporting a code change as complete (counts verified 2026-12-29):
+Run all four before reporting a code change as complete (counts verified 2026-12-31):
 
 | Gate | Command | Expected |
 |---|---|---|
-| Rust | `cargo test --workspace` | 538 passed |
-| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 695 debug unit tests (`testDebugUnitTest`) |
-| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1148 passed (1055 Swift Testing + 93 XCTest) |
+| Rust | `cargo test --workspace` | 542 passed |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 701 debug unit tests (`testDebugUnitTest`) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1168 passed (1074 Swift Testing + 94 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 
 Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).

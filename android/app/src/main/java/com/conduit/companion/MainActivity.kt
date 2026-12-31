@@ -119,6 +119,15 @@ class MainActivity : ComponentActivity(), CompanionActions {
             refresh()
         }
 
+    private val requestContacts =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            // Allowed in App info then, it is on without another tap.
+            contacts.enabled = permissionRouter.afterResult(
+                Manifest.permission.READ_CONTACTS, granted, R.string.permission_settings_contacts,
+            ) || granted
+            refresh()
+        }
+
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             permissionRouter.afterResult(Manifest.permission.CAMERA, granted, R.string.permission_settings_camera)
@@ -150,6 +159,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
         }
 
     private val callPrefs by lazy { CallAwarenessPrefs(this) }
+    private val contacts by lazy { ContactsBridge(this) }
+
+    /** The question of the computer's "Allow on the phone". */
+    private var asksForContacts by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -170,6 +183,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
             finish()
             return
         }
+        // Not again after the screen was turned.
+        asksForContacts = savedInstanceState?.getBoolean(ASKS_FOR_CONTACTS) ?: isAskingForContacts(intent)
         applySystemBars(dark = true)
         DisplayMotion.enableTouchBoost(this)
         motion.boost()
@@ -184,10 +199,17 @@ class MainActivity : ComponentActivity(), CompanionActions {
                     window.setBackgroundDrawable(ColorDrawable(resolved.palette.surface.toArgb()))
                 }
                 CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalMotionBoost provides motionBoost) {
-                    status?.let { CompanionApp(it, resolved, prefs, this@MainActivity) }
+                    status?.let {
+                        CompanionApp(it, resolved, prefs, this@MainActivity, asksForContacts, onAskedForContacts = { asksForContacts = false })
+                    }
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(ASKS_FOR_CONTACTS, asksForContacts)
     }
 
     private val motionBoost: () -> Unit = { motion.boost() }
@@ -387,6 +409,25 @@ class MainActivity : ComponentActivity(), CompanionActions {
         refresh()
     }
 
+    override fun setContactsForComputer(enabled: Boolean) {
+        contacts.enabled = enabled
+        if (enabled && !hasPermission(Manifest.permission.READ_CONTACTS)) {
+            permissionRouter.beforeLaunch(Manifest.permission.READ_CONTACTS)
+            requestContacts.launch(Manifest.permission.READ_CONTACTS)
+        }
+        refresh()
+    }
+
+    /** Only adb can start that name of this page (the manifest guards it with DUMP). */
+    private fun isAskingForContacts(intent: Intent?) = intent?.component?.className == "$packageName.AskForContacts" &&
+        // Opened again from the recent apps: that question is over.
+        intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && !contacts.isOn
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (isAskingForContacts(intent)) asksForContacts = true
+    }
+
     override fun openAccess(id: AccessId) {
         when (id) {
             AccessId.Notifications -> openNotificationAccess()
@@ -494,6 +535,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
         var inputTried = false
 
         const val FALLBACK_REFRESH_MS = 5_000L
+        const val ASKS_FOR_CONTACTS = "asks_for_contacts"
     }
 }
 

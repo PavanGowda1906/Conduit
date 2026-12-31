@@ -408,7 +408,7 @@ impl CommandBar {
     }
 }
 
-fn row(l: &Line) -> gtk::ListBoxRow {
+pub fn row(l: &Line) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     let b = if mac::enabled() { mac_line(&l.symbol, &l.title, &l.subtitle) } else { line(l) };
     if !mac::enabled() {

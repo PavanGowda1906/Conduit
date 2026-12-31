@@ -40,6 +40,9 @@ public struct OwnCall: Equatable, Sendable {
     public static let longPatience = 60.0
 
     public private(set) var number: PhoneNumber?
+    /// From the phone's contacts, when it was picked there.
+    public private(set) var name: String?
+    public var who: String? { name ?? number?.shown }
     /// The phone has it.
     public private(set) var isUp = false
     /// It takes long. It may still come, and another try is allowed.
@@ -48,7 +51,7 @@ public struct OwnCall: Equatable, Sendable {
 
     public init() {}
 
-    public mutating func start(_ number: PhoneNumber) { (self.number, isUp, isLate) = (number, false, false) }
+    public mutating func start(_ number: PhoneNumber, name: String? = nil) { (self.number, self.name, isUp, isLate) = (number, name, false, false) }
 
     /// What the phone says. `phase` nil: it says nothing right now, as while the connection blinks.
     public mutating func phone(_ phase: CallMenu.Phase?, isIncoming: Bool) {

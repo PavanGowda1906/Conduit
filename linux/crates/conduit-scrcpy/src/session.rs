@@ -66,6 +66,8 @@ pub enum SessionEvent {
     /// scrcpy reported its virtual display (`--new-display` sessions).
     DisplayId {
         key: SessionKey,
+        /// The phone. This can come before the caller of [`SessionManager::start`] has its answer.
+        serial: Serial,
         info: VirtualDisplayInfo,
     },
     /// scrcpy's server switched the phone's own panel (mirror sessions).
@@ -317,12 +319,13 @@ impl SessionManager {
         let out_task = child
             .stdout
             .take()
-            .map(|s| tokio::spawn(scan(s, self.inner.clone(), key.clone(), id, None)));
+            .map(|s| tokio::spawn(scan(s, self.inner.clone(), key.clone(), serial.clone(), id, None)));
         let err_task = child.stderr.take().map(|s| {
             tokio::spawn(scan(
                 s,
                 self.inner.clone(),
                 key.clone(),
+                serial.clone(),
                 id,
                 Some(tail.clone()),
             ))
@@ -545,6 +548,7 @@ async fn scan<R: AsyncRead + Unpin>(
     mut stream: R,
     inner: Arc<Inner>,
     key: SessionKey,
+    serial: Serial,
     id: u64,
     tail: Option<Arc<Mutex<OutputTail>>>,
 ) {
@@ -596,6 +600,7 @@ async fn scan<R: AsyncRead + Unpin>(
                 if fresh {
                     inner.emit(SessionEvent::DisplayId {
                         key: key.clone(),
+                        serial: serial.clone(),
                         info,
                     });
                 }
@@ -732,7 +737,8 @@ mod tests {
         let mut saw_display = false;
         for _ in 0..3 {
             match tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
-                Ok(Ok(SessionEvent::DisplayId { info, .. })) => {
+                Ok(Ok(SessionEvent::DisplayId { info, serial: from, .. })) => {
+                    assert_eq!(from, serial);
                     assert_eq!(info.display_id, 37);
                     saw_display = true;
                     break;

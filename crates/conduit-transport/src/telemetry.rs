@@ -6,6 +6,7 @@ use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
 use conduit_protocol::Push;
 use crate::state::ConnectionState;
 use conduit_protocol::calls::{METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
+use conduit_protocol::contacts::{ContactsFound, ContactsQuery, METHOD_CONTACTS_FIND};
 use conduit_protocol::device::{
     decode_clip_text, encode_action_body, encode_bool_body, encode_clip_text, encode_ring_start,
     CallAction, CallPhase, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY,
@@ -118,6 +119,12 @@ impl TransportHandle {
     /// `Remote(409)` when the call is over, or the phone can't do this with it.
     pub async fn call_command(&self, command: CallCommand) -> Result<(), TransportError> {
         self.call_ok(METHOD_CALL_COMMAND, command.encode()?).await.map(drop)
+    }
+
+    /// The people on the phone whose name or number fits `text`; without text its favourites. Older companions answer `404`.
+    pub async fn find_contacts(&self, text: &str, limit: u8) -> Result<ContactsFound, TransportError> {
+        let body = ContactsQuery::new(text, limit).encode()?;
+        Ok(ContactsFound::decode(&self.call_ok(METHOD_CONTACTS_FIND, body).await?)?)
     }
 
     /// Rings the phone at alarm volume; `duration_ms` is clamped to 1 s ..= 30 s.

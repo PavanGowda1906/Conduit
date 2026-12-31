@@ -266,7 +266,7 @@ public enum ScrcpyCommandBuilder {
         default:
             throw ScrcpyConfigError.invalidValue("width and height must be set together")
         }
-        args.append("--start-app=\(o.package)")
+        args.append(o.takesRunningApp ? "--no-vd-destroy-content" : "--start-app=\(o.package)")
         args.append("--render-driver=\(o.renderDriver.rawValue)")
         if let keyboard = o.keyboard { args.append("--keyboard=\(keyboard.rawValue)") }
         if let mouse = o.mouse { args.append("--mouse=\(mouse.rawValue)") }

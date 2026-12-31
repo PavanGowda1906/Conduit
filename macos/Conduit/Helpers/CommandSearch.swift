@@ -86,6 +86,8 @@ public struct SearchCommand: Identifiable, Equatable, Sendable {
         /// Another paired phone becomes the one in use.
         case phone(peerId: String)
         case connect, pairQr, pairCode, ring, sendToPhone, recentClips, whatsNew, quit
+        /// Moves the app that is open on the phone to this computer.
+        case continueHere
         /// Asks for the number.
         case callNumber
         /// The same, with the number that was typed filled in.
@@ -138,6 +140,10 @@ public struct CommandSituation: Equatable, Sendable {
     public var isRinging = false
     public var hasPairedPhone = false
     public var isPairing = false
+    /// adb reaches the phone, so a running app can be moved.
+    public var canContinueHere = false
+    /// False: its Android is too old for that.
+    public var movesApps = true
     /// Paired phones that are not in use: peer id and name.
     public var otherPhones: [OtherPhone] = []
 
@@ -169,6 +175,9 @@ public enum CommandSearch {
         list += [
             shortcut(.toggleMirror, now.isMirroring ? "Close phone screen" : "Phone screen", "See and use it here",
                      keywords: "mirroring screen share cast control"),
+            SearchCommand(.continueHere, title: ContinueHere.title, subtitle: now.movesApps ? ContinueHere.detail : ContinueHere.wholeScreenLine,
+                          icon: "open_in_new", keywords: "handoff hand off take over resume move open app window phone",
+                          isEnabled: now.canContinueHere),
             shortcut(.togglePcMode, now.isPcModeActive ? "Close PC Mode" : "PC Mode", "Phone apps on a desktop",
                      keywords: "samsung dex start stop monitor"),
             shortcut(.toggleCamera, now.isCameraRunning ? "Close phone camera" : "Phone camera", "See its picture here, or record it",
@@ -187,8 +196,8 @@ public enum CommandSearch {
                           icon: "ring_volume", keywords: "find my phone the lost sound silence", isEnabled: now.isConnected),
             SearchCommand(.sendToPhone, title: "Send to phone", subtitle: "A link or a file",
                           icon: "upload_file", keywords: "share url upload push photo picture", isEnabled: now.isConnected),
-            SearchCommand(.callNumber, title: OwnCall.title, subtitle: "Or just type the number here", icon: "call",
-                          keywords: "dial telephone phone ring up", isEnabled: now.isConnected),
+            SearchCommand(.callNumber, title: OwnCall.title, subtitle: "By name or number", icon: "call",
+                          keywords: "dial telephone phone ring up contacts people", isEnabled: now.isConnected),
             SearchCommand(.recentClips, title: "Recent clips", subtitle: "What went over the clipboard in the last hour",
                           icon: "content_paste_search", keywords: "clipboard history copy paste push pull send get"),
             shortcut(.toggleClipboardSync, now.isClipboardSyncOn ? "Turn the shared clipboard off" : "Turn the shared clipboard on",

@@ -35,6 +35,8 @@ final class CommandCenter {
         now.isRinging = env.telemetry.isRinging
         now.hasPairedPhone = env.pairing.isPaired
         now.isPairing = env.pairing.isPairing
+        now.canContinueHere = env.streamRoute.isScrcpy
+        now.movesApps = env.continueHere.movesApps
         now.otherPhones = env.pairing.otherPhones.map { .init(peerId: $0.peerId, name: env.pairing.name(of: $0.peerId)) }
         return CommandSearch.commands(now, canPerform: shortcuts.canPerform,
                                       keys: { self.shortcuts.store.combo(for: $0)?.displayString })
@@ -52,6 +54,7 @@ final class CommandCenter {
         case .ring: env.telemetry.toggleRing()
         case .sendToPhone: env.commands.sheet = .sendToPhone
         case .recentClips: env.commands.sheet = .recentClips
+        case .continueHere: env.continueHere.start()
         case .callNumber: env.commands.sheet = .callNumber
         case .call(let number):
             // Only filled in: Return in a search must not place a call.

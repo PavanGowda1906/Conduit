@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use conduit_adb::{Adb, AdbError, Scid, Serial};
+use conduit_adb::{Adb, AdbError, HelperProgram, Scid, Serial};
 use conduit_scrcpy::output::VirtualDisplayInfo;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{watch, Notify};
@@ -21,10 +21,10 @@ use crate::jar::LocalJar;
 use crate::queue::MirrorControl;
 
 #[cfg(mouse_helper)]
-const JAR: Option<(&[u8], &str)> =
+pub(crate) const JAR: Option<(&[u8], &str)> =
     Some((include_bytes!("../helper/conduit-mouse.jar"), include_str!("../helper/conduit-mouse.jar.sha256")));
 #[cfg(not(mouse_helper))]
-const JAR: Option<(&[u8], &str)> = None;
+pub(crate) const JAR: Option<(&[u8], &str)> = None;
 
 /// This build can do it.
 pub fn is_built_in() -> bool {
@@ -250,7 +250,7 @@ pub(crate) async fn run(adb: Adb, serial: Serial, scid: Scid, target: Target, co
         // It did not leave by itself, or never started: its file may still be there.
         Ok(false) | Err(_) => {
             log::warn!("true mouse is off, the mouse goes through scrcpy");
-            let _ = adb.clean_mouse_helper(&serial, scid).await;
+            let _ = adb.clean_mouse_helper(&serial, scid, HelperProgram::Mouse).await;
         }
     }
 }

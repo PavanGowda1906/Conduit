@@ -30,6 +30,7 @@ use adw::prelude::*;
 use conduit_adb::Serial;
 use conduit_ffi::{ConnState, NotificationItem, StorageInfo, WirelessStreamKind};
 use conduit_scrcpy::config::CameraFacing;
+use conduit_scrcpy::continue_here;
 use conduit_scrcpy::dial::OwnCall;
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
@@ -378,6 +379,7 @@ struct Home {
     open_mount: Cell<bool>,
     /// Those the Mac has elsewhere, shown by "More".
     t_shot: Tile,
+    t_continue: Tile,
     t_call: Tile,
     t_ringer: Tile,
     t_dnd: Tile,
@@ -528,12 +530,13 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let t_send = Tile::new("upload_file", "Send to phone");
     let t_mount = Tile::new("folder_shared", "Show in Files");
     let t_ring = Tile::new(sym::RING, "Ring phone");
+    let t_continue = Tile::new("open_in_new", continue_here::TITLE);
     let t_call = Tile::new("call", OwnCall::TITLE);
     let t_shot = Tile::new("screenshot", "Screenshot");
     let t_ringer = Tile::new("vibration", "Ringer");
     let t_dnd = Tile::new("do_not_disturb_on", "Do Not Disturb");
     let tiles = TileGrid::new(&[&t_mirror, &t_pc, &t_camera, &t_send, &t_mount, &t_ring], 3);
-    let more_tiles = TileGrid::new(&[&t_call, &t_shot, &t_ringer, &t_dnd], 3);
+    let more_tiles = TileGrid::new(&[&t_continue, &t_call, &t_shot, &t_ringer, &t_dnd], 3);
     more_tiles.root.set_margin_top(12);
     let more_slide = pixel::slide(&more_tiles.root);
     let more = pixel::link("More", false);
@@ -656,6 +659,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         t_ring,
         open_mount: Cell::new(false),
         t_shot,
+        t_continue,
         t_call,
         t_ringer,
         t_dnd,
@@ -802,6 +806,11 @@ impl Home {
             }
         });
         go(&self.t_ring.button, |h| session::toggle_ring(&h.ctx));
+        go(&self.t_continue.button, |h| {
+            if h.demo || h.quick(continue_here::TITLE).is_some() {
+                h.f.app_windows.continue_here();
+            }
+        });
         go(&self.t_call.button, |h| {
             if h.demo || h.quick("Calling a number").is_some() {
                 crate::ui::call_sheet::present(&h.ctx, None);
@@ -924,6 +933,12 @@ impl Home {
                 }
             }
             h.schedule();
+        });
+        let weak = Rc::downgrade(self);
+        self.f.app_windows.changed.add(move || {
+            if let Some(h) = weak.upgrade() {
+                h.schedule();
+            }
         });
         // An app icon arrived: the rows are rebuilt with it.
         let weak = Rc::downgrade(self);
@@ -1354,6 +1369,13 @@ impl Home {
         }
         let need = self.adb_need();
         let words = |ready: &'static str| need.as_ref().map_or(ready, Need::line);
+        let moves = self.f.app_windows.moves_apps();
+        self.t_continue.set_waiting(need.is_some());
+        let (ready, line) = match self.f.app_windows.is_bringing() {
+            true => (false, continue_here::MOVING),
+            false => (true, words(continue_here::LINE)),
+        };
+        self.t_continue.set(false, ready, line, Some(if moves { continue_here::DETAIL } else { continue_here::WHOLE_SCREEN_LINE }));
         for t in [&self.t_call, &self.t_shot, &self.t_ringer, &self.t_dnd] {
             t.set_waiting(need.is_some());
         }

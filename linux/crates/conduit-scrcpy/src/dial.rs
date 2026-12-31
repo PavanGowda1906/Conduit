@@ -60,6 +60,16 @@ fn is_something_else(text: &str) -> bool {
     }
 }
 
+/// No log line can carry it either.
+#[derive(Clone, PartialEq, Eq)]
+struct Name(String);
+
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Name(…)")
+    }
+}
+
 /// What the phone says about its call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallNow {
@@ -72,6 +82,8 @@ pub enum CallNow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnCall {
     number: Option<PhoneNumber>,
+    /// From the phone's contacts, when it was picked there.
+    name: Option<Name>,
     is_up: bool,
     is_late: bool,
 }
@@ -93,8 +105,13 @@ impl OwnCall {
     /// Calls are not shown here, so nothing more will be said about it.
     pub const ON_PHONE: &'static str = "The call is on the phone now";
 
-    pub fn start(&mut self, number: PhoneNumber) {
-        *self = OwnCall { number: Some(number), ..OwnCall::default() };
+    pub fn start(&mut self, number: PhoneNumber, name: Option<String>) {
+        *self = OwnCall { number: Some(number), name: name.map(Name), ..OwnCall::default() };
+    }
+
+    /// Whom it goes to.
+    pub fn who(&self) -> Option<&str> {
+        self.name.as_ref().map(|n| n.0.as_str()).or_else(|| self.number.as_ref().map(PhoneNumber::shown))
     }
 
     /// What the phone says. `None`: nothing right now, as while the connection blinks.
@@ -135,7 +152,7 @@ impl OwnCall {
 
     /// Whom it goes to, once it is up.
     pub fn caller(&self) -> Option<&str> {
-        self.number.as_ref().filter(|_| self.is_up).map(PhoneNumber::shown)
+        self.who().filter(|_| self.is_up)
     }
 }
 
@@ -178,8 +195,9 @@ mod tests {
     #[test]
     fn a_number_never_shows_in_a_log() {
         let mut call = OwnCall::default();
-        call.start(PhoneNumber::parse("0301234567").expect("a number"));
-        assert!(!format!("{call:?}").contains("030"));
+        call.start(PhoneNumber::parse("0301234567").expect("a number"), Some("Ana".into()));
+        assert!(!format!("{call:?}").contains("030") && !format!("{call:?}").contains("Ana"));
+        assert_eq!(call.who(), Some("Ana"));
     }
 
     #[test]
@@ -189,7 +207,7 @@ mod tests {
         let mut call = OwnCall::default();
         call.phone(Some(CallNow::Talking), false);
         assert_eq!(call, none, "started on the phone");
-        call.start(number.clone());
+        call.start(number.clone(), None);
         call.phone(Some(CallNow::Idle), false);
         assert!(call.is_starting(), "not yet");
         call.phone(Some(CallNow::Ringing), true);
@@ -200,12 +218,12 @@ mod tests {
         assert_eq!(call.caller(), Some("0301234567"), "the connection blinks");
         call.phone(Some(CallNow::Idle), false);
         assert_eq!(call, none);
-        call.start(number.clone());
+        call.start(number.clone(), None);
         call.late();
         assert!(!call.is_starting(), "another try is allowed");
         call.phone(Some(CallNow::Talking), false);
         assert!(call.is_up(), "the phone had asked for the SIM card");
-        call.start(number);
+        call.start(number, None);
         call.give_up();
         assert_eq!(call, none);
     }

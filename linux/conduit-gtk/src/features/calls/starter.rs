@@ -4,7 +4,8 @@
 use super::{call_alerts_on, CallAwareness};
 use crate::design;
 use crate::ui::home::adb_target;
-use conduit_ffi::{CallPhase, TelemetryInfo};
+use conduit_ffi::{CallPhase, ConduitError, PhoneContacts, TelemetryInfo};
+use conduit_scrcpy::contact_search::{Answer, ContactMatch, ContactSearch};
 use conduit_scrcpy::dial::{CallNow, OwnCall, PhoneNumber};
 use conduit_scrcpy::error::PhoneError;
 use conduit_scrcpy::shell::is_unresolved;
@@ -28,8 +29,44 @@ fn why(e: &PhoneError) -> &'static str {
     }
 }
 
+fn answer_of(r: Result<PhoneContacts, ConduitError>) -> Answer {
+    match r {
+        Ok(f) if !f.is_allowed => Answer::NotAllowed,
+        Ok(f) => Answer::People(f.people.iter().filter_map(|c| ContactMatch::new(&c.name, &c.number, &c.kind, c.is_favourite)).collect()),
+        Err(ConduitError::NotFound | ConduitError::Remote { status: 404 }) => Answer::TooOld,
+        Err(_) => Answer::Failed,
+    }
+}
+
 impl CallAwareness {
-    pub fn call_number(self: &Rc<Self>, number: PhoneNumber) {
+    /// The people on the phone who fit; an empty text means its favourites. Nothing of it is logged or kept.
+    pub fn find_contacts(&self, text: String, done: impl FnOnce(Answer) + 'static) {
+        if design::demo::enabled() {
+            let all = [("Ana Torres", "+34 600 000 001", "Mobile", true), ("Ben Okafor", "555 0102", "Work", false)];
+            let fits = |n: &str, f: bool| if text.is_empty() { f } else { n.to_lowercase().contains(&text.to_lowercase()) };
+            let found = all.iter().filter(|(n, _, _, f)| fits(n, *f)).filter_map(|(n, to, k, f)| ContactMatch::new(n, to, k, *f));
+            return done(Answer::People(found.collect()));
+        }
+        let is_empty = text.is_empty();
+        self.ctx.hub.call(
+            move |c| async move { c.find_contacts(text, ContactSearch::LIMIT).await },
+            move |r| {
+                done(match answer_of(r) {
+                    // Names nobody asked for don't belong on a screen others can see.
+                    Answer::People(_) if is_empty && crate::features::transfers::is_private() => Answer::People(Vec::new()),
+                    answer => answer,
+                });
+            },
+        );
+    }
+
+    /// The phone shows its own question; nothing is allowed from here. `done`: whether it could be shown.
+    pub fn ask_for_contacts(&self, done: impl FnOnce(bool) + 'static) {
+        let Some((_, phone, serial)) = adb_target(&self.ctx, true) else { return done(false) };
+        self.ctx.hub.spawn(async move { phone.ask_for_contacts(&serial).await }, move |r| done(r.is_ok()));
+    }
+
+    pub fn call_number(self: &Rc<Self>, number: PhoneNumber, name: Option<String>) {
         if self.own.borrow().is_starting() {
             return;
         }
@@ -42,8 +79,8 @@ impl CallAwareness {
         let Some((_, phone, serial)) = adb_target(&self.ctx, true) else { return self.say_own(OwnCall::NO_WAY) };
         let attempt = self.own_attempt.get() + 1;
         self.own_attempt.set(attempt);
-        self.own.borrow_mut().start(number.clone());
-        self.say_own(&format!("Calling {}…", number.shown()));
+        self.say_own(&format!("Calling {}…", name.as_deref().unwrap_or(number.shown())));
+        self.own.borrow_mut().start(number.clone(), name);
         let weak = Rc::downgrade(self);
         self.ctx.hub.spawn(async move { phone.call(&serial, &number).await }, move |r| {
             let Some(this) = weak.upgrade().filter(|t| t.own_attempt.get() == attempt) else { return };
@@ -106,7 +143,8 @@ impl CallAwareness {
         self.say_own(words);
     }
 
-    fn say_own(self: &Rc<Self>, words: &str) {
+    /// In the window it was typed in.
+    pub fn say_own(self: &Rc<Self>, words: &str) {
         self.own_line.replace(Some(words.to_owned()));
         self.tell_own();
     }
@@ -129,6 +167,15 @@ impl CallAwareness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_phone_app_is_told_apart_from_one_that_may_not() {
+        assert_eq!(answer_of(Err(ConduitError::Remote { status: 404 })), Answer::TooOld);
+        assert_eq!(answer_of(Err(ConduitError::Timeout)), Answer::Failed);
+        assert_eq!(answer_of(Ok(PhoneContacts::default())), Answer::NotAllowed);
+        let found = PhoneContacts { is_allowed: true, people: Vec::new() };
+        assert_eq!(answer_of(Ok(found)), Answer::People(Vec::new()));
+    }
 
     #[test]
     fn a_device_without_a_phone_app_is_told_apart_from_a_refusal() {

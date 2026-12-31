@@ -7,7 +7,7 @@ public enum StatusMenu: String, CaseIterable, Sendable {
     case open
     /// Only with several phones.
     case phones
-    case screen, pcMode, camera, send, ring
+    case screen, continueHere, pcMode, camera, send, ring
     case options, settings, quit
     case sharedClipboard, screenshots, copyScreenshots, floatingAlerts, hideSensitive
     case finder, screenOverWifi, recordCamera
@@ -16,7 +16,7 @@ public enum StatusMenu: String, CaseIterable, Sendable {
     /// From top to bottom, with a line between the groups.
     public static let main: [[StatusMenu]] = [
         [.state, .localNetworkBlocked, .wirelessOff, .live, .connect, .open, .phones],
-        [.screen, .pcMode, .camera, .send, .ring],
+        [.screen, .continueHere, .pcMode, .camera, .send, .ring],
         [.options, .settings],
         [.quit],
     ]
@@ -36,6 +36,7 @@ public enum StatusMenu: String, CaseIterable, Sendable {
         case .open: return "Open Conduit"
         case .phones: return "Switch phone"
         case .screen: return isOn ? "Close phone screen" : "Phone screen"
+        case .continueHere: return ContinueHere.title
         case .pcMode: return isOn ? "Close PC Mode" : "PC Mode"
         case .camera: return isOn ? "Close phone camera" : "Phone camera"
         case .send: return "Send to phone…"

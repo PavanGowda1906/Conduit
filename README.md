@@ -24,10 +24,11 @@ same pages, controls and shortcuts. Both use the same Android companion and the 
 | Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark, or be broken: then Mirror opens by itself whenever that phone connects; Game mode and game controllers; Screen over Wi-Fi: wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
 | PC Mode | A DeX-style desktop on a virtual display: taskbar, app drawer, tiling layouts, window controls, Quick Settings |
 | App windows | Open any phone app in its own window; app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
+| Continue here | The app that is open on the phone moves to the computer, still running; close its window and it is back on the phone. It stays where it was, with a half-typed text, on Android 14 or later and on 11. Where it would start over, the phone's whole screen opens instead. Over the cable or Screen over Wi-Fi |
 | Camera | The phone camera in a window, with MP4/MKV recording; on Linux also as a webcam (v4l2loopback) |
 | Handoff | Screenshot and photo handoff, share sheet to the computer, send URLs and files to the phone |
 | Control the computer | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
-| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring phone, call awareness (opt-in), calling a number typed on the computer, a search for everything (⌘K, Ctrl+K), configurable shortcuts |
+| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring phone, call awareness (opt-in), calling somebody by name or number, a search for everything (⌘K, Ctrl+K), configurable shortcuts |
 | Look | **Pixel** (solid, the default) or **Liquid Glass** with a slider from Clear to Tinted; Material You / Monet colours on both sides, terminal themes and your own |
 
 The full feature inventory, protocol reference and known issues are in [`docs/HANDOFF.md`](docs/HANDOFF.md).

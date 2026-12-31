@@ -72,6 +72,28 @@ pub fn undo_home_lock() -> ShellCommand {
     ))
 }
 
+/// Every open app with its display, how it is shown and what kind it is, topmost first ([`crate::continue_here`]). The
+/// lines of each root's configuration would be hundreds of KiB: only two of its words are kept.
+macro_rules! open_apps {
+    () => {
+        "cmd activity stack list | grep -oE '^(RootTask|Stack) id=.*|^ +taskId=[0-9]+: [^ ]+|m(WindowingMode|ActivityType)=[a-z-]+'"
+    };
+}
+
+pub fn open_apps() -> ShellCommand {
+    ShellCommand::raw(open_apps!())
+}
+
+/// What the phone shows (`functions!`), whether its lock is closed, and [`open_apps`].
+pub fn app_in_front() -> ShellCommand {
+    ShellCommand::raw(concat!(
+        functions!(),
+        "front; echo @@CONDUIT-LOCK@@; dumpsys trust </dev/null 2>/dev/null | grep '(current)' | ",
+        "grep -oE 'deviceLocked=[01]'; echo @@CONDUIT-APPS@@; ",
+        open_apps!()
+    ))
+}
+
 /// Swipes the lock screen away, or shows where the PIN goes.
 pub fn dismiss_lock_screen() -> ShellCommand {
     ShellCommand::words(["wm", "dismiss-keyguard"])

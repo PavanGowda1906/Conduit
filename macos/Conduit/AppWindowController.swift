@@ -19,6 +19,9 @@ final class AppWindowController {
         /// Known once scrcpy reports its virtual display.
         var displayId: Int?
         var fullscreen: Fullscreen = .pending
+        /// It ran on the phone and moves here (`ContinueHere`).
+        var continued: ContinueHere.App?
+        var hasArrived = false
     }
 
     enum Fullscreen: Equatable {
@@ -35,14 +38,30 @@ final class AppWindowController {
     }
 
     /// Open (or opening) App Windows by package.
-    private(set) var sessions: [String: Session] = [:]
+    private(set) var sessions: [String: Session] = [:] {
+        didSet {
+            for (package, twin) in twins where sessions[package] == nil {
+                twins[package] = nil
+                twin.stop()
+            }
+        }
+    }
+    /// What lets an app move into its window and back without starting over.
+    private var twins: [String: ScreenTwin] = [:]
     private(set) var lastError: String?
     var onChange: (() -> Void)?
+    /// How moving a running app here went, with the app's name.
+    var onContinued: ((String, ContinueHere.Arrival) -> Void)?
+    /// The app would start over in its window: nothing was moved, and the window is closed again. `always`: so it is on
+    /// this phone.
+    var onWouldStartOver: ((_ serial: String, _ always: Bool) -> Void)?
 
     private let scrcpy: ScrcpySessionManager
     /// Packages between the click and the launch. A second click must not start a second open:
     /// its `stopAndWait` would cancel the first one's launch in flight.
     private var opening: Set<String> = []
+    /// Those of them that run on the phone already and move here.
+    private var continuing: Set<String> = []
     /// When Open in Window was clicked. A Stop within the double-click interval is the second
     /// click of a double-click on Open (the button turns into Stop under the pointer), not a stop.
     private var openClickedAt: [String: Date] = [:]
@@ -56,13 +75,22 @@ final class AppWindowController {
         phase(package) != .closed
     }
 
+    /// An app that ran on the phone is on its way into its window.
+    var isBringing: Bool { !continuing.isEmpty || sessions.values.contains { $0.continued != nil && !$0.hasArrived } }
+
+    /// Closing its window hands the app back to the phone.
+    func goesBackToPhone(_ package: String) -> Bool {
+        sessions[package]?.continued != nil
+    }
+
     func phase(_ package: String) -> Phase {
         if opening.contains(package) { return .opening }
         return scrcpy.isRunning(.app(package)) ? .open : .closed
     }
 
     /// `landscape`: a display as wide as the phone is tall, for games, video and tablet layouts.
-    func open(package: String, label: String, landscape: Bool = false) {
+    /// `continuing`: it runs on the phone already and moves into the window, once that is there.
+    func open(package: String, label: String, landscape: Bool = false, continuing app: ContinueHere.App? = nil) {
         guard AndroidName.isValidPackage(package) else {
             report("\(label) can't be opened in a window (invalid app identifier)")
             return
@@ -74,10 +102,10 @@ final class AppWindowController {
         let key = ScrcpySessionKey.app(package)
         guard !opening.contains(package), sessions[package] == nil, !scrcpy.isRunning(key) else { return }
         opening.insert(package)
-        openClickedAt[package] = Date()
+        if app == nil { openClickedAt[package] = Date() } else { continuing.insert(package) }
         onChange?()
         var config = ScrcpyConfig(
-            mode: .appWindow(.conduitDefault(package: package)),
+            mode: .appWindow(app == nil ? .conduitDefault(package: package) : .continued(package: package)),
             serial: serial,
             windowTitle: ConduitWindowTitle.appWindow(name: label, fallback: package)
         )
@@ -89,6 +117,7 @@ final class AppWindowController {
             guard let self else { return }
             defer {
                 self.opening.remove(package)
+                self.continuing.remove(package)
                 self.onChange?()
             }
             if landscape {
@@ -99,7 +128,7 @@ final class AppWindowController {
             // a key it still holds.
             await self.scrcpy.stopAndWait(sessionKey: key)
             guard self.sessions[package] == nil, !self.scrcpy.isRunning(key) else { return }
-            self.sessions[package] = Session(label: label, serial: serial)
+            self.sessions[package] = Session(label: label, serial: serial, continued: app)
             self.onChange?()
             do {
                 try await self.scrcpy.start(key, config: config) { [weak self] info in
@@ -107,6 +136,7 @@ final class AppWindowController {
                 }
             } catch {
                 self.sessions[package] = nil
+                if app != nil { self.onContinued?(label, .stayed) }
                 self.report("\(label) could not open: \(error.localizedDescription)")
                 return
             }
@@ -134,7 +164,9 @@ final class AppWindowController {
     /// a failure.
     func sessionEnded(package: String, status: Int32, message: String?) {
         openClickedAt[package] = nil
-        let label = sessions.removeValue(forKey: package)?.label ?? package
+        let session = sessions.removeValue(forKey: package)
+        let label = session?.label ?? package
+        if let session, session.continued != nil, !session.hasArrived { onContinued?(label, .stayed) }
         if status != 0 {
             lastError = "\(label) closed: \(message.map(Self.withoutLogLevel) ?? "scrcpy exited with status \(status)")"
         }
@@ -166,6 +198,7 @@ final class AppWindowController {
         sessions[package] = session
         onChange?()
         let serial = session.serial
+        let goesOn = session.continued == nil ? nil : Task { await makeAlike(package, display: info.displayId, serial: serial) }
         Task {
             let result = await Self.makeFullscreen(serial: serial, display: info.displayId)
             // Closed (or reopened on another display) meanwhile.
@@ -176,7 +209,74 @@ final class AppWindowController {
                 lastError = "\(current.label) may show as a small window inside its Mac window: \(reason)"
             }
             onChange?()
+            guard let app = current.continued, let goesOn else { return }
+            let answer = await goesOn.value
+            guard sessions[package]?.displayId == info.displayId else { return }
+            if answer == .ready { return await bring(app, to: info.displayId, serial: serial) }
+            sessions[package] = nil
+            scrcpy.stop(.app(package))
+            onWouldStartOver?(serial, answer == .refused)
+            onChange?()
         }
+    }
+
+    // MARK: Continue here
+
+    /// Whether the app can go on in its window where it was.
+    private func makeAlike(_ package: String, display: Int, serial: String) async -> ScreenTwin.Answer {
+        guard let adb = TunnelModel.locateADB(), let twin = ScreenTwin(adb: adb, serial: serial, display: display) else { return .failed }
+        twins[package] = twin
+        return await twin.start()
+    }
+
+    /// It was opened on the phone again while its window is here: an app with one page only leaves the window empty then.
+    /// Not into a window from the Apps page: the app would end with it.
+    func fetchAgain(_ app: ContinueHere.App) -> Bool {
+        guard var session = sessions[app.package], session.continued != nil, let display = session.displayId else { return false }
+        session.continued = app
+        session.hasArrived = false
+        sessions[app.package] = session
+        onChange?()
+        Task { await bring(app, to: display, serial: session.serial, again: true) }
+        return true
+    }
+
+    /// Moves the running app into its window, which is there and shows apps full screen by now. `again`: that window has
+    /// had it before and may still show another page of it.
+    private func bring(_ app: ContinueHere.App, to display: Int, serial: String, again: Bool = false) async {
+        let arrival = await Self.move(app, to: display, serial: serial)
+        // Closed meanwhile: then the app went back with it.
+        guard var session = sessions[app.package], session.displayId == display else { return }
+        if arrival == .stayed, !again {
+            sessions[app.package] = nil
+            scrcpy.stop(.app(app.package))
+        } else {
+            session.hasArrived = true
+            sessions[app.package] = session
+        }
+        onContinued?(session.label, arrival)
+        onChange?()
+        guard arrival == .ended else { return }
+        do {
+            let found = try await PhoneShell.run(serial: serial, PhoneShellCommand.resolveLauncher(package: app.package))
+            guard let component = LauncherComponent.parse(resolveActivityOutput: found, package: app.package) else { return }
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focusLauncher(component: component, display: display))
+        } catch {
+            report("\(session.label) could not start again: \(error.localizedDescription)")
+        }
+    }
+
+    /// Android does not say whether it moved anything, so the phone is asked where the app is.
+    nonisolated private static func move(_ app: ContinueHere.App, to display: Int, serial: String) async -> ContinueHere.Arrival {
+        _ = try? await PhoneShell.run(serial: serial, PhoneShellCommand.move(rootTaskId: app.rootTaskId, toDisplay: display))
+        var last: ContinueHere.Arrival?
+        for pause in [200, 500, 1000] {
+            try? await Task.sleep(for: .milliseconds(pause))
+            guard let apps = try? await PhoneShell.run(serial: serial, PhoneShellCommand.openApps, checkRefusal: false, rejectTruncated: true) else { continue }
+            last = ContinueHere.arrival(ofTask: app.taskId, on: display, in: apps) ?? last
+            if last == .here { return .here }
+        }
+        return last ?? .stayed
     }
 
     /// `set-display-windowing-mode 1`, then reads the mode back.

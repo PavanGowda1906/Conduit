@@ -517,6 +517,11 @@ impl Catalog {
         self.f.app_windows.focus(package);
     }
 
+    /// Closing its window hands the app back to the phone.
+    pub(crate) fn goes_back_to_phone(&self, package: &str) -> bool {
+        self.f.app_windows.goes_back_to_phone(package)
+    }
+
     pub(crate) fn close_window(&self, package: &str) {
         if self.demo {
             self.demo_open.borrow_mut().remove(package);

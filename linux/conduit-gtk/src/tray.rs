@@ -28,6 +28,7 @@ pub enum TrayCommand {
     Unpair,
     Mount,
     Mirror,
+    ContinueHere,
     PcMode,
     Camera,
     /// Screen over Wi-Fi on or off, whichever the row says.
@@ -119,6 +120,8 @@ pub struct TrayStatus {
     pub pairing: bool,
     pub mount: TrayMount,
     pub mirror: TrayStream,
+    /// The app that is open on the phone can move here.
+    pub can_continue: bool,
     pub pc_mode: TrayStream,
     pub camera: TrayStream,
     /// The row of Screen over Wi-Fi and whether it can be used now ([`wireless_row`]).
@@ -234,6 +237,7 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
     rows.extend([
         row("Open Conduit", Some(TrayCommand::Open), true),
         stream("Close phone screen", "Phone screen", TrayCommand::Mirror, s.mirror),
+        row(conduit_scrcpy::continue_here::TITLE, Some(TrayCommand::ContinueHere), s.can_continue),
         stream("Close PC Mode", "PC Mode", TrayCommand::PcMode, s.pc_mode),
         stream("Close phone camera", "Phone camera", TrayCommand::Camera, s.camera),
         row("Send to phone…", Some(TrayCommand::Send), s.connected),
@@ -295,6 +299,7 @@ pub fn row_icon(command: Option<TrayCommand>, connected: bool) -> &'static str {
         Some(TrayCommand::Unpair) => "user-trash-symbolic",
         Some(TrayCommand::Mount) => "folder-remote-symbolic",
         Some(TrayCommand::Mirror) => Section::Mirror.icon(),
+        Some(TrayCommand::ContinueHere) => "go-next-symbolic",
         Some(TrayCommand::PcMode) => "video-display-symbolic",
         Some(TrayCommand::Camera) => "camera-web-symbolic",
         Some(TrayCommand::Wireless) => "network-wireless-symbolic",
@@ -503,7 +508,7 @@ mod tests {
         assert_eq!(
             labels(outside),
             [
-                "Open Conduit", "Phone screen", "PC Mode", "Phone camera", "Send to phone…", "Ring phone", "Settings…",
+                "Open Conduit", "Phone screen", "Continue here", "PC Mode", "Phone camera", "Send to phone…", "Ring phone", "Settings…",
                 "Quit Conduit",
             ]
         );
@@ -541,6 +546,8 @@ mod tests {
         let rows = menu_rows(&idle);
         assert!(enabled(&rows, TrayCommand::Mount));
         assert!(!enabled(&rows, TrayCommand::PcMode), "no route for it");
+        assert!(!enabled(&rows, TrayCommand::ContinueHere));
+        assert!(enabled(&menu_rows(&TrayStatus { can_continue: true, ..idle.clone() }), TrayCommand::ContinueHere));
         let on = TrayStream { on: true, usable: false };
         // The phone went away, and they still run here.
         let s = TrayStatus { mirror: on, pc_mode: on, camera: on, mount: TrayMount::Mounted, connected: false, ..idle.clone() };
@@ -687,6 +694,7 @@ mod tests {
             Some(TrayCommand::Unpair),
             Some(TrayCommand::Mount),
             Some(TrayCommand::Mirror),
+            Some(TrayCommand::ContinueHere),
             Some(TrayCommand::PcMode),
             Some(TrayCommand::Camera),
             Some(TrayCommand::Wireless),

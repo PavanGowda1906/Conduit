@@ -65,9 +65,11 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.conduit.companion.CameraLens
 import com.conduit.companion.PhoneSurface
+import com.conduit.companion.R
 import kotlinx.coroutines.delay
 
 /**
@@ -98,6 +100,8 @@ interface CompanionActions {
     fun setCallAwareness(enabled: Boolean)
     /** Look up who is calling, on phones whose own alert doesn't reach Conduit. */
     fun setCallerLookup(enabled: Boolean)
+    /** Let the computer find people by name when a call is started there. */
+    fun setContactsForComputer(enabled: Boolean)
     fun openAccess(id: AccessId)
     fun openAppInfo()
     fun openBatterySettings()
@@ -179,6 +183,9 @@ fun CompanionApp(
     theme: ResolvedTheme,
     prefs: ThemePrefs,
     actions: CompanionActions,
+    /** "Allow on the phone" was clicked on the computer: it is asked here, whatever Android allows already. */
+    asksForContacts: Boolean = false,
+    onAskedForContacts: () -> Unit = {},
 ) {
     val p = LocalPixelPalette.current
     val feedback = remember { CompanionFeedback() }
@@ -291,6 +298,13 @@ fun CompanionApp(
 
             RouteSheet(route, status, actions, onClose = { route = null })
 
+            if (asksForContacts) {
+                PixelDialog(
+                    "contacts", stringResource(R.string.contacts_ask_title), stringResource(R.string.contacts_ask),
+                    DialogAction(stringResource(R.string.contacts_allow), PillRole.Primary) { actions.setContactsForComputer(true) },
+                    onDismiss = onAskedForContacts,
+                )
+            }
             feedback.confirm?.let { req ->
                 PixelDialog(req.icon, req.title, req.message, req.action, onDismiss = { feedback.confirm = null })
             }

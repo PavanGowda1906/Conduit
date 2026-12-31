@@ -412,6 +412,9 @@ class CompanionSession(
                 device.callCommand(CallCodec.decodeCommand(b))
                 Reply(Rpc.STATUS_OK)
             }
+            ContactsCodec.METHOD_FIND -> ContactsCodec.decodeQuery(b).let { (text, limit) ->
+                Reply(Rpc.STATUS_OK, ContactsCodec.encodeFound(device.findContacts(text, limit)))
+            }
             DeviceCodec.METHOD_RING_START -> {
                 device.ringStart(DeviceCodec.decodeRingStart(b))
                 Reply(Rpc.STATUS_OK)

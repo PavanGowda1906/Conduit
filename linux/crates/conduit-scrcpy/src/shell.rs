@@ -30,7 +30,7 @@ pub mod phone_setup;
 mod screen;
 pub mod stays_allowed;
 pub use double_tap::{give_back_double_tap, hold_double_tap, read_double_tap};
-pub use front::{dismiss_lock_screen, home_in_front, undo_home_lock, user_state, watch_front};
+pub use front::{app_in_front, dismiss_lock_screen, home_in_front, open_apps, undo_home_lock, user_state, watch_front};
 pub use levels::{
     adaptive_brightness_get, adaptive_brightness_on, adaptive_was_on, brightness_get, set_brightness, set_media_volume, set_media_volume_legacy, MAX_BRIGHTNESS,
 };
@@ -291,6 +291,15 @@ pub fn call(number: &PhoneNumber) -> ShellCommand {
     ShellCommand::words(["cmd", "activity", "start-activity", "-a", "android.intent.action.CALL", "-d", &to])
 }
 
+/// Opens Conduit on the phone with its question about contacts, in the window it may have already. The answer is the user's.
+/// Asked for as the home screen opens an app: otherwise a tap on Conduit's icon later puts a second page on top of this one.
+pub fn ask_for_contacts() -> ShellCommand {
+    ShellCommand::words([
+        "cmd", "activity", "start-activity", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+        "-f", "0x34000000", "-n", "com.conduit.companion/.AskForContacts",
+    ])
+}
+
 /// Relaunching a task's launcher activity brings that task to the front.
 pub fn focus(component: &str, display: u32) -> Result<ShellCommand, ShellError> {
     Ok(ShellCommand::words([
@@ -508,6 +517,18 @@ pub fn key(key: NavigationKey, display: u32) -> Result<ShellCommand, ShellError>
         display_arg(display)?,
         "keyevent".into(),
         key.code().to_string(),
+    ]))
+}
+
+/// Moves a running app to another display of the phone. Android says nothing when it refuses: [`open_apps`] tells.
+pub fn move_root_task(root_task_id: u32, display: u32) -> Result<ShellCommand, ShellError> {
+    Ok(ShellCommand::words([
+        "cmd".to_string(),
+        "activity".into(),
+        "display".into(),
+        "move-stack".into(),
+        task_arg(root_task_id)?,
+        display_arg(display)?,
     ]))
 }
 
@@ -982,6 +1003,11 @@ mod tests {
             Ok("cmd activity stack remove 12".into())
         );
         assert!(close(0).is_err());
+        assert_eq!(move_root_task(199, 4).map(|c| c.render()), Ok("cmd activity display move-stack 199 4".into()));
+        assert!(move_root_task(0, 4).is_err() && move_root_task(5, u32::MAX).is_err());
+        let asked = app_in_front().render();
+        assert!(asked.contains(crate::continue_here::LOCK_MARK) && asked.contains(crate::continue_here::LIST_MARK));
+        assert!(asked.ends_with(&open_apps().render()));
         assert_eq!(
             make_resizeable(5).map(|c| c.render()),
             Ok("cmd activity task resizeable 5 2".into())

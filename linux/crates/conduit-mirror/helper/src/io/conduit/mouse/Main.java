@@ -143,7 +143,7 @@ public final class Main {
         }
     }
 
-    private static int display(String[] args) {
+    static int display(String[] args) {
         String d = args[1];
         if (!d.startsWith("display=")) {
             throw new IllegalArgumentException();
@@ -163,11 +163,15 @@ public final class Main {
         } catch (Throwable t) {
             code = 2;
         }
+        removeOwnFile();
+        // Android's own threads would keep the process.
+        System.exit(code);
+    }
+
+    static void removeOwnFile() {
         String self = System.getenv("CLASSPATH");
         if (self != null && self.startsWith("/data/local/tmp/conduit-mouse-")) {
             new File(self).delete();
         }
-        // Android's own threads would keep the process.
-        System.exit(code);
     }
 }

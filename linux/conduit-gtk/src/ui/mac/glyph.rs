@@ -39,6 +39,8 @@ pub fn path(symbol: &str) -> &'static str {
         "edit" => ic::EDIT,
         "refresh" => ic::ROTATE,
         "call" | "call_end" => ic::CALL,
+        "person" => ic::PERSON,
+        "star" => ic::STAR,
         "error" => ic::WARN,
         "timer_off" => ic::CLOCK,
         _ => ic::INFO,

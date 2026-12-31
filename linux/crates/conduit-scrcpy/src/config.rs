@@ -456,6 +456,8 @@ pub struct AppWindowOptions {
     pub mouse_bind: Option<String>,
     pub ime_policy: Option<ImePolicy>,
     pub audio_enabled: bool,
+    /// `package` runs already and moves into the window by itself; closing the window sends it back ([`crate::continue_here`]).
+    pub takes_running_app: bool,
 }
 
 impl AppWindowOptions {
@@ -471,7 +473,14 @@ impl AppWindowOptions {
             mouse_bind: None,
             ime_policy: None,
             audio_enabled: true,
+            takes_running_app: false,
         }
+    }
+
+    /// "Continue here". Without a size the display is exactly as large and as dense as the phone's own, and it gets no
+    /// made-up keyboard: either would make Android build the app's page anew.
+    pub fn continued(package: impl Into<String>) -> AppWindowOptions {
+        AppWindowOptions { takes_running_app: true, keyboard: Some(KeyboardMode::Sdk), ..AppWindowOptions::conduit_default(package) }
     }
 
     /// The App Window opened from the Apps tab: a phone-sized display with a real HID keyboard

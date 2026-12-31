@@ -696,16 +696,23 @@ final class ScrcpySessionManager {
             let pid = proc.pid
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
-                if let app = NSRunningApplication(processIdentifier: pid) {
-                    if #available(macOS 14.0, *) {
-                        app.activate()
-                    } else {
-                        app.activate(options: .activateIgnoringOtherApps)
-                    }
-                }
+                Self.bringToFront(pid)
             }
         }
         onChange?()
+    }
+
+    func bringToFront(_ key: ScrcpySessionKey) {
+        if let pid = pid(for: key) { Self.bringToFront(pid) }
+    }
+
+    private static func bringToFront(_ pid: pid_t) {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+        if #available(macOS 14.0, *) {
+            app.activate()
+        } else {
+            app.activate(options: .activateIgnoringOtherApps)
+        }
     }
 
     /// Some seconds after a start, so that it never takes time from one.
