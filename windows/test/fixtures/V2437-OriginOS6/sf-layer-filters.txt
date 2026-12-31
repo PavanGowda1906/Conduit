@@ -1,0 +1,4 @@
+Display 4627039422300187648 (physical, "MTKDEV")
+   layerFilter={layerStack=4294967295 toInternalDisplay=true }
+Display 11529215048342103914 (virtual, "scrcpy")
+   layerFilter={layerStack=59 toInternalDisplay=false }
