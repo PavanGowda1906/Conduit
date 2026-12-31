@@ -2,7 +2,6 @@
 // battery / network / storage, quick actions, Now Playing and Send to phone. Offline it says why and how to
 // connect instead of showing stale tiles.
 
-import 'dart:async';
 
 import 'package:flutter/widgets.dart' hide ClipboardStatus;
 
@@ -25,32 +24,6 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final List<HandoffRequest> _handoffs = [];
-  final List<IncomingShare> _shares = [];
-  final List<StreamSubscription<Object?>> _subs = [];
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_subs.isNotEmpty) return;
-    final api = context.envRead.api;
-    _subs
-      ..add(api.incomingHandoff.listen((h) => _update(() => _handoffs.add(h))))
-      ..add(api.incomingShares.listen((s) => _update(() => _shares.add(s))));
-  }
-
-  void _update(VoidCallback f) {
-    if (mounted) setState(f);
-  }
-
-  @override
-  void dispose() {
-    for (final s in _subs) {
-      s.cancel();
-    }
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) {
     final env = context.env;
@@ -65,8 +38,9 @@ class _HomePageState extends State<HomePage> {
               message: 'Windows 10: best-effort support. Windows Hello, Bluetooth proximity and system toasts are off here; '
                   'each setting says why. Windows 11 turns them on.',
             ),
-          for (final h in _handoffs) HandoffCard(key: ValueKey(h.id), request: h, onDecided: () => _update(() => _handoffs.remove(h))),
-          for (final s in _shares) ShareCard(key: ValueKey(s.id), share: s, onDecided: () => _update(() => _shares.remove(s))),
+          // Waiting requests live in the env, so ones that arrived on another page are still here.
+          for (final h in [...env.pendingHandoffs]) HandoffCard(key: ValueKey(h.id), request: h, onDecided: () => env.resolveHandoff(h)),
+          for (final s in [...env.pendingShares]) ShareCard(key: ValueKey(s.id), share: s, onDecided: () => env.resolveShare(s)),
           if (env.online)
             const _OnlineBody()
           else if (phase == SessionPhase.connecting)

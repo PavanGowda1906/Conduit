@@ -58,3 +58,23 @@ Credential Manager, menu bar → system tray).
 - Integration tests force 1120×740 and disable semantics (accessibility clients on the dev Mac).
 
 - Console windows: dart:io adds `CREATE_NO_WINDOW` for `ProcessStartMode.normal` (see CLAUDE.md); never spawn console tools detached or through a shell.
+
+## Track B: the UI on the Bridge Contract (Yashas, updated 2026-12-31)
+
+The new app (`lib/core`, `lib/design`, `lib/shell`, `lib/features/*`) runs on `ConduitApi` only. Status values:
+`fake-ready` = complete on FakeConduitApi with tests; `live-verified` needs RustConduitApi (A3) and a phone.
+Run it: `flutter run -d windows --dart-define=CONDUIT_FAKE=demo`.
+
+| Feature | UI part | Status | Prompt |
+|---|---|---|---|
+| W-P0-02 | Bridge Contract v1, FakeConduitApi (25 scenarios), factory, boundary test | done (awaiting Manoj's v1 sign-off, PR #1) | B0 |
+| W-P1-09/10 | Shell: title bar over the native frame, pill, status pill, Ctrl+1..6 / Ctrl+, / Ctrl+K, shell events, tray/jump list config; Settings frame; Pixel + Liquid Glass | fake-ready | B1 |
+| W-P1-01/11/12 | Home: connection hero, telemetry, quick actions, Now Playing, Send to phone, handoff/share cards; General + Connection settings | fake-ready | B2 |
+| W-P1-04 | Alerts and calls, in-app overlay presenter (Focus aware), OTP private copy, generic toast setting; Alerts settings | fake-ready | B3 |
+| W-P1-02, W-P2-01/02/04/05 | Phones: roster, code/QR pairing, zero-click USB offer, guided setup, BLE, Hello vault row; About & Diagnostics | fake-ready | B4 |
+| W-P1-05/06 | Files (browse, search, transfers, safe names) and Apps (launch, stop, details, uninstall, APK); Files settings | fake-ready | B5 |
+| W-P1-07/08, W-P2-06..11 | Mirror, Camera, recording, wireless scrcpy, ADB bridge, PC Mode + app windows + levels, Game Mode notes, Remote PC consent; Mirror settings | fake-ready | B6 |
+| W-P2-12 | Command palette, shortcut editor, Theme Studio, accessibility check (4.5:1 in every preset and both looks) | fake-ready | B7 |
+| W-P3-13, W-P3-01/02/03/10 (UI) | Activity, first-run setup, Explorer files card, Windows integration rows (honestly off until D15 lands) | fake-ready | B8 |
+| B9 | Failure matrix (every FailureCode on every page), release notes draft, docs | done except legacy retirement | B9 |
+| B9 | Retire the inherited app (`lib/app`, `lib/ui/screens`, …) and empty `boundary_allowlist.txt` | **waits for A3** (the legacy app is the only real-phone path until RustConduitApi exists) | B9 |

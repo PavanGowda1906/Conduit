@@ -63,6 +63,9 @@ class FakeConduitApi implements ConduitApi {
   /// The next call to [method] throws a [ConduitFailure] with [code].
   void failNext(String method, FailureCode code, {String? message}) => _nextFailures[method] = ConduitFailure(code, message ?? _defaultMessage(code));
 
+  /// Every call to [method] throws [code] from now on (B9 failure matrix; errorScan uses the same table).
+  void failAlways(String method, FailureCode code) => _w.failures[method] = code;
+
   /// Overlays shown through D5, in order (the fake renders nothing).
   List<OverlaySpec> get presentedOverlays => List<OverlaySpec>.unmodifiable(_overlaysShown);
   final List<OverlaySpec> _overlaysShown = [];

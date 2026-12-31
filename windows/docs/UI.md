@@ -79,3 +79,38 @@ with no blur, so there is never more than one visual-effect surface per window. 
 bundled fonts loaded; `settle(tester)` pumps without waiting on endless animations; `harness.api` is the
 `FakeConduitApi` (`advance`, `failNext`, `simulate…`). Goldens live next to their tests under `goldens/`; regenerate
 them only after looking at the images.
+
+## Screen map
+
+| Section | Files | Mounted pieces |
+|---|---|---|
+| Home | `features/home/*` (hero, telemetry tiles, quick actions, Now Playing, Send to phone, incoming cards) | |
+| Files | `features/files/*` (browser, transfers panel, path and name rules) | |
+| Apps | `features/apps/*` | uses `features/files/files_common.dart` dialogs |
+| Alerts | `features/alerts/*` (page, call card, overlay presenter, overlay preview) | `AlertOverlayHost` in the shell page area |
+| Mirror & Camera | `features/mirror/*` (Mirror, Camera, PC Mode, Remote PC tabs) | Remote PC red bar on every tab |
+| Activity | `features/activity/*` (timeline, in-memory action log) | |
+| Settings | `features/settings/settings_page.dart` + `sections/*`, `theme_studio.dart` | `WindowsIntegrationSettings` in General |
+| Phones (in Settings) | `features/phones/*` | `UsbOfferListener` over the shell |
+| Search | `features/search/*` | `CommandPaletteHost` (Ctrl+K) in the shell |
+| First run | `features/onboarding/*` | `OnboardingGate` in `ConduitApp` (until `AppSettings.onboardingDone`) |
+| Explorer files | `features/windows_exclusive/*` | `ShellFilesListener` in `ConduitApp` (fills `ShellHooks.sendToPhone`) |
+
+## Test map
+
+| Area | Tests |
+|---|---|
+| Contract and fake | `test/bridge/*` (boundary rule, fake behaviour, every scenario) |
+| Shell and looks | `test/shell/*`, `test/a11y/*` (labels, keyboard, 200% text, 4.5:1 contrast for every preset and both looks) |
+| Pages | `test/features/<area>/*` with goldens for Pixel and Liquid Glass |
+| All scenarios | `test/scenarios/scenario_smoke_test.dart` boots every scenario |
+| Failure matrix | `test/b9/failure_matrix_test.dart`: every FailureCode on every page and settings section |
+| Safety | `test/windows_safety_test.dart` (phone file names, open allowlist, system tool paths) |
+
+## Known limitations (UI side)
+
+- Live-verified on nothing yet: every screen runs on the fake. I1 (first real phone) needs RustConduitApi (A3).
+- Contract requests still open (see BRIDGE-CONTRACT.md and the agents' notes in yashas-notes.md): host clock for
+  countdowns, PC-side SAS confirm, phone setup grant states, UsbPresence snapshot, monitor list, Remote PC
+  "waiting for consent" phase, PC Mode settings, Game Mode / XInput / capture members, SMTC capability,
+  `configureShell` result, upload `remotePath` meaning, MediaStore queries, folder download.

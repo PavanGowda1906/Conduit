@@ -51,6 +51,11 @@ class ConduitEnv extends ChangeNotifier {
 
   /// Problems from the core, newest first (the Activity page).
   final List<Problem> problems = [];
+
+  /// Phone handoffs and shares waiting for the user's decision, whatever page was open when they arrived.
+  /// In memory only; removed once answered.
+  final List<HandoffRequest> pendingHandoffs = [];
+  final List<IncomingShare> pendingShares = [];
   final List<StreamSubscription<Object?>> _subs = [];
   bool _wasOnline = false;
 
@@ -73,6 +78,15 @@ class ConduitEnv extends ChangeNotifier {
       problems.insert(0, p);
       notifyListeners();
     }));
+    _subs
+      ..add(api.incomingHandoff.listen((h) {
+        pendingHandoffs.add(h);
+        notifyListeners();
+      }))
+      ..add(api.incomingShares.listen((s) {
+        pendingShares.add(s);
+        notifyListeners();
+      }));
     session.addListener(_onSession);
     await Future.wait([for (final d in _core) d.start()]);
     _onSession();
@@ -87,6 +101,14 @@ class ConduitEnv extends ChangeNotifier {
       }
     }
     _wasOnline = online;
+  }
+
+  void resolveHandoff(HandoffRequest h) {
+    if (pendingHandoffs.remove(h)) notifyListeners();
+  }
+
+  void resolveShare(IncomingShare s) {
+    if (pendingShares.remove(s)) notifyListeners();
   }
 
   /// Applies [patch]; the settings LiveValue updates from the stream.
