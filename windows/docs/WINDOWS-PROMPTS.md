@@ -5,9 +5,9 @@
 >    (call recording, running-call control, broken-screen phones, ...). Add those to the §3.3 gap list in A0.
 > 2. **Source of the old port:** the `origin/windows` branch was deleted; `windows/` was imported from commit
 >    `43998236a0304752822f00007589c9d79dc04c3a` (its former tip).
-> 3. **Branches:** `win/bootstrap` / `win/platform` / `win/ui` are replaced by `windows` (shared integration
->    branch on the fork `yashasl/Conduit`, source of the single PR to `PavanGowda1906/Conduit`),
->    `windows-platform` (Manoj, Track A) and `windows-ui` (Yashas, Track B), which merge into `windows`.
+> 3. **Branches:** one branch, `windows`, on the fork `yashasl/Conduit` (its default branch). Yashas and Manoj
+>    both commit to it (pull before you push); the single PR to `PavanGowda1906/Conduit` comes from it.
+>    It replaces `win/bootstrap` / `win/platform` / `win/ui`.
 > 4. **Security:** `windows/docs/SECURITY-WINDOWS.md` adds Windows-specific hardening rules on top of §4.4.
 >    Where they are stricter, they win.
 
