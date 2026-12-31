@@ -45,8 +45,8 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 
 | # | Rule | Owner | Status |
 |---|---|---|---|
-| 4.1 | Every write of phone content sets **all three**: `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, for text **and** images (today monitor exclusion is only set for concealed text). A Windows-only test reads the formats back. `windows/rust/host/src/clipboard.rs` | A | ⬜ |
-| 4.2 | On quit and on unpair, clear the clipboard if it still holds our own write (sequence number check). One-time codes copied from alerts clear after 45 s. | A (API) + B (calls) | ⬜ |
+| 4.1 | Every write of phone content sets **all three**: `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, for text **and** images . A Windows-only test reads the formats back, on a clipboard of its own. `windows/rust/host/src/clipboard.rs` | A | ✅ |
+| 4.2 | On quit and on unpair, clear the clipboard if it still holds our own write (a marker checked under the clipboard lock; a sequence number leaves a gap). One-time codes copied from alerts clear after 45 s. The API is there (`clear_if_ours`, `set_one_time_code`); the calls on quit and unpair are open (A3, A4). | A (API) + B (calls) | ⬜ |
 
 ## 5. What other users and programs on the PC can reach
 

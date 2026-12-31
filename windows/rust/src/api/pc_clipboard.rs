@@ -11,9 +11,9 @@ pub fn pc_clip_get_text() -> Result<Option<String>, BridgeError> {
     cb::get_text().map_err(err)
 }
 
-/// `concealed`: one-time codes (hidden from clipboard monitors too).
+/// `concealed`: one-time codes; they are removed again after 45 s.
 pub fn pc_clip_set_text(text: String, concealed: bool) -> Result<(), BridgeError> {
-    cb::set_text(&text, concealed).map_err(err)
+    if concealed { cb::set_one_time_code(&text) } else { cb::set_text(&text, false) }.map_err(err)
 }
 
 #[flutter_rust_bridge::frb(sync)]

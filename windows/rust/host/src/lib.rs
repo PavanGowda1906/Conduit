@@ -9,6 +9,7 @@ pub mod companion;
 pub mod crash;
 pub mod creds;
 pub mod diag;
+pub mod dib;
 pub mod discovery;
 pub mod gateway;
 pub mod host;
