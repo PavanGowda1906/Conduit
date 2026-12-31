@@ -1,32 +1,25 @@
 //! Wi-Fi discovery task (see `api::discovery`). Not exposed to Dart.
 
-use crate::core::{self, Cancel, COMPANION_PORT};
+use crate::core::{self, Cancel};
 use conduit_host::{creds, discovery as disc};
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::Mutex;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 pub(crate) struct DiscoveryTask {
     pub(crate) abort: tokio::task::AbortHandle,
-    pub(crate) daemon: Mutex<Option<disc::ServiceDaemon>>,
 }
 
 impl Cancel for DiscoveryTask {
+    /// Ends the task, which drops its browser and so ends the search.
     fn cancel_now(&self) {
         self.abort.abort();
-        if let Ok(mut d) = self.daemon.lock() {
-            if let Some(d) = d.take() {
-                let _ = d.shutdown();
-            }
-        }
     }
 }
 
-pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, rx: Option<mdns_sd::Receiver<disc::ServiceEvent>>) {
-    let mut mdns: HashMap<String, (Vec<IpAddr>, u16)> = HashMap::new();
-    let mut reported: Vec<IpAddr> = Vec::new();
-    let mut reported_port = COMPANION_PORT;
+/// Router probes and Bluetooth (`conduit_host::upstream`, `::ble`) join here in A3.
+pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, browser: Option<disc::Browser>) {
+    let mut adverts = browser.as_ref().map(disc::Browser::subscribe);
+    let mut reported: Vec<disc::HostPort> = Vec::new();
     let mut status_supported = true;
     let mut pushed: Vec<(IpAddr, u16)> = Vec::new();
     let mut status_tick = tokio::time::interval(Duration::from_secs(30));
@@ -34,25 +27,15 @@ pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, rx: Option<mdns_
     // The Wi-Fi gateway: the phone itself when this computer is on its Mobile Hotspot (the Mac's
     // fourth source). Re-read every 10 s, off the runtime's async threads.
     let mut gateway_tick = tokio::time::interval(Duration::from_secs(10));
-    let mut gateways: Vec<IpAddr> = Vec::new();
+    let mut gateways: Vec<Ipv4Addr> = Vec::new();
     let mut was_active = false;
     loop {
         tokio::select! {
-            ev = async { match &rx { Some(r) => r.recv_async().await.ok(), None => std::future::pending().await } } => {
-                match ev {
-                    Some(disc::ServiceEvent::ServiceResolved(info)) => {
-                        if let Some(found) = disc::resolved_hosts(&info, &peer) {
-                            mdns.insert(info.get_fullname().to_string(), found);
-                        }
-                    }
-                    Some(disc::ServiceEvent::ServiceRemoved(_, fullname)) => {
-                        mdns.remove(&fullname);
-                    }
-                    Some(_) => continue,
-                    None => {
-                        // Browser ended: keep the other sources running.
-                        std::future::pending::<()>().await;
-                    }
+            changed = async { match &mut adverts { Some(a) => a.changed().await, None => std::future::pending().await } } => {
+                if changed.is_err() {
+                    // The search ended: keep the other sources running.
+                    adverts = None;
+                    continue;
                 }
             }
             _ = status_tick.tick() => {
@@ -61,8 +44,7 @@ pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, rx: Option<mdns_
                         if c.state() == conduit_ffi::ConnState::Active {
                             match c.get_lan_status().await {
                                 Ok(s) if s.wireless_enabled && s.listening && s.port > 0 => {
-                                    reported = s.hosts.iter().filter_map(|h| h.parse().ok()).collect();
-                                    reported_port = s.port;
+                                    reported = s.hosts.iter().filter_map(|h| Some((h.parse().ok()?, s.port))).collect();
                                 }
                                 Ok(_) => {}
                                 Err(conduit_ffi::ConduitError::Remote { status: 404 }) => status_supported = false,
@@ -74,11 +56,10 @@ pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, rx: Option<mdns_
             }
             _ = gateway_tick.tick() => {
                 let read = tokio::task::spawn_blocking(conduit_host::gateway::wifi_gateways_v4).await.ok().flatten().unwrap_or_default();
-                let next: Vec<IpAddr> = read.into_iter().map(IpAddr::V4).filter(disc::is_allowed_peer_host).collect();
-                if next == gateways {
+                if read == gateways {
                     continue;
                 }
-                gateways = next;
+                gateways = read;
             }
             _ = route_tick.tick() => {
                 let Ok(c) = core::client() else { continue };
@@ -103,17 +84,19 @@ pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, rx: Option<mdns_
             }
         }
         // Recompute and push when the candidate list changed.
-        let mdns_ips: Vec<IpAddr> = mdns.values().flat_map(|(ips, _)| ips.iter().copied()).collect();
-        let ports: HashMap<IpAddr, u16> = mdns
-            .values()
-            .flat_map(|(ips, port)| ips.iter().map(move |ip| (*ip, *port)))
-            .chain(reported.iter().map(|ip| (*ip, reported_port)))
-            .collect();
-        let reported_and_gateways: Vec<IpAddr> = reported.iter().chain(gateways.iter()).copied().collect();
-        let list: Vec<(IpAddr, u16)> = disc::candidates(&mdns_ips, &reported_and_gateways, last, &disc::local_subnets())
-            .into_iter()
-            .map(|ip| (ip, ports.get(&ip).copied().unwrap_or(COMPANION_PORT)))
-            .collect();
+        let mut phones = adverts.as_ref().map(|a| a.borrow().clone()).unwrap_or_default();
+        let mdns = phones.remove(&peer).unwrap_or_default();
+        let others: Vec<IpAddr> = phones.into_values().flatten().map(|(ip, _)| ip).collect();
+        let sources = disc::Sources {
+            mdns: &mdns,
+            reported: &reported,
+            last_known: last,
+            gateways: &gateways,
+            other_phones: &others,
+            ..Default::default()
+        };
+        let list: Vec<disc::HostPort> =
+            disc::endpoints(&sources, &disc::local_subnets()).into_iter().map(|e| (e.ip, e.port)).collect();
         if list != pushed {
             if let Ok(c) = core::client() {
                 let eps = list.iter().map(|(ip, port)| conduit_ffi::LanEndpoint { host: ip.to_string(), port: *port }).collect();

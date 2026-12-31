@@ -7,12 +7,14 @@ publish = false
 
 [dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }
+# Recognises the paired phone by its changing names (mDNS, Bluetooth) and opens its answers: no crypto here.
+conduit-protocol = { path = "../../../crates/conduit-protocol" }
 if-addrs = "0.13"
 mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util", "process", "time", "rt", "macros"] }
+tokio = { version = "1", features = ["io-util", "process", "sync", "time", "rt", "macros"] }
 zeroize = "1"
 
 [dev-dependencies]
@@ -20,6 +22,8 @@ tokio = { version = "1", features = ["process", "time", "rt-multi-thread", "macr
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_DataExchange", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ErrorReporting", "Win32_System_JobObjects", "Win32_System_Memory"] }
+# Bluetooth LE is only available through WinRT.
+windows = { version = "0.101", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Radios", "Foundation", "Foundation_Collections", "Storage_Streams"] }
 
 # Development on a Mac only; on Windows creds.rs calls the Credential Manager itself, because keyring
 # stores entries that roam with a work or school account.

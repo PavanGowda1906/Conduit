@@ -5,6 +5,7 @@
 
 pub mod adapters;
 pub mod adb;
+pub mod ble;
 pub mod clipboard;
 pub mod companion;
 pub mod crash;

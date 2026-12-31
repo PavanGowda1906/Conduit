@@ -16,7 +16,6 @@ conduit-ffi = { path = "../../crates/conduit-ffi" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 thiserror = "2"
 zeroize = "1"
-mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
