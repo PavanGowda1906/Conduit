@@ -26,7 +26,7 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 | # | Rule | Owner | Status |
 |---|---|---|---|
 | 2.1 | Never start a Windows tool by bare name: CreateProcess searches the app folder and the current folder first. Use `systemTool()` / `explorerExe` (`%SystemRoot%`, validated). | B | ✅ (5 call sites) |
-| 2.2 | `adb.exe` / `scrcpy.exe`: prefer the bundled copies; skip relative or empty `PATH` entries. `windows/rust/host/src/adb.rs` | A | ⬜ |
+| 2.2 | `adb.exe` / `scrcpy.exe`: prefer the bundled copies; skip relative, empty and network `PATH` entries. `windows/rust/host/src/adb.rs` (scrcpy: 2.3) | A | ✅ |
 | 2.3 | Same for `lib/scrcpy/scrcpy_locator.dart` (bundle first; PATH only absolute local folders). | B | ✅ |
 | 2.4 | `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR \| LOAD_LIBRARY_SEARCH_SYSTEM32)` first thing in `wWinMain`; link with `/DEPENDENTLOADFLAG:0x800`. The portable zip unpacks into its own folder, never loose into Downloads. | A | ⬜ |
 | 2.5 | Put the app in a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so adb and scrcpy never outlive a crash. Only our children go in, not the app, or a browser opened from Conduit would close with it. adb: done (`rust/host/src/proc.rs`). scrcpy is started by the UI and joins through `attach_pid` (A5). | A | ⬜ |
@@ -69,7 +69,7 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 
 | # | Rule | Owner | Status |
 |---|---|---|---|
-| 7.1 | When a phone serial is pinned, use only that serial; never fall back to "the only phone with the companion" (`windows/rust/src/api/phone_apps.rs`). Honour `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. | A | ⬜ |
+| 7.1 | When a phone serial is pinned, use only that serial; never fall back to "the only phone with the companion" (`windows/rust/src/api/phone_apps.rs`). Honour `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. Written (`adb::paired_phone`); ticked when the bridge compiles again (A3). | A | ⬜ |
 | 7.2 | Wireless scrcpy follows root rule 3: arm or reuse **5555**, never move adbd to another port, never run `adb usb` / close 5555 on disarm. Fix `windows/rust/src/api/adb_bridge.rs`, `lib/scrcpy/wireless_scrcpy.dart` (`windows/CLAUDE.md` is fixed). | A (Rust, CLAUDE.md) + B (Dart) | ⬜ |
 
 ## 8. Build and release
