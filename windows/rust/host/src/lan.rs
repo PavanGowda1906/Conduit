@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn private_ranges() {
         assert!(is_private_v4("10.1.2.3".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
-        assert!(is_private_v4("172.18.4.103".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
+        assert!(is_private_v4("172.16.0.20".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
         assert!(is_private_v4("192.168.1.20".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
         assert!(!is_private_v4("172.32.0.1".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
         assert!(!is_private_v4("8.8.8.8".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));

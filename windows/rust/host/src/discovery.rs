@@ -74,15 +74,15 @@ mod tests {
 
     #[test]
     fn filters_and_orders_candidates() {
-        let subnets = vec![(Ipv4Addr::new(172, 18, 8, 72), Ipv4Addr::new(255, 240, 0, 0))];
+        let subnets = vec![(Ipv4Addr::new(172, 16, 0, 10), Ipv4Addr::new(255, 240, 0, 0))];
         let out = candidates(
-            &[ip("10.99.8.252"), ip("172.18.9.184")],
-            &[ip("172.18.9.184"), ip("8.8.8.8"), ip("127.0.0.1"), ip("fe80::1")],
+            &[ip("10.0.0.2"), ip("172.16.0.20")],
+            &[ip("172.16.0.20"), ip("8.8.8.8"), ip("127.0.0.1"), ip("fe80::1")],
             Some(ip("192.168.1.20")),
             &subnets,
         );
         // On-subnet IPv4 first, then IPv6 (link-local, routable), then off-subnet; no public/loopback.
-        assert_eq!(out, vec![ip("172.18.9.184"), ip("fe80::1"), ip("10.99.8.252"), ip("192.168.1.20")]);
+        assert_eq!(out, vec![ip("172.16.0.20"), ip("fe80::1"), ip("10.0.0.2"), ip("192.168.1.20")]);
     }
 }
 

@@ -121,11 +121,11 @@ mod tests {
 
     #[test]
     fn keeps_only_usable_unique_gateways() {
-        let ips = ["192.168.43.1", "0.0.0.0", "127.0.0.1", "192.168.43.1", "255.255.255.255", "224.0.0.1", "172.18.0.1"]
+        let ips = ["192.168.43.1", "0.0.0.0", "127.0.0.1", "192.168.43.1", "255.255.255.255", "224.0.0.1", "172.16.0.1"]
             .iter()
             .filter_map(|s| s.parse().ok());
         let out: Vec<String> = usable(ips).iter().map(|i| i.to_string()).collect();
-        assert_eq!(out, vec!["192.168.43.1", "172.18.0.1"]);
+        assert_eq!(out, vec!["192.168.43.1", "172.16.0.1"]);
     }
 
     #[test]

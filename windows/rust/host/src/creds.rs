@@ -169,8 +169,8 @@ mod tests {
             session_key: Zeroizing::new((0u8..32).collect()),
             peer_id: "5eed5eed0123456789abcdef".into(),
             device_name: "V2503".into(),
-            last_lan_host: Some("192.168.1.20".into()),
-            usb_serial: Some("10BF910GQJ0046D".into()),
+            last_lan_host: Some("192.0.2.20".into()),
+            usb_serial: Some("TESTSERIAL00001".into()),
         }
     }
 

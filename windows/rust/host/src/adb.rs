@@ -163,9 +163,9 @@ mod tests {
     /// The V2437 + V2503 + an Arduino + TCP/mDNS/bridge serials, as seen on the dev Mac.
     const FIXTURE: &str = "List of devices attached
 TESTSERIAL00001        device usb:17825792X product:V2437i model:V2437 device:V2437 transport_id:1300
-10BF910GQJ0046D        device usb:17825793X product:V2503i model:V2503 device:V2503 transport_id:1307
+TESTSERIAL00002        device usb:17825793X product:V2503i model:V2503 device:V2503 transport_id:1307
 9000000001             device usb:1048576X transport_id:1293
-192.168.1.20:5555      device product:V2437i model:V2437 device:V2437 transport_id:4
+192.0.2.20:5555      device product:V2437i model:V2437 device:V2437 transport_id:4
 127.0.0.1:52344        device product:V2437i model:V2437 device:V2437 transport_id:5
 adb-TESTSERIAL00001-abc._adb-tls-connect._tcp device product:V2437i model:V2437 device:V2437 transport_id:6
 ZY22ABC                unauthorized usb:1-1 transport_id:7
@@ -179,7 +179,7 @@ OFFLINE1               offline usb:1-2 model:Pixel_8 transport_id:8
             phones,
             vec![
                 UsbPhone { serial: "TESTSERIAL00001".into(), model: "V2437".into() },
-                UsbPhone { serial: "10BF910GQJ0046D".into(), model: "V2503".into() },
+                UsbPhone { serial: "TESTSERIAL00002".into(), model: "V2503".into() },
             ]
         );
         // The Arduino (no model:) is never a candidate.
@@ -188,8 +188,8 @@ OFFLINE1               offline usb:1-2 model:Pixel_8 transport_id:8
 
     #[test]
     fn serial_rules() {
-        assert!(is_valid_usb_serial("10BF910GQJ0046D"));
-        assert!(!is_valid_usb_serial("192.168.1.20:5555"));
+        assert!(is_valid_usb_serial("TESTSERIAL00001"));
+        assert!(!is_valid_usb_serial("192.0.2.20:5555"));
         assert!(!is_valid_usb_serial("a;b"));
         assert!(!is_valid_usb_serial(""));
         assert!(!is_valid_usb_serial(&"x".repeat(65)));
