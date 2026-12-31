@@ -1669,6 +1669,7 @@ class AppSettings extends ContractValue {
     this.shell = const ShellSettings(),
     this.appearance = const AppearanceSettings(),
     this.advanced = const AdvancedSettings(),
+    this.onboardingDone = false,
   });
 
   static const int currentSchemaVersion = 1;
@@ -1684,6 +1685,9 @@ class AppSettings extends ContractValue {
   final AppearanceSettings appearance;
   final AdvancedSettings advanced;
 
+  /// First-run setup was finished, skipped or left for demo mode (X1 2026-12-31, add-only).
+  final bool onboardingDone;
+
   AppSettings apply(SettingsPatch p) => AppSettings(
         schemaVersion: schemaVersion,
         activePhoneId: p.activePhoneId ?? activePhoneId,
@@ -1695,10 +1699,11 @@ class AppSettings extends ContractValue {
         shell: shell.apply(p.shell),
         appearance: appearance.apply(p.appearance),
         advanced: advanced.apply(p.advanced),
+        onboardingDone: p.onboardingDone ?? onboardingDone,
       );
 
   @override
-  List<Object?> get props => [schemaVersion, activePhoneId, connection, alerts, clipboard, files, mirror, shell, appearance, advanced];
+  List<Object?> get props => [schemaVersion, activePhoneId, connection, alerts, clipboard, files, mirror, shell, appearance, advanced, onboardingDone];
 }
 
 // SettingsPatch: the same shape as AppSettings; null means "unchanged".
@@ -1811,7 +1816,7 @@ class AdvancedSettingsPatch extends ContractValue {
 }
 
 class SettingsPatch extends ContractValue {
-  const SettingsPatch({this.activePhoneId, this.connection, this.alerts, this.clipboard, this.files, this.mirror, this.shell, this.appearance, this.advanced});
+  const SettingsPatch({this.activePhoneId, this.connection, this.alerts, this.clipboard, this.files, this.mirror, this.shell, this.appearance, this.advanced, this.onboardingDone});
 
   final PhoneId? activePhoneId;
   final ConnectionSettingsPatch? connection;
@@ -1822,9 +1827,10 @@ class SettingsPatch extends ContractValue {
   final ShellSettingsPatch? shell;
   final AppearanceSettingsPatch? appearance;
   final AdvancedSettingsPatch? advanced;
+  final bool? onboardingDone;
 
   @override
-  List<Object?> get props => [activePhoneId, connection, alerts, clipboard, files, mirror, shell, appearance, advanced];
+  List<Object?> get props => [activePhoneId, connection, alerts, clipboard, files, mirror, shell, appearance, advanced, onboardingDone];
 }
 
 // ---------------------------------------------------------------------------------------------------

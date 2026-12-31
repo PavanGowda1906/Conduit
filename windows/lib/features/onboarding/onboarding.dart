@@ -6,6 +6,7 @@
 
 import 'package:flutter/widgets.dart' hide ClipboardStatus;
 
+import '../../bridge/conduit_api.dart';
 import '../../core/conduit_env.dart';
 import '../../core/failure_copy.dart';
 import '../../design/look.dart';
@@ -21,10 +22,13 @@ export 'onboarding_wizard.dart' show OnboardingStep, OnboardingWizard;
 abstract final class Onboarding {
   static final _dismissed = Expando<bool>('onboardingDismissed');
 
-  /// Whether setup was finished, skipped or escaped for [env] (in memory only for now).
-  static bool dismissed(ConduitEnv env) => _dismissed[env] ?? false;
+  /// Whether setup was finished, skipped or escaped (AppSettings.onboardingDone, kept across restarts).
+  static bool dismissed(ConduitEnv env) => (_dismissed[env] ?? false) || env.currentSettings.onboardingDone;
 
-  static void markDismissed(ConduitEnv env) => _dismissed[env] = true;
+  static void markDismissed(ConduitEnv env) {
+    _dismissed[env] = true;
+    env.api.updateSettings(const SettingsPatch(onboardingDone: true)).ignore();
+  }
 
   /// "Run setup again": over the app through the gate when there is one, else as a full-window page.
   static void show(BuildContext context) {

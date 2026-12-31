@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart' show MaterialApp, ThemeData, Color
 import 'core/conduit_env.dart';
 import 'design/look.dart';
 import 'features/alerts/overlay_presenter.dart';
+import 'features/onboarding/onboarding.dart';
+import 'features/windows_exclusive/shell_files_listener.dart';
 import 'shell/conduit_shell.dart';
 import 'shell/window_controls.dart';
 import 'theme/motion.dart';
@@ -22,8 +24,12 @@ class ConduitApp extends StatelessWidget {
   final OtpCopier? copyOtp;
   final bool otpCopy;
 
+  static final _defaultHooks = Expando<ShellHooks>('shellHooks');
+
   @override
   Widget build(BuildContext context) {
+    // One set of hooks for the shell and the listeners that fill them (Send to phone, search).
+    final hooks = this.hooks ?? (_defaultHooks[env] ??= ShellHooks());
     return ConduitScope(
       env: env,
       child: ListenableBuilder(
@@ -61,7 +67,10 @@ class ConduitApp extends StatelessWidget {
                 ),
               ),
             ),
-            home: ConduitShell(controls: controls, hooks: hooks, copyOtp: copyOtp, otpCopy: otpCopy),
+            // First-run setup over the app while no phone is paired; Explorer "Send to phone" cards; the workspace.
+            home: OnboardingGate(
+              child: ShellFilesListener(hooks: hooks, child: ConduitShell(controls: controls, hooks: hooks, copyOtp: copyOtp, otpCopy: otpCopy)),
+            ),
           );
         },
       ),

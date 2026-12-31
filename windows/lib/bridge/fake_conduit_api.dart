@@ -1323,7 +1323,7 @@ class FakeConduitApi implements ConduitApi {
   @override
   Future<void> resetSettings() async {
     _enter('resetSettings');
-    _settings = AppSettings(activePhoneId: _w.activePhoneId);
+    _settings = AppSettings(activePhoneId: _w.activePhoneId, onboardingDone: _settings.onboardingDone);
     _emit(_settingsCtl, _settings);
   }
 
@@ -1639,6 +1639,7 @@ class FakeConduitApi implements ConduitApi {
         shell: _settings.shell,
         appearance: _settings.appearance,
         advanced: _settings.advanced,
+        onboardingDone: _settings.onboardingDone,
       );
       _emit(_settingsCtl, _settings);
       _setSession(phase: SessionPhase.idle, route: ConnectionRoute.disconnected, phoneId: _w.activePhoneId);

@@ -43,6 +43,7 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | 2026-12-31 | v1.0 | X1 add-only: `AppearanceSettings.colorMode` (`ColorMode` system / light / dark, default dark) and `glassTint` (0 Clear .. 1 Tinted, default 0.5) + the same fields on `AppearanceSettingsPatch`. The One Conduit look has a Clear-to-Tinted slider and the app has a light/dark choice; neither had a field. | Yashas | B1 Appearance | – | yes |
 | 2026-12-31 | v1.0 | X1 add-only: `wirelessScrcpyStatus()` and `appWindowsSnapshot()`. The `wirelessScrcpy` and `appWindows` streams had no snapshot, so a late subscriber showed "Checking…" or no windows until the next change (found in B6). | Yashas | §9.3 snapshot rule | – | yes |
 | 2026-12-31 | v1.0 | X1 add-only: `copyAlertOtp(String alertId)`. The host copies the code it holds with the three Windows exclusion formats and clears it after 45 s (SECURITY-WINDOWS 4.1, 4.2); the UI never sends the code back down. | Yashas | B3 OTP copy had no private clipboard | – | yes |
+| 2026-12-31 | v1.0 | X1 add-only: `AppSettings.onboardingDone` (default false) + `SettingsPatch.onboardingDone`, so first-run setup does not come back after a restart (B8). | Yashas | B8 | – | yes |
 | 2026-12-31 | v1.0 | Security: `windows/docs/SECURITY-WINDOWS.md` adds rules both sides implement (file names from the phone, Mark-of-the-Web, open allowlist, capture exclusion, clipboard lifecycle). | Yashas | Windows threat model | – | partly |
 
 ---
