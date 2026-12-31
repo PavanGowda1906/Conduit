@@ -265,6 +265,18 @@ void main() {
       expect(win, [r'C:\Program Files\Conduit\scrcpy\scrcpy.exe', r'C:\Windows\scrcpy.exe', r'C:\tools\scrcpy.exe']);
     });
 
+    test('PATH entries that are relative, empty, quoted-relative or on the network are skipped', () {
+      final win = ScrcpyLocator.candidates(
+        environment: const {'Path': r'.;;scripts;"C:\Quoted Tools";\\server\share;C:\tools'},
+        resolvedExecutable: r'C:\C\conduit_windows.exe',
+        windows: true,
+      );
+      expect(win, [r'C:\C\scrcpy\scrcpy.exe', r'C:\Quoted Tools\scrcpy.exe', r'C:\tools\scrcpy.exe']);
+      final mac = ScrcpyLocator.candidates(environment: const {'PATH': '.:bin:/usr/bin'}, resolvedExecutable: '/A/conduit', windows: false);
+      expect(mac.last, '/usr/bin/scrcpy');
+      expect(mac.where((c) => !c.startsWith('/')), isEmpty);
+    });
+
     test('the bundle brings its server; runtime rotation only for scrcpy-conduit off Windows', () {
       const files = {r'C:\C\scrcpy\scrcpy.exe', r'C:\C\scrcpy\scrcpy-server', r'C:\C\scrcpy\adb.exe'};
       final w = ScrcpyLocator.locate(environment: const {}, resolvedExecutable: r'C:\C\conduit_windows.exe', windows: true, exists: files.contains)!;

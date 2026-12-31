@@ -36,7 +36,12 @@ abstract final class ScrcpyLocator {
     final sep = windows ? '\\' : '/';
     final exeDir = _dirOf(resolvedExecutable);
     final home = environment['HOME'] ?? environment['USERPROFILE'] ?? '';
-    final pathDirs = (environment['PATH'] ?? environment['Path'] ?? '').split(windows ? ';' : ':').where((d) => d.isNotEmpty);
+    // Absolute local folders only: a relative entry ("." or "") would resolve from the current folder, and a
+    // UNC entry from the network (docs/SECURITY-WINDOWS.md 2.3).
+    final pathDirs = (environment['PATH'] ?? environment['Path'] ?? '')
+        .split(windows ? ';' : ':')
+        .map((d) => windows ? d.trim().replaceAll('"', '') : d)
+        .where((d) => windows ? RegExp(r'^[A-Za-z]:\\').hasMatch(d) : d.startsWith('/'));
     final name = windows ? 'scrcpy.exe' : 'scrcpy';
     return [
       if ((environment['CONDUIT_SCRCPY'] ?? '').isNotEmpty) environment['CONDUIT_SCRCPY']!,
