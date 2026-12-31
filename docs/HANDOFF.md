@@ -23,6 +23,7 @@ the user are marked "(user-provided)". Device serials and personal network detai
 13. `.kiro` rule reconciliation
 14. Appendix: test-count history and result folders
 15. Linux port (architecture, commands, status by phase, gaps)
+16. Windows port (pointer)
 
 ---
 
@@ -2275,3 +2276,13 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
   and `~/Android/Sdk`, and works when sourced from zsh. The SDK licence must be accepted by the user
   (`~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --licenses`) before Gradle can fetch
   `platforms;android-35` and build-tools.
+
+---
+
+## 16. Windows port
+
+The third host lives in `windows/` (branch `windows`): a Flutter UI on the Dart interface `ConduitApi`, a
+flutter_rust_bridge layer and the Windows service crate `conduit_host` in their own Cargo workspace (`windows/rust`), all
+over the same `crates/`. In development: the UI runs on a fake; the bridge to the core and the first real phone come next.
+Start with `windows/README.md` (build), `windows/docs/PORTING-STATUS.md` (what works, gaps), `windows/docs/PLATFORM.md`
+(architecture) and `windows/docs/WINDOWS-PORT-PLAN.md` (plan).

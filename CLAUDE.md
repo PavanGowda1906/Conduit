@@ -159,3 +159,22 @@ bash linux/packaging/icons/generate-icons.sh               # re-render hicolor i
 ```
 
 CI: `.github/workflows/linux.yml` (Ubuntu 24.04 + Arch container, tests only).
+
+## Windows
+
+The Windows port (Flutter app `conduit_windows`, plan: `windows/docs/WINDOWS-PORT-PLAN.md`, user docs:
+`windows/README.md`, rules: `windows/CLAUDE.md` and `windows/docs/SECURITY-WINDOWS.md`) lives in `windows/`. Its Rust
+is a **separate Cargo workspace** (`windows/rust/Cargo.toml`: the flutter_rust_bridge layer and `conduit_host`) that
+path-depends on `crates/`; never add a Windows crate to the root workspace. The UI talks only to the Dart interface
+`ConduitApi` (`windows/lib/bridge/conduit_api.dart`, add-only, changelog in `windows/docs/BRIDGE-CONTRACT.md`) and
+never imports generated Rust code. Changes to `crates/` for Windows are small `#[cfg(windows)]` pieces in their own
+commit, signed off by both Windows developers and Pavan. Every hard rule above applies on Windows unchanged.
+
+```powershell
+cargo test --manifest-path windows/rust/Cargo.toml --workspace                                   # bridge + conduit_host
+cargo check --manifest-path windows/rust/host/Cargo.toml --target x86_64-pc-windows-msvc
+cd windows; flutter analyze; flutter test                                                        # UI, no Rust needed
+cd windows; powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Zip              # release build
+```
+
+CI: the `windows-rust` and `windows` jobs in `.github/workflows/ci.yml` (`windows-latest`, no phone).

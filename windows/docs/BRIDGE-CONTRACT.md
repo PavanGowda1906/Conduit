@@ -35,8 +35,8 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | Date | Version | Change | Author | Reason | Rust done | Fake done |
 |---|---|---|---|---|---|---|
 | 2026-12-28 | v1.0 | Initial contract frozen from Master Plan §9 | Manoj + Yashas | M1 | skeleton | yes |
-| 2026-12-31 | v1.0 | D9 `appInfo(String packageName)` is named **`appDetails(String packageName)`**: it collides with D1 `appInfo()` and Dart has no overloading. Pre-freeze fix; needs Manoj's OK. | Yashas | does not compile as written | – | yes |
-| 2026-12-31 | v1.0 | `RemotePcRequest.ipPhone?` is spelled **`phoneId`** (the §9.5 note says "always the connected one"). Pre-freeze fix; needs Manoj's OK. | Yashas | typo | – | yes |
+| 2026-12-31 | v1.0 | D9 `appInfo(String packageName)` is named **`appDetails(String packageName)`**: it collides with D1 `appInfo()` and Dart has no overloading. Pre-freeze fix; agreed by Manoj 2026-12-31. | Yashas | does not compile as written | – | yes |
+| 2026-12-31 | v1.0 | `RemotePcRequest.ipPhone?` is spelled **`phoneId`** (the §9.5 note says "always the connected one"). Pre-freeze fix; agreed by Manoj 2026-12-31. | Yashas | typo | – | yes |
 | 2026-12-31 | v1.0 | `AlertItem.kind` (`AlertKind`, default `message`) added: §9.5 defines `AlertKind` but no field carries it. Add-only. | Yashas | needed by the Alerts screen | – | yes |
 | 2026-12-31 | v1.0 | Types §9.5 names without a shape, chosen in B0: `SessionPhase`, `CallPhase`, `LanSource`, `PhoneNetwork`, `VfsRootKind`, `MirrorMode`, `MirrorKind`, `CameraFacing`, `MirrorRotation`, `MirrorEngine`, `TaskbarPosition`, `WindowBounds`, `SurfaceSize`, `PixelFormat`, `SurfaceKind`, `KeyModifier`, `KeyAction`, `TrayButton`, `TrayMenuItem`, `JumpListTask`, `OverlayKind`, `OverlayVariant`, `OverlayPosition`, `OverlayActionKind`, `ClipboardDirection`, `ClipboardKind`, `ShareKind`, `AppOperationKind`, `AppOperationState`, `WirelessScrcpyState`, `FocusMode`, `CheckStatus`, `ProblemSeverity`, `AppLook`, `FocusBehavior` (deliver / queue / suppress), `AlertRule` (show / quiet / hide, keyed by package name), and the `*Settings` / `*SettingsPatch` sections. | Yashas | §9.5 lists field names only | – | yes |
 | 2026-12-31 | v1.0 | Boundary allowlist: the 9 inherited `lib/ui/**` files that already import generated code are frozen by name in `boundary_test.dart` (`_inheritedUi`); every other `lib/ui/**` entry is rejected. §9.2 bans `lib/ui/**` outright, which the imported code cannot meet until B1-B5. | Yashas | inherited code | – | yes |
@@ -45,6 +45,7 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | 2026-12-31 | v1.0 | X1 add-only: `copyAlertOtp(String alertId)`. The host copies the code it holds with the three Windows exclusion formats and clears it after 45 s (SECURITY-WINDOWS 4.1, 4.2); the UI never sends the code back down. | Yashas | B3 OTP copy had no private clipboard | – | yes |
 | 2026-12-31 | v1.0 | X1 add-only: `AppSettings.onboardingDone` (default false) + `SettingsPatch.onboardingDone`, so first-run setup does not come back after a restart (B8). | Yashas | B8 | – | yes |
 | 2026-12-31 | v1.0 | Security: `windows/docs/SECURITY-WINDOWS.md` adds rules both sides implement (file names from the phone, Mark-of-the-Web, open allowlist, capture exclusion, clipboard lifecycle). | Yashas | Windows threat model | – | partly |
+| 2026-12-31 | v1.0 | Review from the Rust side (A0): both renames and every add-only entry above accepted. Open before A3: `submitPairingCode` takes the phone's `conduit://pair` link, not 6 digits, and `UsbPairOffer.sas` is not known before pairing ends. No member changed; details in `PORTING-STATUS.md`, Contract review. | Manoj | A0 | – | – |
 
 ---
 

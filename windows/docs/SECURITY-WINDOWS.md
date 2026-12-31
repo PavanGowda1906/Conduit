@@ -39,7 +39,7 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 | 3.1 | Pairing/session secrets: `CRED_PERSIST_LOCAL_MACHINE` (not enterprise/roaming) via `CredWriteW`, or DPAPI CurrentUser with app entropy under `%LOCALAPPDATA%`. Document the remaining same-user risk honestly (Windows has no per-app secret ACL). `windows/rust/host/src/creds.rs` | A | ⬜ |
 | 3.2 | `settings.json`, the app-icon cache and any cache live in `%LOCALAPPDATA%\Conduit`, not Roaming. No phone serial in settings (`conduit.wirelessScrcpy.armedSerialNo` moves to the credential store). Icon cache file names are hashed, not package names. | A + B | ⬜ |
 | 3.3 | Opt out of Windows Error Reporting dumps (`WerAddExcludedApplication` / `WerSetFlags`, `SetErrorMode`), so no memory with phone content lands in `%LOCALAPPDATA%\CrashDumps` or goes to Microsoft. | A | ⬜ |
-| 3.4 | Test fixtures use obviously fake values only: replace `10BF910GQJ0046D` (`host/src/adb.rs`, `creds.rs`) and the `172.18.x.x` / `10.99.8.252` addresses (`discovery.rs`, `lan.rs`) with `TESTSERIAL00001` and documentation ranges. | A | ⬜ |
+| 3.4 | Test fixtures use obviously fake values only: serials like `TESTSERIAL00001`, addresses from the documentation ranges (`192.0.2.x`), or textbook private ones (`10.0.0.2`, `172.16.0.20`) where the code under test accepts private addresses only. | A | ✅ (`rust/host`; Track B files: see `PORTING-STATUS.md`) |
 
 ## 4. Clipboard
 
@@ -70,14 +70,14 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 | # | Rule | Owner | Status |
 |---|---|---|---|
 | 7.1 | When a phone serial is pinned, use only that serial; never fall back to "the only phone with the companion" (`windows/rust/src/api/phone_apps.rs`). Honour `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. | A | ⬜ |
-| 7.2 | Wireless scrcpy follows root rule 3: arm or reuse **5555**, never move adbd to another port, never run `adb usb` / close 5555 on disarm. Fix `windows/rust/src/api/adb_bridge.rs`, `lib/scrcpy/wireless_scrcpy.dart`, and the `windows/CLAUDE.md` line "never port 5555" (it contradicts the root rule). | A (Rust, CLAUDE.md) + B (Dart) | ⬜ |
+| 7.2 | Wireless scrcpy follows root rule 3: arm or reuse **5555**, never move adbd to another port, never run `adb usb` / close 5555 on disarm. Fix `windows/rust/src/api/adb_bridge.rs`, `lib/scrcpy/wireless_scrcpy.dart` (`windows/CLAUDE.md` is fixed). | A (Rust, CLAUDE.md) + B (Dart) | ⬜ |
 
 ## 8. Build and release
 
 | # | Rule | Owner | Status |
 |---|---|---|---|
 | 8.1 | Every GitHub Action pinned by commit SHA, `permissions: contents: read`. | A | ✅ (windows job) |
-| 8.2 | `persist-credentials: false` on every checkout. | A | ⬜ |
+| 8.2 | `persist-credentials: false` on every checkout. | A | ✅ |
 | 8.3 | `fetch-scrcpy-windows.ps1` fails closed for any version/arch without a pinned SHA-256 (no trusting `SHA256SUMS.txt` from the same server). | A | ⬜ |
 | 8.4 | Manifest declares `requestedExecutionLevel level="asInvoker"`; installer is per-user, no admin. | A | ⬜ |
 | 8.5 | Signed releases (SignTool), a Windows release job with `SHA256SUMS`, and an opt-in "remove my data" step in the uninstaller (credential, settings, caches). | A | ⬜ |

@@ -1,63 +1,154 @@
 # Windows port status
 
-Target: the same UI and features as the macOS app (`../macos`), per
-`docs/mac-design-spec.md`. Platform naming adapts (Finder → Explorer, ⌘ → Ctrl, Keychain →
-Credential Manager, menu bar → system tray).
+The living status page of the Windows port. Platform rows belong to Track A (Manoj), the last section to Track B
+(Yashas). Plan and feature IDs: `WINDOWS-PORT-PLAN.md` §7. Security items: `SECURITY-WINDOWS.md`.
 
-## Done (verified on the dev Mac against the V2503 unless noted)
+## Baseline and legend
 
-| Area | State |
+- Base: `windows` = Pavan's `opt/audit-sweep` (4314d83) + `windows/` imported from the old port (4399823) + Track B's UI.
+- The old port was written against an older `conduit-ffi` and only ever run on a Mac. Nothing in it counts as verified
+  on Windows.
+- Status: `todo` → `in progress` → `fake-ready` (UI on `FakeConduitApi`) → `rust-ready` (backend and contract built and
+  unit-tested) → `live-verified` (real Windows PC and real phone, in `WINDOWS-LIVE-CHECK.md`) → `done`.
+- Old bridge column: **wrapped** = `windows/rust/src/api` calls it, **partial** = some of it, **missing** = nothing. All
+  of it has to compile again first (see the baseline audit).
+
+## Track A status
+
+| Feature | Platform part | Status | Prompt |
+|---|---|---|---|
+| W-P0-03 | Root and Windows docs, ignore rules | done | A0 |
+| W-P0-04 | Audit, Windows CI | in progress: the `windows-rust` bridge step and the `windows` job stay red until A3 compiles | A0, A3 |
+| W-P0-05 | `check-toolchain.ps1`, `phone-serial.ps1`, clean-machine steps | done | A0 |
+| W-P1-02/03/10 | Credentials, clipboard, prefs, adb, processes, logs | todo | A1 |
+| W-P2-03/04 | mDNS, adapters, gateway, cable binding, BLE | todo | A2 |
+| W-P1-01..06, 11, 12, W-P2-01/02/05/06 | Bridge v1 and `RustConduitApi` | todo | A3 |
+| W-P1-09 | Tray, hotkeys, single instance, overlay host | todo | A4 |
+| W-P1-07/08, W-P2-09 | Mirror, camera, ADB bridge, wireless scrcpy | todo | A5 |
+| W-P2-07/08/11 | PC Mode, app windows, levels | todo | A6 |
+| W-P2-10 | Remote PC | todo | A7 |
+| W-P2-13 | Diagnostics, packaging, CLI | todo | A8 |
+| W-P3 | Windows-only features | todo | A9 |
+
+## Capability gap: `conduit-ffi` against the old bridge and the contract
+
+Audited 2026-12-31 against `upstream/opt/audit-sweep` (4314d83; `crates/` here is identical). Files are in
+`crates/conduit-ffi/src/`. **†** = new in the 20 commits `opt/audit-sweep` has beyond `main`.
+
+| Capability | Core source | Old bridge | Contract | Plan item |
+|---|---|---|---|---|
+| Client, connect, disconnect, ping, shutdown | `lib.rs` | wrapped | D1, D2 | W-P1-01 |
+| Session snapshot, epoch, peer, problem (`subscribe_session`, `session`) | `lib.rs` | missing: still imports the removed `StateListener` / `RouteListener` / `RouteSubscription` | D2 | W-P1-01 |
+| Probe now, route hold | `lib.rs` | missing | D2 | W-P1-01 |
+| USB presence, cable owner and policy (`watch_usb_cable`, `set_usb_phone_policy`) | `lib.rs`, `phones.rs` | missing | D2 `usbPresence` | W-P2-02 |
+| Transport mode, LAN endpoints, `sys.lan`, permissions | `lib.rs` | wrapped | D2 (permissions: no member) | W-P1-01, W-P2-03 |
+| Cable binding (`set_cable_interface`, `redial_when_idle`, `lan_local_address`) | `lib.rs` | missing | D2 | W-P2-03 |
+| Several phones (`for_paired_phone`, `for_phone`) | `phones.rs`, `lib.rs` | missing: one saved phone | D3 roster | W-P2-01 |
+| Pairing from a copied `conduit://pair` link, QR listener | `pairing.rs` | wrapped | D3 (see blocker 1) | W-P1-02 |
+| QR pairing when the phone cannot reach the PC (`dial_phone`) | `pairing.rs` | missing | D3, inside QR pairing | W-P2-04 |
+| Zero-click USB pairing (`pair_over_usb`, `UsbPhoneWatcher`) | `usb_pair.rs` | missing | D3 (see blocker 2) | W-P2-02 |
+| New phone on USB without the companion (`NewUsbPhone`, `subscribe_new_phone`) † | `usb_pair.rs`, `lib.rs` | missing | none | W-P2-05, W-P3-13 |
+| BLE finder and rotating tags (`BleLink`) | `ble.rs` | missing | D3 | W-P2-04 |
+| Notifications: list, live/stale events, quiet rows, hide sensitive, dismiss | `lib.rs` | partial: no list call, no silent or call flags | D4 | W-P1-04 |
+| Notification reply and action buttons | `lib.rs` | wrapped | none | W-P1-04 |
+| Open a notification on the phone, its picture † | `lib.rs` | missing | none | W-P1-04 |
+| Who is calling (`caller_name`, `is_call`) † | `lib.rs` | missing | partly: `AlertItem.kind`; `CallState` has no name | W-P1-04 |
+| Call state, answer, end | `device.rs` | wrapped | D4 | W-P1-04 |
+| Running call: mute, hold, keypad, route (`call_command`, `CallControlsInfo`) † | `device.rs` | missing | none | W-P1-04 |
+| Call recording and talking through the PC † | not in `conduit-ffi`: done by the Mac and Linux apps | missing | none | not planned |
+| Clipboard text and image, auto-sync, push events | `device.rs` | wrapped | D6 | W-P1-03 |
+| Telemetry: battery, media, call | `device.rs` | wrapped | D7 (`network`, `signal`, `wifiSsidKnown` have no source: null) | W-P1-11 |
+| Player: position, seek, speed, rating, own buttons (`player_command`, `player_icon`) | `device.rs` | missing: basic media keys only | D7 play, pause, next, previous, seek | W-P1-11 |
+| Ring the phone; phone theme and `set_mac_theme` | `device.rs` | wrapped | none | W-P1-11, W-P2-12 |
+| Files: list, stat, mkdir, rename, delete, storage, download, upload | `files.rs` | wrapped | D8 | W-P1-05 |
+| File search (`vfs_search`), live progress (`vfs_active_transfers`) | `files.rs` | missing | D8 | W-P1-05 |
+| Transfers that wait for the phone and go on (`vfs_transfer_waits`, `_settled`), quiet downloads † | `files.rs` | missing | D8 `paused`; no resume member | W-P1-05 |
+| Thumbnails, media queries | `files.rs` | wrapped | none (`VfsEntry.hasThumbnail` only) | W-P1-05 |
+| WebDAV mount server | `files.rs` | missing | none (Cloud Files instead) | W-P3-03 |
+| App list | `apps_camera.rs` | wrapped | D9 (`isRunning` has no source: null) | W-P1-06 |
+| App icons | `apps_camera.rs` | wrapped | none (`AppEntry.hasIcon` only) | W-P1-06 |
+| App details, launch, stop, uninstall, install | not in `conduit-ffi`: adb in `conduit_host` | partial: no stop, no details | D9 | W-P1-06 |
+| Screenshot handoff, shares, open link or file on the phone | `handoff.rs`, `share.rs` | wrapped | D10 | W-P1-12 |
+| Surface requests from the phone and what can start here (`subscribe_phone_surfaces`), lens requests † | `surfaces.rs` | missing | none (D13 is about video surfaces) | W-P2-06 |
+| Wireless mirror and camera (H.264), keyframes | `media.rs` | missing | D11 native engine, D13 frames: need a decoder (A7) | W-P2-06, W-P3-05 |
+| Live touch, scroll, key, text, edit; media clock | `media.rs` | missing | D13 | W-P2-06 |
+| Camera sensors, orientation watch | `apps_camera.rs` | wrapped | D11 `cameraOptions`; rotation inside the host | W-P1-07 |
+| Phone torch | `apps_camera.rs` | missing | none | W-P1-07 |
+| ADB bridge: state, enable, arm, proxy | `adb_bridge.rs` | wrapped, but refuses 5555 (SECURITY 7.2) | D11 | W-P1-08, W-P2-09 |
+| Remote PC messages, status, frames | `remote_pc.rs` | missing | D12 (see note 3) | W-P2-10 |
+| Phones whose screen is broken † | `usb_watch.rs` in the transport; screen shown by the host through scrcpy | missing | none | W-P2-05 |
+| Phone volume and brightness | not in `conduit-ffi`: adb shell, as on the Mac (`PhoneLevels.swift`) | missing | D12 | W-P2-11 |
+
+## Contract review (from the Rust side, 2026-12-31)
+
+No contract model exposes a generated type, and no `toString()` prints content (`ContractValue` prints the type name
+only). Decisions on the changelog entries are in `BRIDGE-CONTRACT.md`. Members that cannot be built as they are:
+
+1. **Blocker: `submitPairingCode` expects 6 digits.** The phone's "Pair via code" gives a whole `conduit://pair?…` link
+   (address, one-time token, key fingerprint), and the core pairs only from that (`pair_from_uri`). There is no 6-digit
+   pairing in the protocol; the 6 digits are the security code shown afterwards. The method can stay as it is if `code`
+   may be the link; the pairing page has to accept a pasted link instead of six digits. The link is a secret: never logged.
+2. **Blocker: `UsbPairOffer.sas` is required before the user accepts.** The core knows the security code only when
+   `pair_over_usb` has finished, and the phone asks its own user. Choices: an empty `sas` in the offer and the code in the
+   `pairing` stream afterwards, or a split of the core call into two steps (a change to `crates/` and maybe Android).
+
+Buildable, with a limit the UI should know:
+
+3. **`startRemotePc`**: the phone starts Remote PC (`Open`, `ViewStart`). The PC can allow it and wait; it cannot start it.
+4. **`createConduitApi()` is synchronous**, `RustConduitApi.create()` is not. A3 needs an agreed way to wait for it.
+5. **App details, launch, stop, uninstall, install, volume, brightness** need adb: USB or an armed ADB bridge. Over plain
+   Wi-Fi they fail with an honest code.
+6. **`copyAlertOtp`** answers `notFound` for hidden alerts: the core removes the code from redacted ones.
+7. **`transferHistory` / `clearTransferHistory`**: the core keeps no ids and cannot clear its list; the host keeps its own.
+8. **`surfaceFrames` and `MirrorEngine.native`** need an H.264 decoder (A7, optional): `notSupported` until then.
+
+The core can do these and the contract has no member (candidates for add-only entries): notification reply, action
+buttons, open on phone and picture; running-call controls and caller name; ring the phone; thumbnails and app icons; media
+queries; phone permissions; the new-phone guide.
+
+## Baseline audit (2026-12-31, Windows 11 x64)
+
+Toolchain: Rust 1.101.0 (MSVC), Visual Studio 2022 Build Tools, Flutter 3.50.1, Dart 3.14.0. No phone was used.
+
+| Gate | Result |
 |---|---|
-| Rust bridge | All core client APIs wrapped (`rust/src/api/*`): client/state/route/ping, pairing (code over USB, QR), notifications, telemetry, clipboard, media/call/ring, files/media/thumbnails, apps/icons, permissions, LAN status, problems, handoff, adb app actions, prefs |
-| Host services (`rust/host`) | Credential store (Credential Manager / Keychain, `CNDW` v1), adb locate + paired-phone-only serial rules, PC clipboard with Windows cloud/history exclusions, LAN interfaces for QR pairing, prefs JSON. Cross-checked for `x86_64-pc-windows-msvc` |
-| Shared crates | adb spawns use `CREATE_NO_WINDOW` on Windows (`conduit-transport/src/hooks.rs::adb_command`) |
-| Design system | Palette (exact Pixel Blue dark table + `derive()`; matches Mac hexes ±1), type scale (Plus Jakarta Sans), 161 Material Symbols codepoints, six spring tokens, tactile/press/hover/focus, pill buttons, FAB, quick tiles, segmented groups, switch, slider, segmented buttons, filter chips, cards, empty states, banners, chips, pulse dot, squiggly progress |
-| Shell | 1120×740 window (min 960×640), hidden title bar, floating nav capsule + status pill, tab transitions, Ctrl/⌘+1..6 |
-| Pairing | Code over USB: live-verified (V2503 "Connected · USB", 2 ms). QR dialog written (not yet live-tested) |
-| Home | Top bar, hero, problem banner, call card, Quick Controls, screenshot/clipboard group, storage card, Now Playing, Recent Alerts, Send to Phone |
-| Alerts | Full port incl. stale banner, quiet section, reply, actions, OTP copy, Open on Phone |
-| Settings | Pairing (QR/code/unpair, connection mode), Wallpaper & Style (Material You presets, appearance, phone dynamic colour), permissions, preferences, PC Mode options, local tools, About |
-| Stores | Settings, tunnel, notifications (live/stale + sections), telemetry (artwork rules), clipboard (auto-sync), files, app catalog (icon cache), handoff send |
+| `flutter analyze` | No issues found |
+| `flutter test` | 656 passed |
+| `phone-serial.ps1 -SelfTest` | 21 passed |
+| `check-toolchain.ps1` | 13 pass, 2 warn (Inno Setup, scrcpy bundle), 0 fail |
+| `cargo test --workspace` (shared core) | 535 passed, 1 ignored (531 passed and 3 failed before the fixes below) |
+| `conduit_host` tests | 18 passed |
+| `conduit_host` check for MSVC | compiles |
+| Bridge crate (`windows/rust`) | **does not compile**: `RouteListener`, `StateListener`, `RouteSubscription` are gone from `conduit-ffi` (first job of A3) |
+| `build-windows.ps1 -Zip`, smoke run of the inherited app | not run: the bridge has to compile first (A3) |
 
-## Since the first checkpoint
+Two Windows-only fixes in the shared core, **waiting for Pavan's sign-off** (`crates/conduit-transport`):
 
-| Area | State |
-|---|---|
-| Files | Full port (agent): browse, media tabs, privacy blur, upload/download, new folder/rename/delete, transfer history. Mount pill disabled (see Mount). |
-| Apps | Full port (agent): search (Ctrl+K), Install APK, filters, cards, App Info / Uninstall menu. Open in Window waits for App Windows. |
-| Tray | Mac status menu as a tray icon + menu (generated Pixel Blue `hub` icons); close-to-tray; left click opens the workspace on Windows. |
-| Floating toasts | Separate `--toast-host` process (frameless, always on top, non-activating via `WS_EX_NOACTIVATE`, top-right, max 4, Mac timings); actions relayed over in-memory pipes. Verified on macOS. |
-| Wi-Fi discovery | mDNS `_conduit._tcp` (TXT v=3 + paired id), phone-reported addresses, last host; on-subnet first; remembers the Wi-Fi host. |
-| Handoff in | Screenshot previews (Copy full-res / Save to Desktop / Dismiss, auto-copy) and shares (links, text, clipboard, files to Downloads\Conduit, risky types reveal-only) as toast-host panels (`env.incoming`). |
-| Clipboard images | Both directions, PNG via the engine, Windows history/cloud exclusions. |
-| Theme studio | Full ThemeStudioCard port (`lib/ui/screens/settings/theme_studio.dart`, `env.theme`): dynamic Off / Wallpaper (Windows `SPI_GETDESKWALLPAPER`, polled 20 s, Re-read) / Phone / Now Playing (album art seed); Material You, 819 terminal themes, My Themes (Ghostty, kitty, Alacritty, pywal, base16/24, Xresources, iTerm2, Windows Terminal; live folder watch; import); accent; forced appearance. Terminal roles, seed extraction and parser verified against the Mac's Swift (tests). "Match PC" theme sent to the phone (debounced, deduped). |
-| Keyboard shortcuts | Full port (`lib/shortcuts/*`, Settings section): scopes, all action ids, Windows defaults (⌘→Ctrl, ⌃⌥→Ctrl+Alt; Stop Mirroring Ctrl+Alt+F4), conflicts, Windows reserved keys, recording UI; Mirror/PC Mode scopes as `RegisterHotKey` hotkeys live only while their windows are in front. Known: Ctrl+Alt+digit/letter defaults can shadow AltGr characters on some European layouts (rebindable). |
-| Mirror & Camera | Full scrcpy port (`lib/scrcpy/*`): session manager, command builder, camera + rotation, camera recording (MP4 duration reader), Wireless scrcpy (bridge, idle auto-disarm), Mirror Mode hotkeys, tray items, Home tiles; `scripts/fetch-scrcpy-windows.ps1` (pinned SHA-256) + CMake install rule. Live-smoked mirror on the V2503 (macOS dev). Graceful stop on Windows via `taskkill` (untested on Windows). |
-| Win32 windows | Rust: monitors (work area, DPI), other processes' windows (list, move/resize, focus, minimize, close, topmost) for PC Mode tiling. |
-| Windows runner | Single instance (second launch focuses the first), window titles, no full-size flash before Dart positions windows, product metadata. |
-| Packaging | `scripts/build-windows.ps1` (tests, release build, scrcpy bundle, installer) and `windows/installer/conduit.iss` (per-user Inno Setup, optional start at sign-in). |
-| Shared crates | `conduit-ffi` re-exports `media` and `share` types (additive). |
-| PC Mode | Full port (`lib/pcmode/*`, `env.pc`): session controller with the freeform-settings journal (written before the first `settings put`, restored on stop, failure, quit and next launch), phone task polling, tiling and layouts, the taskbar + Overview / App Drawer / notifications / Quick Settings popovers in a `--pcmode-host` tool window, PC Mode hotkeys, App Windows, Quick Settings phone controls. Wi-Fi / Airplane toggles refuse unless this PC's Wi-Fi gateway (`GetAdaptersAddresses`) is known not to be the phone (`ip -4 -o addr` over adb). Unit-tested with fakes only: **never run on Windows or against a phone yet**. |
+- `dial.rs`: tying a connection to one network interface had no Windows version, so `set_cable_interface` had no effect.
+  It now uses `IP_UNICAST_IF` / `IPV6_UNICAST_IF` (`windows-sys`, already in the tree). Tested on loopback only, not yet
+  with a real network cable and phone. Choosing the interface on Windows is A2.
+- `manager.rs`, tests only: Windows asks a refusing port again and reports the refusal after about 2 s (measured 2.03 to
+  2.05 s), so two tests wait longer there. Known limit, not changed: in the app, a phone that refuses can be reported as
+  a timeout when the dial limit is shorter than that.
 
-## Remaining, in order
+## Privacy audit (fixtures and docs)
 
-1. Live test PC Mode on Windows with the phone (window placement, focus and the taskbar strip use
-   Win32-only calls that the macOS dev build cannot exercise).
-2. Mount in Explorer: needs a decision. Windows' WebDAV client (WebClient) refuses Basic auth over plain HTTP unless a machine-wide registry setting is changed, and Microsoft has deprecated it. Options: (a) a Cloud Files API sync root (native, like OneDrive; most work), (b) WebDAV with the per-session token in the URL path (changes the shared webdav crate's auth), (c) leave Mount out on Windows.
-3. Encrypted Wi-Fi H.264 mirroring without adb (Mac decodes with VideoToolbox; Windows needs a Media Foundation decoder). Wireless scrcpy covers Wi-Fi mirroring meanwhile.
-4. First run of the CI-built installer on a real Windows PC.
-5. Ctrl+F (focus search on Apps / Files) and Ctrl+R (refresh the current tab) shortcuts; Apps has
-   its own Ctrl+K meanwhile.
+Scanned `windows/` for serial-like tokens, real-looking addresses, phone numbers, e-mail addresses, tokens, network names
+and home folders. No e-mail address, phone number, token or network name was found; home folders are placeholders.
 
-## Dev notes
+- **Fixed (Track A):** `rust/host/src/{adb,creds,discovery,gateway,lan}.rs` now use `TESTSERIAL0000n`, documentation
+  addresses, and textbook private addresses where the code under test accepts private ones only.
+- **Track B cleanup:** serial-like token: `test/pcmode_adb_test.dart`, `test/pcmode_core_test.dart`,
+  `test/scrcpy_camera_test.dart`, `test/scrcpy_command_builder_test.dart`, `test/scrcpy_session_test.dart`. Real-looking
+  private address: `test/pcmode_hotspot_test.dart`, `test/pcmode_phone_tasks_test.dart`, `test/scrcpy_session_test.dart`,
+  `test/features/home/home_test.dart`, `test/features/home/home_settings_test.dart`, `lib/bridge/fake_scenarios.dart`.
 
-- macOS dev builds: `scripts/run-macos-dev.sh` signs with "Conduit Local Dev". Answer the Keychain
-  prompt with **Always Allow** once; the designated requirement is stable so rebuilds don't prompt.
-- Accessibility automation that sets focus on a Flutter macOS text field crashes the engine
-  (`-[AXPlatformNodeCocoa startEditing]`): test tooling must click instead.
-- Integration tests force 1120×740 and disable semantics (accessibility clients on the dev Mac).
+## Known platform questions
 
-- Console windows: dart:io adds `CREATE_NO_WINDOW` for `ProcessStartMode.normal` (see CLAUDE.md); never spawn console tools detached or through a shell.
+- **Phone files in Explorer:** Windows' WebDAV client refuses Basic auth over plain HTTP and is deprecated. The plan is
+  the Cloud Files API (W-P3-03, gated).
+- **Encrypted mirroring without adb** needs a Media Foundation decoder (W-P3-05, gated). Wireless scrcpy covers Wi-Fi.
+- **PC Mode** of the old port was only unit-tested with fakes, never run on Windows or against a phone.
 
 ## Track B: the UI on the Bridge Contract (Yashas, updated 2026-12-31)
 
