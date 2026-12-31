@@ -20,6 +20,29 @@ private func buttons(_ n: Int) -> [PlayerState.Button] {
 
 @Suite("Player clock")
 struct PlayerClockTests {
+    @Test func theBarGoesOnByItselfUntilTheTrackIsOver() throws {
+        let run = ProgressRun(value: 0.25, perSecond: 0.01, since: start)
+        #expect(abs(run.value(at: start.addingTimeInterval(10)) - 0.35) < 1e-9)
+        #expect(abs(try #require(run.secondsLeft(at: start.addingTimeInterval(10))) - 65) < 1e-6)
+        // Never past the end, and not backwards when the phone's report is a moment ahead.
+        #expect(run.value(at: start.addingTimeInterval(1000)) == 1)
+        #expect(run.secondsLeft(at: start.addingTimeInterval(1000)) == nil)
+        #expect(run.value(at: start.addingTimeInterval(-5)) == 0.25)
+        #expect(ProgressRun(value: 0.4).secondsLeft(at: start) == nil)
+    }
+
+    @Test func theBarAndTheTimeBesideItAgree() throws {
+        let playing = state { $0.positionMs = 60_000; $0.durationMs = 240_000; $0.isAdvancing = true; $0.speed = 1.5 }
+        for seconds in [0.0, 1, 17, 90, 500] {
+            let date = start.addingTimeInterval(seconds)
+            let bar = try #require(playing.progress).value(at: date)
+            #expect(abs(bar - Double(playing.position(at: date)) / 240_000) < 0.0001)
+        }
+        var paused = playing
+        paused.isAdvancing = false
+        #expect(paused.progress?.perSecond == 0)
+    }
+
     @Test("the position moves on by itself while playing, at the app's speed, up to the end")
     func position() {
         #expect(state().position(at: start) == 17_000)
@@ -35,9 +58,9 @@ struct PlayerClockTests {
     func live() {
         let live = state { $0.durationMs = -1 }
         #expect(live.position(at: start + 3_600) == 3_617_000)
-        #expect(live.fraction(at: start) == nil)
-        #expect(state { $0.durationMs = 0 }.fraction(at: start) == nil)
-        #expect(state { $0.positionMs = 130_500 }.fraction(at: start) == 0.5)
+        #expect(live.progress == nil)
+        #expect(state { $0.durationMs = 0 }.progress == nil)
+        #expect(state { $0.positionMs = 130_500 }.progress?.value(at: start) == 0.5)
     }
 
     @Test("times read as people write them", arguments: [

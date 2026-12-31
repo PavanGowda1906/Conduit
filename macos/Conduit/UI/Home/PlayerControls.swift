@@ -82,10 +82,11 @@ struct PlayerTimeline: View {
 
     private func bar(_ state: PlayerState) -> some View {
         let canDrag = state.canSeek && state.durationMs > 0
+        // With Reduce Motion nothing glides: it takes a step with each second shown.
+        let run = motion.allowsContinuousAnimation ? state.progress : state.progress.map { ProgressRun(value: $0.value(at: now)) }
         return GeometryReader { proxy in
             PixelSquigglyProgress(
-                isPlaying: media.isPlaying, trackColor: ink.track, playedColor: ink.played,
-                progressAt: { [drag] in drag ?? state.fraction(at: $0) },
+                isPlaying: media.isPlaying, progress: drag.map { ProgressRun(value: $0) } ?? run, trackColor: ink.track, playedColor: ink.played,
                 isThumbLarge: hovering && canDrag || drag != nil
             )
             .frame(maxHeight: .infinity)

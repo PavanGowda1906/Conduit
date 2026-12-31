@@ -13,9 +13,6 @@ import SwiftUI
 /// tonal fill, opacity) are critically damped. With Reduce Motion on, spatial tokens fall back
 /// to their critically damped variant so nothing bounces.
 public enum PixelMotion {
-    /// Continuous `TimelineView(.animation)` loops (squiggle, wave) redraw at most 30 times a
-    /// second instead of every display refresh (HANDOFF Task 12): 120 Hz panels halve to a quarter.
-    public static let timelineMinimumInterval: Double = MotionMath.timelineMinimumInterval
     public static var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
@@ -327,62 +324,5 @@ public enum PixelPanelMotion {
         t = CATransform3DScale(t, scale, scale, 1)
         t = CATransform3DTranslate(t, -d.x, -d.y, 0)
         return t
-    }
-}
-
-// MARK: - Wall-clock helpers for continuous animation
-
-public enum PixelWallClock {
-    /// Critically damped approach from `from` to `to`, evaluated purely from elapsed seconds.
-    /// `x(t) = to + (from - to) * (1 + w t) e^(-w t)`, `w = sqrt(k)` for the given effects token.
-    public static func criticallyDamped(
-        from: Double,
-        to: Double,
-        elapsed: TimeInterval,
-        token: MotionSpringToken = MotionTokens.slowEffects
-    ) -> Double {
-        guard elapsed > 0 else { return from }
-        let w = (token.stiffness / token.mass).squareRoot()
-        let wt = w * elapsed
-        return to + (from - to) * (1 + wt) * exp(-wt)
-    }
-}
-
-/// Small status dot that breathes while `isPulsing`. The pulse is computed from wall-clock time
-/// inside a `TimelineView(.animation)`, which pauses when the window is hidden or Reduce Motion is on.
-public struct PixelPulseDot: View {
-    @Environment(\.pixelMotion) private var motion
-    public let color: Color
-    public var size: CGFloat
-    public var isPulsing: Bool
-
-    public init(color: Color, size: CGFloat = 8, isPulsing: Bool) {
-        self.color = color
-        self.size = size
-        self.isPulsing = isPulsing
-    }
-
-    public var body: some View {
-        let running = isPulsing && motion.allowsContinuousAnimation
-        TimelineView(.animation(minimumInterval: PixelMotion.timelineMinimumInterval, paused: !running)) { timeline in
-            Canvas { context, canvasSize in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                // 1.4 s breathing cycle; static ring when not running.
-                let wave = running ? (sin(t * 2 * .pi / 1.4) + 1) / 2 : 0
-                let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
-                let halo = size / 2 + CGFloat(wave) * size * 0.45
-                if running {
-                    let haloRect = CGRect(x: center.x - halo, y: center.y - halo, width: halo * 2, height: halo * 2)
-                    context.fill(Path(ellipseIn: haloRect), with: .color(color.opacity(0.35 * (1 - wave))))
-                }
-                let r = size / 2
-                context.fill(
-                    Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: size, height: size)),
-                    with: .color(color)
-                )
-            }
-        }
-        .frame(width: size * 2, height: size * 2)
-        .accessibilityHidden(true)
     }
 }

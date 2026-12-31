@@ -48,11 +48,6 @@ public struct PlayerState: Equatable, Sendable {
         return max(durationMs > 0 ? min(ms, durationMs) : ms, 0)
     }
 
-    /// 0...1; nil without a known length.
-    public func fraction(at date: Date) -> Double? {
-        durationMs > 0 ? Double(position(at: date)) / Double(durationMs) : nil
-    }
-
     /// When the shown second changes next; nil while the position stands still.
     public func nextSecond(after date: Date) -> Date? {
         guard isAdvancing, speed > 0, durationMs <= 0 || position(at: date) < durationMs else { return nil }
@@ -67,6 +62,40 @@ public struct PlayerState: Equatable, Sendable {
         let now = position(at: date)
         let target = max(now + seconds * 1000, 0)
         return durationMs > 0 && seconds > 0 ? max(min(target, durationMs - 1000), now) : target
+    }
+}
+
+/// A progress that goes on evenly by itself until it is full.
+public struct ProgressRun: Equatable, Sendable {
+    /// 0...1 at `since`.
+    public var value: Double
+    public var perSecond: Double
+    public var since: Date
+
+    public init(value: Double, perSecond: Double = 0, since: Date = .distantPast) {
+        self.value = value
+        self.perSecond = perSecond
+        self.since = since
+    }
+
+    public func value(at date: Date) -> Double {
+        let gone = perSecond > 0 ? max(date.timeIntervalSince(since), 0) * perSecond : 0
+        return min(max(value + gone, 0), 1)
+    }
+
+    /// Seconds until it is full; nil while it stands still.
+    public func secondsLeft(at date: Date) -> TimeInterval? {
+        let now = value(at: date)
+        return perSecond > 0 && now < 1 ? (1 - now) / perSecond : nil
+    }
+}
+
+extension PlayerState {
+    /// Nil without a known length.
+    public var progress: ProgressRun? {
+        guard durationMs > 0 else { return nil }
+        let length = Double(durationMs)
+        return ProgressRun(value: Double(positionMs) / length, perSecond: isAdvancing ? speed * 1000 / length : 0, since: receivedAt)
     }
 }
 

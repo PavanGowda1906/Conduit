@@ -2134,6 +2134,20 @@ The user's wish: "no one remembers the whole number". "Call a number" on the Mac
   **Not tried:** any real phone, thousands of contacts, the contacts apps of Samsung, Xiaomi, vivo and other brands, the arrow keys and Return in the Mac's window.
 - **adbd on Android 17 writes every shell command into the phone's own log,** so also the number of a call that is started from the computer. Other apps can't read that log. Names never go over adb.
 
+### 10.7zb The Mac app used half a core while music played (2026-12-31)
+
+- **Seen by the user as heat.** The running app (Release, Home open): 40 to 50 % of a core while the phone played something, 2 % when paused, same window. The wavy player line was a
+  `TimelineView(.animation)` at 30 steps a second, and on macOS each step made SwiftUI lay out the whole window (`sample`: `NSHostingView.layout` in every frame).
+- **Now** `PixelLayerMotion.swift` draws the line once and Core Animation moves it (as `AmbientBackground` did already); SwiftUI only writes the time beside it. The pulsing dot of "Connecting…" had the same fault and
+  is done the same way. Real Home page with made-up music in a debug build, 5 s each: old line 101 % of a core, new line 5 %. Small differences: the wave's left end is cut straight, and the knob rests on the middle line.
+- **A fault of the first version, found by the user:** the bar stood still until the pointer came near. It got its position as a closure, which looks unchanged to SwiftUI while time goes by, so nothing was updated after the first second.
+  Now `ProgressRun` (a value: where, how fast, since when) is handed over once and the layer glides to the end of the track by itself. Watched second by second in the real `PlayerTimeline`, in an invisible window without a
+  pointer: playing, paused, sought, double speed, hidden and back, end of the track, next track, Reduce Motion.
+- **Guard:** `scripts/tests/test_mac_motion.py` refuses `TimelineView(.animation`, `repeatForever` and the like in the Mac app. Slow timelines (a clock) are fine.
+- **Less heat while building:** `build-rust-ffi.sh` leaves the library alone while the code, the tools and the results are the same (`macos/Libs/.built-from`): 0.8 s instead of a whole release build at every install.
+- **The finished app** (Release, the user's own music, Home open, Mirror running): 3.6 to 4.2 % of a core, against 40 to 50 % before (the first version: 5.0 to 5.6 %). 2 to 3 % without music. The user finds the line good.
+- **Not looked into:** the window server stayed at about 50 % of a core with and without music (Mirror open, two screens), and the same line on Linux and in the phone app.
+
 ## 11. Probes and tooling reference
 
 **`scripts/probes/perf-baseline.sh`** (not read-only: it sends key events, launches the app and resets `gfxinfo`; results in `scripts/probes/results/perf-<timestamp>/`)
@@ -2175,7 +2189,9 @@ phone keeps one control session).
 ## 12. Exact next steps, in order
 
 **Current track (2026-12-31):** `docs/design/2026-12-31-what-comes-next-plan.md`: every Apple Continuity feature against Conduit, what only
-Android makes possible, the order to build in, what needs the user's yes, and what adb may do on Android 9 to 17. First in it: "Continue here".
+Android makes possible, the order to build in, what adb may do on Android 9 to 17, and since the evening also speed, polish, testing and the way to a release.
+"Continue here" is done. Its features (tables B and C) are approved; everything marked *new* is not. Building is paused on the user's word (their Mac ran hot).
+Proposed first: the wavy music line on the Mac's Home (section 10 there: 25 to 45 % of a core, 0.75 % on 2026-12-05).
 
 Before that (2026-12-24): `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. Phases 0-2 are done (10.7j, 10.7k);
 then came Phase 3, link drops and Mirror recovery, which the user put before the notification bugs of step 1.

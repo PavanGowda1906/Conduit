@@ -380,10 +380,6 @@ import Testing
         stamp.invalidate()
         #expect(stamp.isStale(for: key))
     }
-
-    @Test func timelinesRedrawAtMostThirtyTimesASecond() {
-        #expect(abs(MotionMath.timelineMinimumInterval - 1.0 / 30.0) < 1e-12)
-    }
 }
 
 // MARK: - Task 11 / R-44 / R-05 change routing

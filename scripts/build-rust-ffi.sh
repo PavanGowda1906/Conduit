@@ -31,6 +31,24 @@ else
 fi
 
 cd "$ROOT"
+LIBS="$ROOT/macos/Libs"
+GEN_SWIFT="$ROOT/macos/Conduit/Generated"
+GEN_C="$ROOT/macos/ConduitFFI"
+
+# Nothing is built again while the code, the tools and the results are the same: it is minutes of full load.
+STAMP="$LIBS/.built-from"
+OUTPUTS=("$LIBS/libconduit_ffi.a" "$GEN_SWIFT/conduit_ffi.swift" "$GEN_C/conduit_ffiFFI.h" "$GEN_C/module.modulemap")
+stamp() {
+  echo "$PROFILE ${TARGETS[*]} macOS $MACOSX_DEPLOYMENT_TARGET ${RUSTFLAGS:-} $(rustc -V)"
+  find crates Cargo.toml Cargo.lock scripts/build-rust-ffi.sh -type f ! -name .DS_Store -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
+  shasum -a 256 "${OUTPUTS[@]}"
+}
+if [ -f "$STAMP" ] && [ "$(stamp 2>/dev/null)" = "$(cat "$STAMP")" ]; then
+  echo "OK: $LIBS/libconduit_ffi.a is up to date"
+  exit 0
+fi
+rm -f "$STAMP"
+
 for t in "${TARGETS[@]}"; do
   rustup target list --installed | grep -qx "$t" || rustup target add "$t"
   if [ "$PROFILE" = release ]; then
@@ -40,9 +58,6 @@ for t in "${TARGETS[@]}"; do
   fi
 done
 
-LIBS="$ROOT/macos/Libs"
-GEN_SWIFT="$ROOT/macos/Conduit/Generated"
-GEN_C="$ROOT/macos/ConduitFFI"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$LIBS" "$GEN_SWIFT" "$GEN_C"
@@ -60,5 +75,6 @@ cp "$TMP/conduit_ffi.swift" "$GEN_SWIFT/conduit_ffi.swift"
 cp "$TMP/conduit_ffiFFI.h" "$GEN_C/conduit_ffiFFI.h"
 cp "$TMP/conduit_ffiFFI.modulemap" "$GEN_C/module.modulemap"
 
+stamp > "$STAMP"
 echo "OK: $LIBS/libconduit_ffi.a"
 lipo -info "$LIBS/libconduit_ffi.a"

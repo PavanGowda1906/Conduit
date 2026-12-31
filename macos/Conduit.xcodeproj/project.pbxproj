@@ -70,6 +70,7 @@
 		2D354E48C34E2DBE026E007A /* ScrcpyWindowLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C691D9A2AC628F2DF69873A /* ScrcpyWindowLocator.swift */; };
 		2F25E6852EB92993DDA1D4CA /* CallButtons.swift in Sources */ = {isa = PBXBuildFile; fileRef = B632D971ABCCCCB0381A5EE4 /* CallButtons.swift */; };
 		2F587E7EBF4D537DBB55DF66 /* KeychainItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = D53C6C15E2528B268C63D262 /* KeychainItems.swift */; };
+		2F81C8BFD917CAB28AE74F00 /* PixelLayerMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = F38B9FDD4A5EA198FE06079E /* PixelLayerMotion.swift */; };
 		2F897B2B5060CAC8FA2BCEF2 /* PhoneSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC47A396047EFC4EEE140EE7 /* PhoneSetup.swift */; };
 		2FFFFE3C886902327A373AAC /* AppDrawerCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC18219149508EB45178C240 /* AppDrawerCore.swift */; };
 		3169E4040E7719F3EEB95B53 /* PhoneSystemControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0759332C301A1C2FF4E325EF /* PhoneSystemControls.swift */; };
@@ -677,6 +678,7 @@
 		F0ABDF62C0E57A2F4C23B12A /* AppDetailsText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDetailsText.swift; sourceTree = "<group>"; };
 		F28AEDF584F09A5A6206F49E /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 		F2C1E879D96C5BE21F09EE9A /* PhoneMaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMaker.swift; sourceTree = "<group>"; };
+		F38B9FDD4A5EA198FE06079E /* PixelLayerMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelLayerMotion.swift; sourceTree = "<group>"; };
 		F42F5269F0184D711CD18C00 /* RemotePcScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemotePcScreen.swift; sourceTree = "<group>"; };
 		F52E9C5605CF4FC086ECE81D /* LiveTouch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTouch.swift; sourceTree = "<group>"; };
 		F5D50CDFF1A44573B6B132AD /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
@@ -720,6 +722,7 @@
 				DA87EC57AC4117FF53140682 /* PixelComponents.swift */,
 				19985EBB245A49D600216668 /* PixelFocus.swift */,
 				13A37C0E11FF2EA79636CB6A /* PixelIcon.swift */,
+				F38B9FDD4A5EA198FE06079E /* PixelLayerMotion.swift */,
 				E61B4EE2E18B9FDF0FB5B367 /* PixelMotion.swift */,
 				F09CFEE1CF8C5DC3C496F763 /* PixelPalette.swift */,
 				7582986F1583298BBEF2292B /* PixelSurface.swift */,
@@ -1511,6 +1514,7 @@
 				0257F0274344C3A32E87B765 /* PixelFloatingNavPill.swift in Sources */,
 				F0E3643A955AE4D8BAD5365E /* PixelFocus.swift in Sources */,
 				477B4342E57E62B09C78ADC4 /* PixelIcon.swift in Sources */,
+				2F81C8BFD917CAB28AE74F00 /* PixelLayerMotion.swift in Sources */,
 				9383CC7ABD1839F8F50FA360 /* PixelMotion.swift in Sources */,
 				909748C1FA14CDD571D85133 /* PixelPalette.swift in Sources */,
 				E3044EFC27EE505E50E69D2D /* PixelSurface.swift in Sources */,
