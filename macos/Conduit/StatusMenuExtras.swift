@@ -10,6 +10,7 @@ final class StatusMenuExtras: NSObject {
     private lazy var stopControlItem = item("Stop remote control", #selector(stopControl))
     private lazy var stopRecordingItem = item("● Stop screen recording", #selector(stopRecording))
     private lazy var stopCameraRecordingItem = item("", #selector(stopCameraRecording))
+    private lazy var stopCallRecordingItem = item("", #selector(stopCallRecording))
     private let callItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private lazy var answerItem = item("Answer call", #selector(answerCall))
     private lazy var muteItem = item("", #selector(muteCall))
@@ -26,7 +27,7 @@ final class StatusMenuExtras: NSObject {
 
     /// Under the status line.
     var liveItems: [NSMenuItem] {
-        [controlledItem, stopControlItem, stopRecordingItem, stopCameraRecordingItem, callItem, answerItem, muteItem, endItem]
+        [controlledItem, stopControlItem, stopRecordingItem, stopCameraRecordingItem, callItem, stopCallRecordingItem, answerItem, muteItem, endItem]
     }
 
     func refresh() {
@@ -42,7 +43,9 @@ final class StatusMenuExtras: NSObject {
         stopCameraRecordingItem.isHidden = camera.phase != .recording
 
         let call = CallMenu(env.tunnel.state == .active && CallMenu.isWanted() ? env.telemetry.call : nil, caller: env.caller,
-                            buttons: env.telemetry.callControls.map(CallButtons.init))
+                            buttons: env.callSound.sound.buttons(env.telemetry.callControls.map(CallButtons.init)))
+        stopCallRecordingItem.title = "● Stop call recording"
+        stopCallRecordingItem.isHidden = !env.callSound.sound.isRecording
         for (item, title) in [(callItem, call.title), (answerItem, call.answer), (muteItem, call.mute), (endItem, call.end)] {
             item.title = title ?? ""
             item.isHidden = title == nil
@@ -78,8 +81,10 @@ final class StatusMenuExtras: NSObject {
     @objc private func answerCall() { environment.telemetry.answerCall() }
     @objc private func muteCall() {
         guard let controls = environment.telemetry.callControls else { return }
-        environment.telemetry.callCommand(.mute(on: !controls.isMuted))
+        let here = environment.callSound
+        here.mute(here.sound.place == .phone ? !controls.isMuted : !here.sound.isMuted)
     }
+    @objc private func stopCallRecording() { environment.callSound.stopRecording() }
     @objc private func endCall() { environment.telemetry.endCall() }
     @objc private func usePhone(_ sender: NSMenuItem) {
         guard let peerId = sender.representedObject as? String else { return }

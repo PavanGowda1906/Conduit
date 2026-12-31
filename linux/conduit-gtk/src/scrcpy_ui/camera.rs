@@ -656,6 +656,32 @@ pub fn pick_file(dir: &Path, format: RecordFormat) -> Result<PathBuf, String> {
 /// The same; a recording of the phone's screen is called `Conduit-Screen-<time>.<ext>`.
 pub fn pick_named(dir: &Path, format: RecordFormat, camera: bool) -> Result<PathBuf, String> {
     let named = |n: &str| if camera { n.to_owned() } else { n.replacen("Camera", "Screen", 1) };
+    let now = ready(dir)?;
+    let path = cam::file_name(&now, format, |n| dir.join(named(n)).exists())
+        .map(|n| dir.join(named(&n)))
+        .ok_or_else(|| no_name(dir))?;
+    if !conduit_scrcpy::command::is_valid_record_path(&path) {
+        return Err("This folder's name can't be used for a recording. Choose another folder.".into());
+    }
+    Ok(path)
+}
+
+/// The sound of a call: `Conduit-Call-<time>.<ext>`.
+pub fn pick_call(dir: &Path, ext: &str) -> Result<PathBuf, String> {
+    let name = cam::base_name(&ready(dir)?).replacen("Camera", "Call", 1);
+    std::iter::once(format!("{name}.{ext}"))
+        .chain((2..=99).map(|n| format!("{name}-{n}.{ext}")))
+        .map(|n| dir.join(n))
+        .find(|p| !p.exists())
+        .ok_or_else(|| no_name(dir))
+}
+
+fn no_name(dir: &Path) -> String {
+    format!("Could not pick a new file name in {}.", prefs::display_path(dir))
+}
+
+/// The folder is there now, and the time for a name.
+fn ready(dir: &Path) -> Result<CivilTime, String> {
     if dir.exists() && !dir.is_dir() {
         return Err(format!("{} is a file, not a folder.", prefs::display_path(dir)));
     }
@@ -664,14 +690,7 @@ pub fn pick_named(dir: &Path, format: RecordFormat, camera: bool) -> Result<Path
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    let now = CivilTime::now_local().ok_or("Could not read the local time.")?;
-    let path = cam::file_name(&now, format, |n| dir.join(named(n)).exists())
-        .map(|n| dir.join(named(&n)))
-        .ok_or_else(|| format!("Could not pick a new file name in {}.", prefs::display_path(dir)))?;
-    if !conduit_scrcpy::command::is_valid_record_path(&path) {
-        return Err("This folder's name can't be used for a recording. Choose another folder.".into());
-    }
-    Ok(path)
+    CivilTime::now_local().ok_or_else(|| "Could not read the local time.".into())
 }
 
 #[cfg(test)]

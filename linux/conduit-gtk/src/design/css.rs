@@ -910,6 +910,11 @@ button.px-link:disabled { color: @cg_outline; opacity: 1; }
 
 .px-tiles, .px-tiles > flowboxchild { padding: 0; margin: 0; background: none; }
 
+/* A choice of a few, beside pills. */
+dropdown.px-choice > button { min-height: 34px; padding: 0 12px 0 14px; border-radius: 999px; border: none; background-image: none; box-shadow: none; background-color: @cg_tile; color: @cg_ink; font-size: 13px; font-weight: 500; }
+dropdown.px-choice > button:hover { background-color: @cg_raised; }
+dropdown.px-choice > button:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: 2px; }
+
 /* Activity: one line each, open ones as cards. */
 .px-entry { padding: 9px 14px; border-radius: 14px; background-color: @cg_tile; color: @cg_ink; }
 .px-entry.px-open { padding: 14px; border-radius: 20px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; }

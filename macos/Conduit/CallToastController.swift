@@ -17,9 +17,10 @@ final class CallToastController {
     func update() {
         let env = environment
         let call = env.tunnel.state == .active ? env.telemetry.call : nil
-        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName, caller: env.caller) : nil
+        let isHeardHere = env.callSound.sound.isActive
+        let popup = CallMenu.isWanted() ? CallPopup(call, phone: env.phoneName, caller: env.caller, isHeardHere: isHeardHere) : nil
         env.notifications.callIsShown = popup != nil
-        switch keeper.update(popup, isLive: call != nil) {
+        switch keeper.update(popup, isLive: call != nil, isHeardHere: isHeardHere) {
         case .none: break
         case .hide: hide()
         case .show(let popup): show(popup)
@@ -38,7 +39,7 @@ final class CallToastController {
         hide()
         let telemetry = environment.telemetry
         let model = CallPanelModel(popup)
-        let panel = CallPanel(model, actions: .init(
+        let panel = CallPanel(model, here: environment.callSound, actions: .init(
             answer: { [weak self] in self?.panel?.wait { telemetry.answerCall(done: $0) } },
             end: { [weak self] in self?.panel?.wait { telemetry.endCall(done: $0) } },
             allowMore: { [weak self] in self?.allowMore() },
@@ -72,12 +73,12 @@ final class CallPanel: ConduitToastPanel {
     private static let margin: CGFloat = 14
     private static let slide = CGVector(dx: 0, dy: 14)
 
-    init(_ model: CallPanelModel, actions: CallPanelView.Actions) {
+    init(_ model: CallPanelModel, here: CallSoundController, actions: CallPanelView.Actions) {
         self.model = model
         PixelFonts.registerIfNeeded()
         super.init(contentRect: NSRect(x: 0, y: 0, width: ToastMetrics.width, height: 100))
         appearance = PixelThemeStore.shared.nsAppearance
-        show(card: CallPanelView(model: model, actions: actions))
+        show(card: CallPanelView(model: model, here: here, actions: actions))
         place = { [weak self] in
             guard let self else { return }
             self.move(to: self.target)
@@ -132,10 +133,11 @@ final class CallPanel: ConduitToastPanel {
 }
 
 private extension CallPopup {
-    init?(_ call: CallInfo?, phone: String?, caller: String?) {
+    init?(_ call: CallInfo?, phone: String?, caller: String?, isHeardHere: Bool) {
         guard let call else { return nil }
         self.init(phase: .init(call.phase), isIncoming: call.isIncoming, canControl: call.canControl,
-                  isShared: call.supported && call.permissionGranted && call.enabled, phone: phone, caller: caller)
+                  isShared: call.supported && call.permissionGranted && call.enabled, phone: phone, caller: caller,
+                  isHeardHere: isHeardHere)
     }
 }
 

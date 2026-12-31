@@ -419,6 +419,7 @@ impl Controller {
             CallView::Ringing { incoming, can_control } => TrayCall::Ringing { incoming, can_control },
             CallView::Ongoing { can_control, .. } => TrayCall::Ongoing { can_control },
         };
+        status.records_call = f.calls.sound.standing().is_recording();
         status.caller = f.calls.card().and_then(|c| c.caller);
         status.controlled = f.remote_pc.is_controlling();
         status.screen_recording = crate::mirror::is_recording_screen();
@@ -487,6 +488,7 @@ impl Controller {
             }
             TrayCommand::AnswerCall => crate::features::start(&self.ctx).calls.answer(),
             TrayCommand::EndCall => crate::features::start(&self.ctx).calls.end(),
+            TrayCommand::StopCallRecording => crate::features::start(&self.ctx).calls.sound.stop_recording(None),
             TrayCommand::StopRemoteControl => crate::features::start(&self.ctx).remote_pc.stop_here(),
             TrayCommand::Switch(key) => ui::phones::switch_by_key(&self.ctx, key),
             TrayCommand::AddPhone => {
@@ -520,6 +522,7 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
         recording_line: None,
         ringing: d.is_ringing(),
         call: TrayCall::None,
+        records_call: false,
         others: ui::phones::tray_entries(d),
         wireless_off: d.phone_lan.as_ref().is_some_and(|l| !l.wireless_enabled),
         mode: session::mode_to_setting(d.transport_mode),

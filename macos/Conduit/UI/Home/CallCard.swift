@@ -6,6 +6,7 @@ struct CallCard: View {
     @Environment(\.pixelPalette) private var palette
     @EnvironmentObject private var env: AppEnvironment
     let call: CallInfo
+    @ObservedObject var here: CallSoundController
     @State private var status: ToastStatus?
 
     private var rings: Bool { call.phase == .ringing && call.isIncoming }
@@ -29,7 +30,8 @@ struct CallCard: View {
                             .foregroundStyle(palette.onSurface)
                             .lineLimit(1)
                         if call.phase == .offHook, let started = env.telemetry.callStarted {
-                            CallTimeLine(started: started, buttons: buttons, detail: call.canControl ? env.phoneName ?? "your phone" : "End it on the phone")
+                            CallTimeLine(started: started, buttons: buttons, detail: call.canControl ? env.phoneName ?? "your phone" : "End it on the phone",
+                                         sound: here.sound)
                         } else {
                             let todo = call.canControl ? (rings ? "Answer or decline it here" : "End it here or on the phone") : "Take it on the phone"
                             Text(env.caller == nil ? todo : "\(state) · \(todo)")
@@ -48,9 +50,10 @@ struct CallCard: View {
                     }
                 }
                 if call.phase == .offHook, let buttons {
-                    CallButtonRow(buttons: buttons, run: { env.telemetry.callCommand($0) }, allowMore: allowMore)
+                    CallButtonRow(buttons: here.sound.buttons(buttons) ?? buttons, run: here.runs { env.telemetry.callCommand($0) }, allowMore: allowMore)
                         .frame(maxWidth: 520)
                 }
+                if call.phase == .offHook || here.sound.isActive { CallSoundRow(here: here).frame(maxWidth: 520, alignment: .leading) }
                 if let status { ToastStatusLine(status: status) }
             }
         }

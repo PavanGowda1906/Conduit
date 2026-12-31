@@ -48,8 +48,10 @@ public struct CallPopup: Equatable, Sendable {
     public let isTalking: Bool
 
     /// Nil: nothing to show. `phone` is the phone's name, `caller` who is calling, if the phone's alert says so.
-    public init?(phase: CallMenu.Phase, isIncoming: Bool, canControl: Bool, isShared: Bool, phone: String?, caller: String? = nil) {
-        guard isShared, phase != .idle, isIncoming else { return nil }
+    /// `isHeardHere`: this Mac records the call or has its sound, which must show for a call made on the phone too.
+    public init?(phase: CallMenu.Phase, isIncoming: Bool, canControl: Bool, isShared: Bool, phone: String?, caller: String? = nil,
+                 isHeardHere: Bool = false) {
+        guard isShared, phase != .idle, isIncoming || isHeardHere else { return nil }
         let name = phone.flatMap { $0.isEmpty ? nil : $0 } ?? "your phone"
         isTalking = phase == .talking
         self.canControl = canControl
@@ -78,9 +80,14 @@ public struct CallPopupKeeper: Sendable {
 
     public init() {}
 
-    /// `isLive`: the phone is connected. A call the user closed stays closed when the connection blinks.
-    public mutating func update(_ popup: CallPopup?, isLive: Bool) -> Step {
-        guard isLive, let popup else {
+    /// `isLive`: the phone is connected. A call the user closed stays closed when the connection blinks. `isHeardHere`:
+    /// then it shows whatever happens.
+    public mutating func update(_ popup: CallPopup?, isLive: Bool, isHeardHere: Bool = false) -> Step {
+        if isHeardHere {
+            isClosed = false
+            if popup == nil { return .none }
+        }
+        guard isLive || isHeardHere, let popup else {
             if isLive { isClosed = false }
             defer { shown = nil }
             return shown == nil ? .none : .hide

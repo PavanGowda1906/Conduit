@@ -181,6 +181,8 @@ const INDEX: &[Entry] = &[
     entry(PC_MODE, "pc_right_click", "Right click", "mouse context menu back"),
     entry(NOTIFICATIONS, "floating_alerts", "Floating alerts", "notifications desktop toast popup"),
     entry(NOTIFICATIONS, "calls", "Call alerts", "incoming answer decline ringing"),
+    entry(NOTIFICATIONS, "call_sound", "Record calls, talk through this computer", "recording calls voice hands-free folder where saved turn off disable"),
+    entry(NOTIFICATIONS, "call_devices", "Sound of calls on this computer", "microphone speaker headphones headset input output device choose"),
     entry(NOTIFICATIONS, "hide_sensitive_apps", "Hide sensitive apps", "bank wallet authenticator privacy redact"),
     entry(NOTIFICATIONS, "screenshot_popups", "Screenshot popups", "preview picture"),
     entry(NOTIFICATIONS, "muted_apps", "Muted apps", "silence quiet block"),

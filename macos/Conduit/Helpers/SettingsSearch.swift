@@ -33,6 +33,8 @@ public enum SettingsSearch {
         entry(.phone, fold: .details, "Details", "peer id key address lan ip adb protocol"),
         entry(.alerts, "Floating alerts", "notifications toasts pop-up popup banner"),
         entry(.alerts, "Call alerts", "calls ringing answer decline end phone awareness"),
+        entry(.alerts, "Record calls, talk through this Mac", "recording calls voice hands-free folder where saved turn off disable"),
+        entry(.alerts, "Sound of calls on this Mac", "microphone speaker headphones earbuds bluetooth input output audio device routing choose"),
         entry(.alerts, "Hide sensitive apps", "privacy bank password authenticator redact"),
         entry(.files, "Shared clipboard", "auto-sync clipboard copy paste clips duplex"),
         entry(.files, "Photos and screenshots", "phone screenshots handoff camera pictures captures preview pop-up popup"),

@@ -1944,8 +1944,69 @@ Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outsid
 - **Dragging files out of the Files page ended the Mac app** (2026-12-30, onto a shelf app): macOS asks a file promise for its queue on a thread of its
   own (`com.apple.FileCoordination`), and a method that satisfies a main-actor requirement is main-actor in Swift 6. `Helpers/FilePromise.swift` is
   `nonisolated` throughout; `FilePromiseTests` asks it from another thread, and died on the old code in the same way.
-- **Open: recording a call.** The phone promises "Never shared: the sound of a call", and the other person is recorded too: the user has to decide. scrcpy's
-  `--audio-source=voice-call` was not tried on a real call. **Open: talking through the computer** would make it a Bluetooth hands-free set; not looked into.
+- Recording a call and talking through the computer: 10.7w.
+
+### 10.7w The sound of a call: recording it, talking through the Mac (user decision, 2026-12-30)
+
+- **The user decided:** recording may be built although it also takes the other person; it starts only on a click, says the first time that others may have to be
+  told, shows while it runs and ends with the call. The phone's text "Never shared: the sound of a call" became "goes there only while you record it or talk
+  through the computer".
+- **On the phone:** `linux/crates/conduit-mirror/call-helper` (`conduit-call.jar`, our own; `Shell.java` after scrcpy, Apache 2.0), run as the adb shell like the
+  mouse helper, one per call, sound over its standard input and output (`Wire.java`: kind, length, content; 48 kHz, one channel). Recording: `VOICE_CALL`, Android 11
+  and newer. Talking: the hidden `AudioManager.getCallUplinkInjectionAudioTrack` and `getCallDownlinkExtractionAudioRecord` (Android 13 and newer, if
+  `isPstnCallAudioInterceptable` says yes). `can` asks the phone; where it says no the button is hidden and Settings › Call alerts says why.
+- **The phone's own microphone is off only while the computer's sound arrives** (`Leash.java`): on again after 1.5 s without any, when the input ends, when the call
+  ends. Killed outright (adbd restarts), the next run turns it on (a note in `/data/local/tmp`). `trap '' HUP` before it: adbd hangs up on its programs when the
+  link breaks. If the user muted themselves on the Mac, a pause does not turn it on.
+- **What the phone's `VOICE_CALL` and `VOICE_UPLINK` hear is not what is fed in** (measured on the vivo): while the Mac has the call the file is mixed on the Mac.
+- **On the Mac:** `CallSoundController` (state), `CallSoundLink` (adb), `CallVoice` (one `AVAudioEngine` with voice processing: without it the other side hears
+  itself), `CallRecorder` (`Conduit-Call-….m4a` in the recordings folder), rules in `Helpers/CallSound.swift`. Needs `NSMicrophoneUsageDescription`.
+  Measured on the Mac's own speakers: microphone -35 dB without the processing, nothing left with it; all channels it gives are the same.
+- **While either runs the call panel can't be closed**, also for an outgoing call; Mute goes to the Mac's microphone; the speaker button is gone; the route is held.
+- **Toast panels jump instead of gliding while the displays are off** (`ConduitToastPanel.move`): macOS runs no window animation then, and the card stayed cut off.
+- **Tried:** the helper, treated roughly, on simulated Android 11 to 17 (9 and 10 say no); the Mac's own code against simulated 13 and 16. Real vivo call: the other
+  phone heard sounds fed in, also with the phone's microphone off, and then the user's voice through the Mac's microphone.
+  **Not tried:** any other real phone or brand; whether microphone-off lets fed sound through can't be asked of a phone. Internet calls (WhatsApp and so on) are not
+  calls to Android's phone app and don't show here.
+- **The recording is written in pieces of 2 s** (`AVAssetWriter.movieFragmentInterval`): `AVAudioFile` leaves a file nothing can open if the app dies before it is
+  closed. Killed in the middle, 16 of 17 s were there.
+- **One switch for both** (asked for by the user, 2026-12-31, who left the default open): Settings › "Record calls, talk through this Mac" (`conduit.calls.sound`). On by
+  default was our choice: neither starts without a click, and a feature that is off is not found. Off: no buttons, the phone is not asked what it allows, and what runs ends at once (the call goes on at the
+  phone, muted if it was muted here; the recording is saved). Showing calls at all is "Call alerts"; without it this one does nothing.
+- **Microphone and speaker of calls** (`CallDevices`, `Helpers/SoundDevices.swift`, menus in `CallDeviceMenus.swift`; in the call and in Settings): kept by Core
+  Audio's UID, default "Same as macOS"; one that is gone leaves the call with macOS's and is used again when it is back. No Developer ID or driver is needed.
+  Learned on this Mac:
+  - The voice processing takes two unrelated devices (`kAudioOutputUnitProperty_CurrentDevice`, element 1 the microphone, 0 the speakers), but no aggregate:
+    those are not listed.
+  - Both ends need the same client rate, else -10875. A Bluetooth microphone changes to 16 kHz only after it was opened, so the rate is fixed at 48 kHz.
+  - macOS stops the engine once, about a second after it was given a device. Starting the same one again is right; a new one is the next such change, and so on.
+  - While it runs every speaker has an input as well (the echo reference), also in `AVCaptureDevice`'s list; `SoundDevice.isMicrophone` tells them apart.
+  - It removes everything the Mac plays from the microphone, whichever program plays it: a test sound from the Mac itself says nothing about a voice.
+  - A switch takes 1 to 2 s. Silence goes to the phone meanwhile (5 s at most), so that its own microphone stays off.
+- **FineTune** (`FineTune.swift`; the user has it): it takes every program's sound at the default speakers and mutes it elsewhere, so a call on another device was
+  silent. Conduit tells it the device (`finetune://set-device`), only while it runs and after a speaker was chosen in Conduit once. macOS also turned the call down by
+  about 23 dB, because it came out of "another program": `voiceProcessingOtherAudioDuckingConfiguration` (macOS 14).
+- **Tried for the devices:** the Mac's code in a simulated call, listened to at BlackHole by a separate program: every switch one start, the phone's microphone off
+  throughout, a device "unplugged" and back. Started with a real Bluetooth headset, with its microphone too, which gave only silence (probably in its case).
+  The user then switched devices in a real call (2026-12-31): works. **Not tried:** the new recorder in a real call, a voice through a Bluetooth microphone, echo with speakers other than the Mac's own, USB devices, without FineTune
+  running.
+- **On Linux the same** (2026-12-31): `conduit-mirror/src/call_sound.rs` (the wire, `CallLink`), `conduit-adb/src/call_helper.rs`, and in the app
+  `features/calls/sound/`: `rules.rs` (words and states, pure), `flow.rs` (who hears what), `engine.rs` (GStreamer: devices, echo, the file), `devices.rs`, `row.rs`.
+  `Conduit-Call-….ogg` (Opus, unbuffered: a crash loses the last second) in Videos › Conduit. The card on Home and the notification have the buttons.
+  Learned there:
+  - `webrtcdsp` finds the echo by the time each piece was played. With `do-timestamp` it took nothing away (-24 dB at the microphone, -18 dB sent); with times without
+    gaps (`Timeline`) -36 to -78 dB. Its `gain-control` makes the rest of an echo loud again, so it is off. A device's `Latency` message has to be answered.
+  - Its cost: in the first five seconds or so (also after another device was chosen) words said while the other person talks too can get lost, up to 2 s of them;
+    after that nothing. The same with noise suppression off or low, with headphones, and with both talking without a pause, which is the worst case.
+  - It is in `gst-plugins-bad`; without it the feature works, and the call says that the other person may hear themselves.
+  - Speakers count as open only once something was played: 100 ms of silence at the start, else opening takes 4 s.
+  - An echo for a test has to be made inside PipeWire (`filter-chain`): copied by a program it slips by a sample now and then, and nothing could remove it.
+- **Tried on Linux:** `linux/scripts/pretend-phone/{calls,callrecord}.py` on Fedora 44 (a pretend helper, a sound server of its own, loudness measured: both ways, mute, other
+  devices, unplugged, echo, a broken connection, quitting in the middle); by hand without `webrtcdsp`: the echo is heard (-28 dB) and the hint shows. The whole app
+  with the real helper in a call on simulated Android 16, the helper and `CallLink` alone also on 13.
+  **Not tried on Linux:** a real call or phone, a real microphone and speakers, Bluetooth, other distributions.
+- **Open:** the phone's other sound (Mirror, music) still plays where the computer plays. The Mac-like look on Linux asks for 17 px more than a 1120 px window has on Home
+  (also without a call).
 
 ### 10.8 Considered and rejected (do not re-propose)
 

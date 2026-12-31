@@ -57,6 +57,15 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case mirrorTrueMouse = "conduit.mirror.trueMouse"
     /// Calls as a panel, on Home and in the menu bar menu. On until switched off.
     case callAlerts = "conduit.calls.alerts"
+    /// Record and Talk on this Mac are offered during a call (`CallSound.isWanted`).
+    case callSound = "conduit.calls.sound"
+    /// The user has read what recording a call means (`CallSound.question`).
+    case callRecordingKnown = "conduit.calls.recordingKnown"
+    /// `SoundDevice.saved`: what calls on this Mac listen with and play on. Without them it is what macOS uses (`CallDevices`).
+    case callMicrophone = "conduit.calls.microphone"
+    case callSpeakers = "conduit.calls.speakers"
+    /// A speaker was chosen once, so FineTune keeps one for Conduit and has to hear of every change (`CallDevices.tellFineTune`).
+    case callSpeakersTold = "conduit.calls.speakersTold"
     /// The Mirror starts when Conduit opens. Bool, off by default (`MirrorWhenAppOpens`).
     case mirrorWhenAppOpens = "conduit.mirror.whenAppOpens"
     /// The Mirror starts when its page opens.

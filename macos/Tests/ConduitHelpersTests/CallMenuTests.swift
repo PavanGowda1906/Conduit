@@ -130,6 +130,22 @@ import Testing
         #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8") == "0:00 · Pixel 8")
     }
 
+    @Test func whatIsHeardHereShowsWhateverHappens() throws {
+        let made = { CallPopup(phase: .talking, isIncoming: false, canControl: true, isShared: true, phone: "Pixel 8", isHeardHere: $0) }
+        #expect(made(false) == nil, "a call made on the phone has its place on Home")
+        let popup = try #require(made(true))
+        var keeper = CallPopupKeeper()
+        #expect(keeper.update(popup, isLive: true) == .show(popup))
+        keeper.close()
+        #expect(keeper.update(popup, isLive: true) == .none, "closed by the user")
+        #expect(keeper.update(popup, isLive: true, isHeardHere: true) == .show(popup), "a microphone or a recording runs")
+        #expect(keeper.update(nil, isLive: false, isHeardHere: true) == .none, "the connection blinks: it stays")
+        #expect(keeper.update(popup, isLive: true, isHeardHere: true) == .none)
+        #expect(keeper.update(nil, isLive: true) == .hide)
+        let now = Date()
+        #expect(CallClock.line(since: now, now: now, buttons: nil, phone: "Pixel 8", isOnMac: true) == "0:00 · On this Mac · Pixel 8")
+    }
+
     @Test func onlyItsOwnClickAllowsIt() {
         #expect(CallHandover.setArguments(true, serial: "S1") == ["-s", "S1", "shell", "appops", "set", "com.conduit.companion", "MANAGE_ONGOING_CALLS", "allow"])
         #expect(CallHandover.setArguments(false, serial: "S1")?.last == "default")

@@ -18,6 +18,7 @@
 //! | [`MirrorSink`] | what a consumer implements: codec, size, packets, clipboard, display, end |
 //! | [`MirrorControl`] | input and commands with coalesced motion |
 //! | [`control`] | the messages on the wire |
+//! | [`call_sound`] | the sound of a running call, both ways |
 //! | [`keys`] | GDK keys to Android key codes and HID usages |
 //! | [`testing`] | a fake phone (feature `testing`) that streams a file |
 //!
@@ -27,12 +28,14 @@
 //! Hard rules honoured here (CLAUDE.md): every adb call goes through [`conduit_adb`] with `-s <serial>`;
 //! typed text, clipboard and key reports are zeroized and never logged; no `unwrap` outside tests.
 
+pub mod call_sound;
 pub mod control;
 mod demux;
 mod encoder;
 mod error;
 mod hid;
 mod install;
+mod jar;
 pub mod keys;
 mod media;
 mod options;

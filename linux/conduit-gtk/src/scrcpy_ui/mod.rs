@@ -31,6 +31,7 @@ pub mod wireless;
 
 use crate::client::HubEvent;
 use crate::embed::PanelNews;
+use crate::features::calls::sound as call_sound;
 use crate::features::phone_sound::{self, SoundUse};
 use crate::state::Changes;
 use crate::ui::Ctx;
@@ -66,6 +67,7 @@ pub fn get(ctx: &Ctx) -> Rc<Scrcpy> {
     SCRCPY.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&s)));
     s.install();
     s.changed.add(phone_sound::poke);
+    s.changed.add(call_sound::poke);
     s
 }
 
@@ -405,10 +407,10 @@ impl Scrcpy {
         }
     }
 
-    /// Anything streams from the phone: scrcpy's windows, Conduit's own Mirror, PC Mode and camera, and the
-    /// phone's sound.
+    /// Anything streams from the phone: scrcpy's windows, Conduit's own Mirror, PC Mode and camera, the
+    /// phone's sound, and a call's.
     pub fn anything_streams(&self) -> bool {
-        !self.running.borrow().is_empty() || crate::embed::activity().0 || phone_sound::activity().0
+        !self.running.borrow().is_empty() || crate::embed::activity().0 || phone_sound::activity().0 || call_sound::activity().0
     }
 
     /// The virtual display of `key`'s running scrcpy window.
@@ -537,8 +539,9 @@ impl Scrcpy {
         self.pcmode.stop();
         let embedded = crate::embed::leave_phone();
         let sound = phone_sound::leave_phone();
+        let call = call_sound::leave_phone();
         let lit = crate::mirror::panel_lit();
-        let nothing_embedded = embedded.is_none() && sound.is_none() && lit.is_none();
+        let nothing_embedded = embedded.is_none() && sound.is_none() && call.is_none() && lit.is_none();
         if serials.is_empty() && !pc_mode && bridge.is_none() && nothing_embedded {
             return None;
         }
@@ -556,6 +559,9 @@ impl Scrcpy {
             }
             if let Some(sound) = sound {
                 sound.await;
+            }
+            if let Some(call) = call {
+                call.await;
             }
             if let Some(lit) = lit {
                 lit.await;
@@ -642,8 +648,8 @@ impl Scrcpy {
     /// Route hold while any session streams over the bridge; activity for idle auto-disarm.
     pub(crate) fn sessions_changed(&self) {
         let embedded = crate::embed::activity();
-        let sound = phone_sound::activity();
-        let bridged = self.running.borrow().values().any(Serial::is_bridge) || embedded.1 || sound.1;
+        let (sound, call) = (phone_sound::activity(), call_sound::activity());
+        let bridged = self.running.borrow().values().any(Serial::is_bridge) || embedded.1 || sound.1 || call.1;
         self.ctx.hub.set_route_hold(bridged);
         self.wireless.scrcpy_activity(self.anything_streams());
         self.changed.emit();
@@ -796,9 +802,9 @@ impl Scrcpy {
         let bridge = quit::Bridge { adb: self.ctx.adb(), serial, client };
         let recordings = crate::mirror::finish_recordings();
         let embedded = crate::embed::stop_for_quit();
-        let sound = phone_sound::stop_for_quit();
+        let (sound, call) = (phone_sound::stop_for_quit(), call_sound::stop_for_quit());
         let stop = async move {
-            tokio::join!(recordings, embedded, sound);
+            tokio::join!(recordings, embedded, sound, call);
             if let Some(m) = manager {
                 m.stop_all().await;
             }

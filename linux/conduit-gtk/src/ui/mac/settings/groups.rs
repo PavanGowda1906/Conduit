@@ -360,6 +360,7 @@ fn notifications(ctx: &Ctx, col: &gtk::Box) {
     let calls = crate::features::calls::call_alerts_row(ctx);
     calls.set_widget_name("calls");
     list.append(&calls);
+    shared::call_sound_rows(ctx, &list);
     list.append(&shared::screenshot_row(ctx, s.screenshot_popups));
     needs(ctx, &list, &["Notifications"]);
     p.add(&list);

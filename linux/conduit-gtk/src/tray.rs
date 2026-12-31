@@ -39,6 +39,7 @@ pub enum TrayCommand {
     StopScreenRecording,
     AnswerCall,
     EndCall,
+    StopCallRecording,
     /// The phone controls this computer, or sees its screen: end that.
     StopRemoteControl,
     /// Switch to the phone with this [`phone_key`].
@@ -103,6 +104,8 @@ pub struct TrayStatus {
     /// The phone is ringing ("Ring phone"): the Ring entry reads "Stop ringing".
     pub ringing: bool,
     pub call: TrayCall,
+    /// The call is being recorded.
+    pub records_call: bool,
     /// Who is on the phone, if its own alert says so and it may be shown.
     pub caller: Option<String>,
     /// The phone controls this computer, or sees its screen.
@@ -220,6 +223,9 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
         }
         TrayCall::Ongoing { can_control } => {
             rows.push(row(&format!("On a call{who}"), None, false));
+            if s.records_call {
+                rows.push(row("Stop call recording", Some(TrayCommand::StopCallRecording), true));
+            }
             if can_control {
                 rows.push(row("End call", Some(TrayCommand::EndCall), true));
             }
@@ -298,6 +304,7 @@ pub fn row_icon(command: Option<TrayCommand>, connected: bool) -> &'static str {
         }
         Some(TrayCommand::AnswerCall) => "call-start-symbolic",
         Some(TrayCommand::EndCall) => "call-stop-symbolic",
+        Some(TrayCommand::StopCallRecording) => "media-playback-stop-symbolic",
         Some(TrayCommand::StopRemoteControl) => "process-stop-symbolic",
         Some(TrayCommand::Switch(_)) => "phone-symbolic",
         Some(TrayCommand::AddPhone) => "list-add-symbolic",
@@ -655,6 +662,9 @@ mod tests {
         let rows = menu_rows(&ongoing);
         assert_eq!(rows[1].label, "On a call");
         assert!(rows.iter().all(|r| r.command != Some(TrayCommand::EndCall)), "no End without control");
+        assert!(rows.iter().all(|r| r.command != Some(TrayCommand::StopCallRecording)));
+        let rows = menu_rows(&TrayStatus { records_call: true, ..ongoing });
+        assert!(rows.iter().any(|r| r.enabled && r.command == Some(TrayCommand::StopCallRecording)));
         assert_eq!(menu_rows(&base)[1].command, Some(TrayCommand::Open));
     }
 

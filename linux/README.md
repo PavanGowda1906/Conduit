@@ -52,7 +52,7 @@ makepkg -si
 This builds the `conduit-git` package from the `main` branch. It installs `/usr/bin/conduit`, the desktop entry,
 the AppStream metadata and the icons. Runtime dependencies: `gtk4 libadwaita android-tools scrcpy wl-clipboard
 fuse3`, and for video inside the app `gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad-libs gst-libav
-gst-plugin-gtk4 gst-plugin-va`. Optional: `xclip` (X11 clipboard), `v4l2loopback-dkms` (webcam), `gnome-keyring` or `kwallet` (secret
+gst-plugin-gtk4 gst-plugin-va`. Optional: `gst-plugins-bad` (no echo in calls), `xclip` (X11 clipboard), `v4l2loopback-dkms` (webcam), `gnome-keyring` or `kwallet` (secret
 store), `swaync` or `mako` (notifications on Hyprland and Sway).
 
 ### Vendored crates (Fedora and Debian)
@@ -263,6 +263,22 @@ and Sway. On GNOME and KDE they go through the desktop's own remote control, wit
 turn on "Let this phone control this computer", the desktop asks once, for the pointer, the keyboard and the screen
 together. Turning it off takes that back. Only a desktop without such a portal needs a writable `/dev/uinput` or ydotool.
 
+## Calls
+
+While you are in a call, its card on Home and its notification have more than *End*, as far as the phone allows it:
+
+- **Talk on this computer** takes the call to this computer's microphone and speakers, and *Back to phone* returns it.
+  The phone's own microphone is off only while this computer's really arrives there. It needs Android 13 or newer.
+- **Record** saves both sides to `Videos/Conduit/Conduit-Call-<time>.ogg`. The file is written as the call goes, so a
+  crash loses only its last moment. It needs Android 11 or newer. In many places you must tell the other person first.
+- **Microphone** and **Speaker** can be changed during the call, and in Settings before it. One that is unplugged is
+  used again when it is back.
+
+Both need the cable or *Screen over Wi-Fi*: a small helper of Conduit's own runs on the phone through adb for as long
+as the call uses it (`linux/crates/conduit-mirror/call-helper`), installs nothing and removes itself. The other
+person's echo is taken out by GStreamer's `webrtcdsp`; without it (Arch: `gst-plugins-bad`) use headphones. One switch
+in Settings, *Record calls, talk through this computer*, turns all of this off.
+
 ## Mouse, games and controllers
 
 - **Game mode** (Ctrl+Alt+G, or the controller button in PC Mode's Quick Settings and beside the mirrored phone)
@@ -296,6 +312,7 @@ together. Turning it off takes that back. Only a desktop without such a portal n
 | `linux/scripts` | `run-linux.sh`, `test-linux.sh` |
 
 ```sh
+linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/calls.py    # a call's sound, with pretend devices; callrecord.py: recording it
 bash linux/scripts/test-linux.sh             # core tests + Linux workspace tests + packaging lint
 bash linux/scripts/test-linux.sh --clippy    # also clippy -D warnings on linux/
 bash linux/scripts/test-linux.sh --lint-only # desktop/AppStream/icon/shell checks only

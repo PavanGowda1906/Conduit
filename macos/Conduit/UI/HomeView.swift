@@ -31,7 +31,7 @@ struct HomeView: View {
                 if let problem = problem(on: page) { statusBanner(problem) }
 
                 if page == .connected, showsCalls, let call = env.telemetry.call, call.enabled, call.phase != .idle {
-                    CallCard(call: call)
+                    CallCard(call: call, here: env.callSound)
                 }
 
                 ForEach(HomeNotice.all(isConnected: page == .connected, cable: env.tunnel.cable,

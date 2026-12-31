@@ -96,6 +96,8 @@ pub const INDEX: &[Entry] = &[
     entry(ALERTS, "floating_alerts", "Floating alerts", "notifications desktop toast popup"),
     entry(ALERTS, "hide_sensitive_apps", "Hide sensitive apps", "bank wallet authenticator privacy redact"),
     entry(ALERTS, "calls", "Call alerts", "incoming answer decline ringing awareness"),
+    entry(ALERTS, "call_sound", "Record calls, talk through this computer", "recording calls voice hands-free folder where saved turn off disable"),
+    entry(ALERTS, "call_devices", "Sound of calls on this computer", "microphone speaker headphones headset input output device choose"),
     entry(ALERTS, "test_alert", "Test alert", "try notification sample"),
     entry(SHARING, "clipboard_autosync", "Shared clipboard", "copy paste auto-sync"),
     entry(SHARING, "screenshot_popups", "Photos and screenshots", "phone screenshots handoff camera photo preview picture popup"),
@@ -1514,6 +1516,7 @@ fn alerts_group(ctx: &Ctx) -> gtk::Widget {
     let calls = crate::features::calls::call_alerts_row(ctx);
     calls.set_widget_name("calls");
     list.append(&calls);
+    call_sound_rows(ctx, &list);
     let test = SettingRow::new(Some("notifications_active"), "Test alert", "Shows a sample here. Nothing is sent to the phone");
     test.row.set_widget_name("test_alert");
     let show = small_button("Show", false);
@@ -1523,6 +1526,14 @@ fn alerts_group(ctx: &Ctx) -> gtk::Widget {
     test.set_trailing(&show);
     list.append(&test.row);
     list.upcast()
+}
+
+/// The call's sound on this computer: the switch, then the devices.
+pub(crate) fn call_sound_rows(ctx: &Ctx, list: &gtk::ListBox) {
+    use crate::features::calls::sound;
+    let s = &crate::features::start(ctx).calls.sound;
+    list.append(&sound::settings_row(ctx, s));
+    list.append(&sound::devices_row(ctx, s));
 }
 
 fn sharing_group(ctx: &Ctx) -> gtk::Widget {
@@ -1605,7 +1616,7 @@ pub(crate) fn row_switch(on: bool, label: &str) -> gtk::Switch {
 }
 
 /// A small button in a row.
-fn small_button(label: &str, accent: bool) -> gtk::Button {
+pub(crate) fn small_button(label: &str, accent: bool) -> gtk::Button {
     if mac::enabled() {
         mac::button(label, None, mac::Kind::Normal)
     } else {

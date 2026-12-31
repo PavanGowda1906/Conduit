@@ -11,11 +11,13 @@
 //! companion makes for it where the phone keeps that to itself and the user allowed it (`CallAlert.kt`,
 //! `conduit_ffi::caller_name`): it is shown while that alert is there, never for a hidden app and never
 //! under Privacy Blur. Presentation (daemon notification or Lens banner) lives in `toasts.rs`
-//! ([`crate::toasts::CallPresenter`]); Answer / End go to the phone through `call_control`.
+//! ([`crate::toasts::CallPresenter`]); Answer / End go to the phone through `call_control`. Recording the call and
+//! talking through this computer is in [`sound`].
 //!
 //! Privacy: nothing about a call is persisted; logs carry the phase kind only.
 
 mod buttons;
+pub mod sound;
 
 use self::buttons::CallButtons;
 use crate::client::{error_text, HubEvent};
@@ -25,7 +27,7 @@ use crate::design::widgets::{set_accessible_label, text};
 use crate::features::notifications::NotificationStore;
 use crate::features::Observers;
 use crate::state::{Changes, StateData};
-use crate::toasts::{call_elapsed, call_standing, call_symbol, now_ms, CallCard, CallCommand, CallKind, CallPresenter};
+use crate::toasts::{call_elapsed, call_place, call_standing, call_symbol, now_ms, CallCard, CallCommand, CallKind, CallPresenter};
 use crate::ui::Ctx;
 use conduit_ffi::{CallAction, CallControlsInfo, CallInfo, CallPhase, ConduitError, TelemetryInfo, TelemetryUpdate};
 use conduit_scrcpy::shell::call_handover;
@@ -127,6 +129,8 @@ pub struct CallAwareness {
     first_seen: Cell<i64>,
     controls: RefCell<Option<CallControlsInfo>>,
     card: RefCell<Option<CallCard>>,
+    /// The call's sound on this computer.
+    pub sound: Rc<sound::CallSound>,
     /// Runs on every view change (main thread).
     pub observers: Observers,
 }
@@ -136,11 +140,21 @@ impl CallAwareness {
         let demo = design::demo::enabled();
         let this = Rc::new_cyclic(|weak: &std::rc::Weak<CallAwareness>| {
             let weak = weak.clone();
+            let (to_phone, phone) = (weak.clone(), weak.clone());
             let presenter = CallPresenter::new(&ctx.toasts, move |cmd| {
                 if let Some(this) = weak.upgrade() {
                     this.send(cmd);
                 }
             });
+            let sound = sound::CallSound::new(
+                ctx,
+                move |cmd| {
+                    if let Some(this) = to_phone.upgrade() {
+                        this.send_to_phone(cmd);
+                    }
+                },
+                move || phone.upgrade()?.controls.borrow().clone(),
+            );
             CallAwareness {
                 ctx: ctx.clone(),
                 notifications: Rc::clone(notifications),
@@ -149,7 +163,14 @@ impl CallAwareness {
                 first_seen: Cell::new(0),
                 controls: RefCell::default(),
                 card: RefCell::new(None),
+                sound,
                 observers: Observers::default(),
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        this.sound.changed.add(move || {
+            if let Some(this) = weak.upgrade() {
+                this.sound_changed();
             }
         });
         if demo {
@@ -213,7 +234,22 @@ impl CallAwareness {
     fn refresh(&self, d: &StateData) {
         let on = call_alerts_on(&self.ctx.settings.borrow().extra);
         let view = call_view(on, d.telemetry.as_ref(), d.telemetry_stale);
-        self.apply(view, d.phone_name());
+        let is_known = !on || d.telemetry.is_some() && !d.telemetry_stale;
+        self.sound.follow(is_known.then_some(view));
+        // The connection is gone for a moment, which says nothing about the call: what runs here stays in sight.
+        if is_known || !self.sound.standing().is_active() {
+            self.apply(view, d.phone_name());
+        }
+    }
+
+    fn sound_changed(&self) {
+        if design::demo::enabled() {
+            if let Some(card) = self.card() {
+                self.apply(self.view.get(), card.phone);
+            }
+        } else {
+            self.ctx.state.with(|d| self.refresh(d));
+        }
     }
 
     fn apply(&self, view: CallView, phone: String) {
@@ -222,6 +258,7 @@ impl CallAwareness {
             self.first_seen.set(now_ms());
             log::debug!("calls: phase {:?}", view.kind());
         }
+        let sound = self.sound.standing();
         let card = view.kind().map(|kind| CallCard {
             kind,
             can_control: view.can_control(),
@@ -232,7 +269,8 @@ impl CallAwareness {
                 _ => self.first_seen.get(),
             },
             rang_here: matches!(view, CallView::Ringing { incoming: true, .. } | CallView::Ongoing { incoming: true, .. }),
-            controls: self.controls.borrow().clone().filter(|_| kind == CallKind::Ongoing),
+            controls: sound.controls(self.controls.borrow().clone()).filter(|_| kind == CallKind::Ongoing),
+            sound,
         });
         let before = self.card.replace(card.clone());
         let is_changed = before != card;
@@ -268,6 +306,17 @@ impl CallAwareness {
     }
 
     fn send(&self, cmd: CallCommand) {
+        match cmd {
+            CallCommand::TalkHere => self.sound.talk_here(),
+            CallCommand::TalkOnPhone => self.sound.talk_on_phone(None),
+            CallCommand::StopRecording => self.sound.stop_recording(None),
+            // The microphone that is in use.
+            CallCommand::Mute(on) if self.sound.mute(on) => {}
+            cmd => self.send_to_phone(cmd),
+        }
+    }
+
+    fn send_to_phone(&self, cmd: CallCommand) {
         if design::demo::enabled() {
             self.ctx.toasts.info("Sample call: nothing was sent to a phone");
             return;
@@ -283,6 +332,8 @@ impl CallAwareness {
                     CallCommand::Hold(on) => Wire::Hold { on },
                     CallCommand::Key(key) => Wire::Key { key: key.to_string() },
                     CallCommand::Route(to) => Wire::Route { to },
+                    // This computer's own.
+                    CallCommand::TalkHere | CallCommand::TalkOnPhone | CallCommand::StopRecording => return Ok(()),
                 };
                 c.call_command(command).await
             },
@@ -329,6 +380,9 @@ impl CallAwareness {
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
             if let Some(this) = weak.upgrade() {
+                if view.kind() == Some(CallKind::Ongoing) {
+                    this.sound.show_sample();
+                }
                 this.apply(view, design::demo::DEVICE_NAME.to_owned());
             }
         });
@@ -373,6 +427,8 @@ impl CallAwareness {
         row.append(&end);
         whole.append(&row);
         whole.append(&buttons.root);
+        let sound = sound::CallSoundRow::new(&self.sound);
+        whole.append(&sound.root);
         let root = card(&whole, 24.0);
         root.set_visible(false);
         for (b, f) in [(&answer, Self::answer as fn(&Self)), (&end, Self::end)] {
@@ -388,6 +444,8 @@ impl CallAwareness {
         let weak = Rc::downgrade(self);
         let parts = (root.downgrade(), title.downgrade(), detail.downgrade(), glyph.downgrade(), answer.downgrade(), end.downgrade());
         let render = move || {
+            // Nobody else keeps it.
+            let _row = &sound;
             let Some(this) = weak.upgrade() else { return };
             let (Some(root), Some(title), Some(detail), Some(glyph), Some(answer), Some(end)) =
                 (parts.0.upgrade(), parts.1.upgrade(), parts.2.upgrade(), parts.3.upgrade(), parts.4.upgrade(), parts.5.upgrade())
@@ -451,7 +509,13 @@ fn home_detail(c: &CallCard, now: i64) -> String {
     if c.kind == CallKind::Ongoing {
         let time = call_elapsed(c.started_ms, now);
         let place = if c.can_control { c.phone.as_str() } else { "End it on the phone" };
-        return std::iter::once(time.as_str()).chain(call_standing(c.controls.as_ref())).chain([place]).collect::<Vec<_>>().join(" · ");
+        let recording = c.sound.line(now);
+        return std::iter::once(time.as_str())
+            .chain(call_standing(c.controls.as_ref()))
+            .chain([call_place(c).unwrap_or(place)])
+            .chain(recording.as_deref())
+            .collect::<Vec<_>>()
+            .join(" · ");
     }
     let todo = match (c.can_control, c.kind) {
         (true, CallKind::Incoming) => "Answer or decline it here",
@@ -511,13 +575,17 @@ mod tests {
 
     #[test]
     fn home_says_what_the_mac_says_and_how_long() {
-        let card = |kind, can_control| CallCard { kind, can_control, phone: "Phone".into(), caller: None, started_ms: 1_000, rang_here: true, controls: None };
+        let card = |kind, can_control| CallCard { kind, can_control, phone: "Phone".into(), caller: None, started_ms: 1_000, rang_here: true, controls: None, sound: Default::default() };
         let ana = CallCard { caller: Some("Ana".into()), ..card(CallKind::Incoming, true) };
         assert_eq!(home_detail(&ana, 90_000), "Incoming call · Answer or decline it here");
         assert_eq!(home_title(CallKind::Outgoing), "Outgoing call");
         assert_eq!(home_detail(&card(CallKind::Incoming, true), 90_000), "Answer or decline it here");
         assert_eq!(home_detail(&card(CallKind::Ongoing, true), 84_000), "1:23 · Phone");
         assert_eq!(home_detail(&card(CallKind::Ongoing, false), 84_000), "1:23 · End it on the phone");
+        let mut here = card(CallKind::Ongoing, true);
+        here.sound.place = sound::rules::Place::Here;
+        here.sound.recording_since = Some(74_000);
+        assert_eq!(home_detail(&here, 84_000), "1:23 · On this computer · Recording · 0:10");
     }
 
     fn info(phase: CallPhase, incoming: bool) -> TelemetryInfo {

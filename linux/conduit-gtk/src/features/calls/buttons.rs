@@ -59,25 +59,7 @@ impl CallButtons {
             status,
             shown: RefCell::default(),
         });
-        let line = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .column_spacing(8)
-            .row_spacing(8)
-            .min_children_per_line(2)
-            .max_children_per_line(7)
-            .halign(gtk::Align::Start)
-            // Its own way with Tab stops at a button that is off.
-            .focusable(false)
-            // No room around each cell: in line with the keypad.
-            .css_classes(["px-tiles"])
-            .build();
-        for p in [&b.mute, &b.keypad].into_iter().chain(&b.places).chain([&b.hold, &b.more]) {
-            let place = gtk::FlowBoxChild::new();
-            place.set_child(Some(&p.button));
-            place.set_focusable(false);
-            p.button.bind_property("visible", &place, "visible").sync_create().build();
-            line.append(&place);
-        }
+        let line = flow([&b.mute, &b.keypad].into_iter().chain(&b.places).chain([&b.hold, &b.more]));
         let send = Rc::new(send);
         let pad = gtk::Grid::builder().column_spacing(8).row_spacing(8).column_homogeneous(true).halign(gtk::Align::Start).build();
         for (i, key) in (0..).zip(KEYS) {
@@ -187,6 +169,30 @@ impl CallButtons {
         // Home has a "More" of its own.
         set_accessible_label(&self.more.button, "More call buttons", true);
     }
+}
+
+/// The buttons that show, as many beside each other as fit.
+pub(super) fn flow<'a>(buttons: impl IntoIterator<Item = &'a PillButton>) -> gtk::FlowBox {
+    let line = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(8)
+        .row_spacing(8)
+        .min_children_per_line(2)
+        .max_children_per_line(7)
+        .halign(gtk::Align::Start)
+        // Its own way with Tab stops at a button that is off.
+        .focusable(false)
+        // No room around each cell: in line with the keypad.
+        .css_classes(["px-tiles"])
+        .build();
+    for p in buttons {
+        let place = gtk::FlowBoxChild::new();
+        place.set_child(Some(&p.button));
+        place.set_focusable(false);
+        p.button.bind_property("visible", &place, "visible").sync_create().build();
+        line.append(&place);
+    }
+    line
 }
 
 fn set(p: &PillButton, there: bool, symbol: &str, label: &str, on: bool) {

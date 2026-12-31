@@ -62,9 +62,9 @@ public enum CallClock {
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s % 60) : String(format: "%d:%02d", m, s % 60)
     }
 
-    /// `1:42 · On hold · Muted · Pixel 8`
-    public static func line(since start: Date, now: Date, buttons: CallButtons?, phone: String) -> String {
-        [text(since: start, now: now), buttons?.isOnHold == true ? "On hold" : nil, buttons?.isMuted == true ? "Muted" : nil, phone]
+    /// `1:42 · On this Mac · On hold · Muted · Pixel 8`
+    public static func line(since start: Date, now: Date, buttons: CallButtons?, phone: String, isOnMac: Bool = false) -> String {
+        [text(since: start, now: now), isOnMac ? "On this Mac" : nil, buttons?.isOnHold == true ? "On hold" : nil, buttons?.isMuted == true ? "Muted" : nil, phone]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

@@ -115,9 +115,9 @@ def answer(want):
     """The last button of that name: the one of a dialog, not of the page below it."""
     b = [n for n, st in walk(app()) if n.get_role_name() in BUTTONS and name(n) == want]
     return "ok" if b and b[-1].get_action_iface().do_action(0) else f"!! no button {want!r}"
-def fill(text):
-    """The text field of a dialog."""
-    e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE)]
+def fill(text, field=""):
+    """The text field of a dialog, or the one with that name."""
+    e = [n for n, st in walk(app()) if st.contains(Atspi.StateType.EDITABLE) and field in name(n)]
     return "ok" if e and Atspi.EditableText.set_text_contents(e[-1].get_editable_text_iface(), text) else "!! no text field"
 def selected():
     """What a dialog's text field has selected."""
@@ -170,7 +170,7 @@ def picture(name):
                 + part(b"IDAT", zlib.compress(bytes(rows), 3)) + part(b"IEND", b""))
 class Keys:
     """A keyboard and a mouse for KWin (org_kde_kwin_fake_input, spoken directly): what the accessibility tree can't tell."""
-    CODES = dict(esc=1, tab=15, enter=28, ctrl=29, shift=42, space=57, down=108, k=37)
+    CODES = dict(esc=1, tab=15, enter=28, ctrl=29, shift=42, space=57, up=103, down=108, k=37)
     def __init__(self):
         self.s = socket.socket(socket.AF_UNIX); self.s.connect(f"{os.environ['XDG_RUNTIME_DIR']}/{os.environ['WAYLAND_DISPLAY']}"); self.s.settimeout(3)
         text = lambda t: struct.pack("=I", len(t) + 1) + t + b"\0" * (4 - len(t) % 4)
@@ -188,6 +188,11 @@ class Keys:
     def key(self, combo):
         codes = [self.CODES[k] for k in combo.split("+")]
         for c, down in [(c, 1) for c in codes] + [(c, 0) for c in reversed(codes)]: self.send(4, 10, struct.pack("=II", c, down)); wait(0.02)
+        wait(0.1)
+    def click(self, x, y):
+        """The left button there on the screen."""
+        self.send(4, 9, struct.pack("=ii", int(x * 256), int(y * 256))); wait(0.1)
+        for down in (1, 0): self.send(4, 2, struct.pack("=II", 0x110, down)); wait(0.05)
         wait(0.1)
 def focused(): return next((n for n, st in reversed(list(walk(app()))) if st.contains(Atspi.StateType.FOCUSED)), None)
 def place(n):

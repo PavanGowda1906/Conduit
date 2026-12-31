@@ -49,6 +49,7 @@ final class AppEnvironment: ObservableObject {
     let remotePc: RemotePcController
     /// Not forwarded into `objectWillChange`: the output button observes it.
     let phoneSound: PhoneSoundController
+    let callSound = CallSoundController()
     let theme: PixelThemeStore
     /// Now Playing's pictures. Not forwarded into `objectWillChange`: the card and the windows'
     /// ambient background observe it.
@@ -237,6 +238,13 @@ final class AppEnvironment: ObservableObject {
     var caller: String? {
         guard !fileBrowser.privacyBlurEnabled, let call = telemetry.call, call.phase != .idle else { return nil }
         return callerName(alerts: notifications.active.values.filter(\.isCall))
+    }
+
+    /// Tells the sound of the call how the call stands. Without its place on this Mac nothing of it may run either.
+    func followCall() {
+        guard CallMenu.isWanted() else { return callSound.callChanged(.idle) }
+        guard tunnel.state == .active, let call = telemetry.call else { return callSound.callChanged(nil) }
+        callSound.callChanged(call.supported && call.permissionGranted && call.enabled ? .init(call.phase) : .idle)
     }
 
     /// Its name whether it is connected or not.

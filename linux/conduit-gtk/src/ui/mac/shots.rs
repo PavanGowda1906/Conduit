@@ -216,7 +216,7 @@ fn mac_parts() {
                 save(&win, &dir, &format!("message-plain-{tag}"));
                 close_toast(&win);
                 let calls = crate::toasts::CallPresenter::new(&ctx.toasts, |_| {});
-                calls.present(Some(CallCard { kind: CallKind::Incoming, can_control: true, phone: "My phone".into(), caller: Some("Ana Torres".into()), started_ms: 0, rang_here: true, controls: None }));
+                calls.present(Some(CallCard { kind: CallKind::Incoming, can_control: true, phone: "My phone".into(), caller: Some("Ana Torres".into()), started_ms: 0, rang_here: true, controls: None, sound: Default::default() }));
                 pump(500);
                 save(&win, &dir, &format!("message-call-{tag}"));
                 calls.present(None);

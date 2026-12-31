@@ -786,6 +786,8 @@ struct SettingsView: View {
             preferenceRow("Call alerts", subtitle: callsLine, icon: "call", position: .middle, isOn: $showsCalls)
                 // A panel that is up goes at once.
                 .onChange(of: showsCalls) { _ in env.telemetry.onChange?() }
+            CallSoundSettingsRow(here: env.callSound) { env.cameraRecording.openFolder() }
+            CallDevicesSettingsRow(here: env.callSound)
             preferenceRow(
                 "Hide sensitive apps",
                 subtitle: "Alerts of banks, wallets, authenticators and password managers show without their text",
@@ -1101,5 +1103,79 @@ private struct SettingsGroupButton: View {
         .buttonStyle(PixelPlainButtonStyle(focusShape: .capsule))
         .onHover { hovering = $0 }
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+}
+
+/// What the phone in use lets this Mac do with its calls, or why not. Both start only with a click during the call.
+private struct CallSoundSettingsRow: View {
+    @ObservedObject var here: CallSoundController
+    @AppStorage(DefaultsKey.callSound.rawValue) private var isOn = true
+    @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
+    let openFolder: () -> Void
+    @Environment(\.pixelPalette) private var palette
+
+    var body: some View {
+        let ability = here.ability
+        let isThere = isOn && showsCalls && ability.map { $0.canRecord || $0.canTalk } ?? false
+        PixelGroupRow(position: .middle) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle().fill(palette.surfaceContainerLow).frame(width: 40, height: 40)
+                    PixelIcon("mic", size: 19, isFilled: isThere).foregroundStyle(isThere ? palette.primary : palette.onSurfaceVariant)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Record calls, talk through this Mac")
+                        .font(PixelTypography.titleMedium)
+                        .foregroundStyle(palette.onSurface)
+                    Text(!isOn ? CallSoundAbility.off : !showsCalls ? CallSoundAbility.noAlerts : ability?.line ?? CallSoundAbility.unknown)
+                        .font(PixelTypography.bodyMedium)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                }
+                Spacer()
+                PixelPillButton("Recordings", icon: "folder_open", role: .surface, height: 38, action: openFolder)
+                    .help("Open \(here.folderName)")
+                PixelSwitch("Record calls, talk through this Mac", isOn: $isOn)
+            }
+        }
+        .settingsRow("Record calls, talk through this Mac")
+        .onChange(of: isOn) { _ in here.switched() }
+        .onAppear { here.check(again: true) }
+        .onChange(of: AdbTarget.shared.streamingSerial) { _ in here.check(again: true) }
+    }
+}
+
+/// For calls through this Mac only. Everything else keeps the sound macOS has.
+private struct CallDevicesSettingsRow: View {
+    @ObservedObject var here: CallSoundController
+    @AppStorage(DefaultsKey.callSound.rawValue) private var isOn = true
+    @AppStorage(DefaultsKey.callAlerts.rawValue) private var showsCalls = true
+    @Environment(\.pixelPalette) private var palette
+
+    var body: some View {
+        // A phone that lets no computer talk needs no microphone.
+        if isOn, showsCalls, here.ability?.canTalk ?? true {
+            PixelGroupRow(position: .middle) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle().fill(palette.surfaceContainerLow).frame(width: 40, height: 40)
+                            PixelIcon("headphones", size: 19).foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sound of calls on this Mac")
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                            Text("What you talk and listen with. You can also change it during the call")
+                                .font(PixelTypography.bodyMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
+                        Spacer()
+                    }
+                    CallDeviceMenus(devices: here.devices)
+                        .padding(.leading, 54)
+                }
+            }
+            .settingsRow("Sound of calls on this Mac")
+        }
     }
 }

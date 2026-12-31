@@ -189,6 +189,8 @@ pub fn fallback_name(symbol: &str) -> &'static str {
         "volume_off" => "audio-volume-muted-symbolic",
         "airplay" => "audio-speakers-symbolic",
         "laptop_mac" => "computer-symbolic",
+        "fiber_manual_record" => "media-record-symbolic",
+        "stop_circle" => "media-playback-stop-symbolic",
         "tune" => "preferences-other-symbolic",
         "sports_esports" => "input-gaming-symbolic",
         "mouse" | "touch_app" => "input-mouse-symbolic",

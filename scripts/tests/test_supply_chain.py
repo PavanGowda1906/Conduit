@@ -418,12 +418,13 @@ int main(int argc, char **argv) {
             self.assertIn(f"../../../share/conduit/scrcpy-server-{version}", read("linux", "packaging", *package))
         self.assertIn('["usr/local/lib", "usr/lib"]', read("linux", "crates", "conduit-platform", "src", "caps.rs"))
 
-    def test_both_apps_have_the_same_mouse_helper(self):
-        helper = os.path.join(ROOT, "linux", "crates", "conduit-mirror", "helper", "conduit-mouse.jar")
-        with open(helper, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()
-        self.assertEqual(digest, read("linux", "crates", "conduit-mirror", "helper", "conduit-mouse.jar.sha256").strip())
-        self.assertIn("../linux/crates/conduit-mirror/helper/conduit-mouse.jar", read("macos", "project.yml"))
+    def test_the_helpers_on_the_phone_are_the_ones_built_here(self):
+        for folder, name in (("helper", "conduit-mouse.jar"), ("call-helper", "conduit-call.jar")):
+            place = ("linux", "crates", "conduit-mirror", folder)
+            with open(os.path.join(ROOT, *place, name), "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()
+            self.assertEqual(digest, read(*place, name + ".sha256").strip())
+            self.assertIn("../" + "/".join(place) + "/" + name, read("macos", "project.yml"))
 
     def test_perf_baseline_sizes_survives_an_empty_tree(self):
         with tempfile.TemporaryDirectory() as tmp:

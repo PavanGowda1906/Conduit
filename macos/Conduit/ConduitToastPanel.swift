@@ -103,7 +103,8 @@ class ConduitToastPanel: NSPanel {
     /// Glides there while it is on screen: the card opens or closes a row, or another one makes room.
     func move(to target: NSRect) {
         guard target != frame else { return }
-        guard isVisible else {
+        // While the displays are off nothing glides: a call answered then would stand there cut off afterwards.
+        guard isVisible, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else {
             setFrame(target, display: true)
             return invalidateShadow()
         }

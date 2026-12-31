@@ -363,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         cameraRecording.onTick = { [weak self] in self?.refreshWhileMenuOpenSoon() }
         scrcpy.onChange = { [weak self] in
             guard let self else { return }
-            self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions)
+            self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions || self.environment.callSound.sound.isActive)
             self.appWindows.sessionsChanged()
             self.handOver.windowsChanged()
             // The Mirror Mode shortcuts follow the Mirror window.
@@ -374,6 +374,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         scrcpy.soundHasItsOwnStream = { [weak self] in self?.phoneSound.hasItsOwnStream ?? false }
         phoneSound.isReachable = { [weak self] in self?.environment.streamRoute.isScrcpy ?? false }
         phoneSound.whyNot = { [weak self] in self?.environment.screenNeed?.sentence }
+        let callSound = environment.callSound
+        callSound.folder = { [weak self] in self?.cameraRecording.directoryURL ?? FileManager.default.temporaryDirectory }
+        callSound.command = { [weak self] in self?.telemetry.callCommand($0) }
+        callSound.phoneButtons = { [weak self] in self?.telemetry.callControls.map(CallButtons.init) }
+        callSound.onSaved = { [weak self] in self?.transferMonitor.showReceipt($0) }
+        callSound.onChange = { [weak self] in
+            guard let self else { return }
+            self.wirelessScrcpy.scrcpyActivity(self.scrcpy.hasActiveSessions || self.environment.callSound.sound.isActive)
+            self.storeDidChange()
+        }
         phoneSound.onProblem = { [weak self] in self?.storeDidChange() }
         scrcpy.onPanelReport = { [weak self] key, on in
             if key == .screen { self?.phoneActions.mirrorPanel.reported(on: on) }
@@ -507,11 +517,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Conduit's pipes, so it must not outlive them mid-recording.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let screen = environment.screenRecording
-        guard cameraRecording.isActive || screen.isActive else { return .terminateNow }
+        let call = environment.callSound
+        guard cameraRecording.isActive || screen.isActive || call.sound.isActive else { return .terminateNow }
         Task { @MainActor in
             async let screenSaved: Void = screen.finishForTermination()
+            async let callSaved: Void = call.finishForTermination()
             await self.cameraRecording.finishForTermination()
             await screenSaved
+            await callSaved
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -641,11 +654,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // Never move the tunnel from Wi-Fi to USB under a live stream: scrcpy over the Wi-Fi
         // bridge, or the encrypted Wi-Fi H.264 mirror/camera (a static screen can go seconds
         // without a frame, so the tunnel's own media check is not enough).
-        model.setRouteHold(scrcpy.hasBridgeSessions || wireless.phase != .idle)
+        model.setRouteHold(scrcpy.hasBridgeSessions || wireless.phase != .idle || environment.callSound.isOnBridge)
         updateStatusTitle()
         // Closed, the menu is rebuilt when it next opens (menuNeedsUpdate).
         if StatusMenuPolicy.rebuildOnStoreChange(menuOpen: statusMenuOpen) { refresh() }
         pcModeTaskbar.refresh()
+        environment.followCall()
         callToast.update()
         phoneSurfaces.changed()
         environment.notifyChanged()

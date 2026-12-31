@@ -38,6 +38,9 @@ targets:
       # The mouse helper that runs on the phone: one source and one build for both apps.
       - path: ../linux/crates/conduit-mirror/helper/conduit-mouse.jar
         buildPhase: resources
+      # The same for the sound of phone calls.
+      - path: ../linux/crates/conduit-mirror/call-helper/conduit-call.jar
+        buildPhase: resources
       # What an update brought, shown once: one text for both apps.
       - path: ../linux/conduit-gtk/data/whatsnew.json
         buildPhase: resources

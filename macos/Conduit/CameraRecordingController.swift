@@ -364,19 +364,23 @@ final class CameraRecordingController: ObservableObject {
 
     nonisolated static func prepareFile(in directory: URL, format: CameraRecordingFormat,
                                         prefix: String = CameraRecordingPlanner.filePrefix) -> PickedFile {
+        let picked = prepareFile(in: directory, fileExtension: format.fileExtension, prefix: prefix)
+        if case .success(let url) = picked, !ScrcpyCommandBuilder.isValidRecordPath(url.path) {
+            return .failure("The folder path can't be passed to scrcpy. Choose another folder.")
+        }
+        return picked
+    }
+
+    nonisolated static func prepareFile(in directory: URL, fileExtension: String, prefix: String) -> PickedFile {
         if let message = ensureDirectory(directory) { return .failure(message) }
         guard FileManager.default.isWritableFile(atPath: directory.path) else {
             return .failure("Conduit can't write to \(directory.lastPathComponent). Choose another folder.")
         }
-        let name = CameraRecordingPlanner.fileName(for: Date(), format: format, prefix: prefix) { candidate in
+        let name = CameraRecordingPlanner.fileName(for: Date(), fileExtension: fileExtension, prefix: prefix) { candidate in
             FileManager.default.fileExists(atPath: directory.appendingPathComponent(candidate).path)
         }
         guard let name else { return .failure("Could not pick a new file name in \(directory.lastPathComponent).") }
-        let url = directory.appendingPathComponent(name, isDirectory: false)
-        guard ScrcpyCommandBuilder.isValidRecordPath(url.path) else {
-            return .failure("The folder path can't be passed to scrcpy. Choose another folder.")
-        }
-        return .success(url)
+        return .success(directory.appendingPathComponent(name, isDirectory: false))
     }
 
     /// nil on success, else a message for the user.

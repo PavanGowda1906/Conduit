@@ -790,6 +790,25 @@ impl Handoff {
         });
     }
 
+    /// The recording of a call that ended: its file, or that there is none.
+    pub fn notice_call(self: &Rc<Self>, file: Option<PathBuf>) {
+        let Some(file) = file else {
+            return self.notice("The call was not recorded", crate::features::calls::sound::rules::NO_SOUND, None, Vec::new(), |_| {});
+        };
+        let body = display_name(&file);
+        let r = Receipt { files: vec![file], total: 1, failure: None, can_open: true };
+        let weak = Rc::downgrade(self);
+        self.notice("Call recorded", &body, None, vec![("open", "Play"), ("show", "Show in folder")], move |key| {
+            let (Some(this), Some(act)) = (weak.upgrade(), ReceiptAction::of(key)) else { return };
+            let ctx = this.ctx.clone();
+            this.act_on_receipt(&r, act, move |there| {
+                if !there {
+                    ctx.toast("Moved or deleted");
+                }
+            });
+        });
+    }
+
     /// Does `act` with those received files that are still where they were saved; `done(false)` once all are gone.
     pub fn act_on_receipt(self: &Rc<Self>, r: &Receipt, act: ReceiptAction, done: impl FnOnce(bool) + 'static) {
         let files = r.files.clone();

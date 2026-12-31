@@ -9,8 +9,6 @@
 //! times and states, never positions.
 
 use std::collections::VecDeque;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -19,6 +17,7 @@ use conduit_scrcpy::output::VirtualDisplayInfo;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{watch, Notify};
 
+use crate::jar::LocalJar;
 use crate::queue::MirrorControl;
 
 #[cfg(mouse_helper)]
@@ -268,20 +267,9 @@ async fn feed(
     mouse: &TrueMouse,
     begun: Instant,
 ) -> Result<bool, AdbError> {
-    let spawn = |e: std::io::Error| AdbError::Spawn(e.kind().to_string());
-    let local = std::env::temp_dir().join(format!("conduit-mouse-{}-{}.jar", std::process::id(), scid.hex()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o644)
-        .open(&local)
-        .and_then(|mut f| f.write_all(jar));
-    let pushed = match written {
-        Ok(()) => adb.push_mouse_helper(serial, &local, sha256, scid).await,
-        Err(e) => Err(spawn(e)),
-    };
-    let _ = std::fs::remove_file(&local);
-    pushed?;
+    let local = LocalJar::write("conduit-mouse", scid, jar)?;
+    adb.push_mouse_helper(serial, local.path(), sha256, scid).await?;
+    drop(local);
 
     let mut child = adb.spawn_mouse_helper(serial, scid, display, display == 0)?;
     let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else { return Ok(false) };

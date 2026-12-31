@@ -23,19 +23,21 @@ struct CallPanelView: View {
     }
 
     @ObservedObject var model: CallPanelModel
+    @ObservedObject var here: CallSoundController
     let actions: Actions
 
     var body: some View {
         let popup = model.popup
         VStack(spacing: 0) {
             ToastCard(icon: .symbol(popup.isTalking ? "phone_in_talk" : "call", .good), title: popup.title,
-                      text: popup.isTalking ? "" : popup.detail, textLines: 3, isHovered: model.isHovered, onClose: actions.close) {
-                if popup.isTalking { CallTimeLine(started: model.started, buttons: model.buttons, detail: popup.detail) }
+                      text: popup.isTalking ? "" : popup.detail, textLines: 3, isHovered: model.isHovered, onClose: here.sound.isActive ? nil : actions.close) {
+                if popup.isTalking { CallTimeLine(started: model.started, buttons: model.buttons, detail: popup.detail, sound: here.sound) }
             }
             VStack(alignment: .leading, spacing: 8) {
                 if popup.isTalking, let buttons = model.buttons {
-                    CallButtonRow(buttons: buttons, run: actions.run, allowMore: actions.allowMore)
+                    CallButtonRow(buttons: here.sound.buttons(buttons) ?? buttons, run: here.runs(actions.run), allowMore: actions.allowMore)
                 }
+                CallSoundRow(here: here)
                 if popup.canControl {
                     HStack(spacing: 8) {
                         ToastButton(title: popup.isTalking ? "End" : "Decline", icon: "call_end", role: .bad, fillsWidth: true, action: actions.end)
@@ -60,13 +62,24 @@ struct CallTimeLine: View {
     let started: Date
     let buttons: CallButtons?
     let detail: String
+    let sound: CallSound
 
     var body: some View {
         TimelineView(.periodic(from: started, by: 1)) { time in
-            Text(CallClock.line(since: started, now: time.date, buttons: buttons, phone: detail))
-                .font(PixelFonts.uiFont(size: 13, weight: .regular).monospacedDigit())
-                .foregroundStyle(palette.onSurfaceVariant)
-                .lineLimit(2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(CallClock.line(since: started, now: time.date, buttons: sound.buttons(buttons), phone: detail, isOnMac: sound.place == .mac))
+                    .font(PixelFonts.uiFont(size: 13, weight: .regular).monospacedDigit())
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .lineLimit(2)
+                if let line = sound.line(now: time.date) {
+                    HStack(spacing: 5) {
+                        Circle().fill(ToastButton.bad).frame(width: 8, height: 8).accessibilityHidden(true)
+                        Text(line)
+                            .font(PixelFonts.uiFont(size: 13, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(palette.onSurface)
+                    }
+                }
+            }
         }
     }
 }
@@ -139,6 +152,94 @@ struct CallButtonRow: View {
             .menuIndicator(.hidden)
             .help("Where the call is heard")
         }
+    }
+}
+
+extension CallSoundController {
+    /// Muting goes to the microphone that has the call.
+    func runs(_ phone: @escaping (CallCommand) -> Void) -> (CallCommand) -> Void {
+        { [weak self] command in
+            if let self, self.sound.place != .phone, case .mute(let on) = command { self.mute(on) } else { phone(command) }
+        }
+    }
+}
+
+/// The call's sound on this Mac: talking here, and recording. The panel and Home share it.
+struct CallSoundRow: View {
+    @ObservedObject var here: CallSoundController
+    @AppStorage(DefaultsKey.callRecordingKnown.rawValue) private var isKnown = false
+    @Environment(\.pixelPalette) private var palette
+    @State private var asks = false
+
+    var body: some View {
+        let sound = here.sound
+        VStack(alignment: .leading, spacing: 8) {
+            if sound.canTalk || sound.canRecord || sound.isActive {
+                HStack(spacing: 8) {
+                    if sound.place != .phone {
+                        WideCallTile(title: "Back to phone", icon: "smartphone") { here.talkOnPhone() }
+                    } else if sound.canTalk {
+                        WideCallTile(title: "Talk on this Mac", icon: "laptop_mac") { here.talkHere() }
+                            .help("The Mac's microphone and speakers instead of the phone's")
+                    }
+                    if sound.isRecording {
+                        WideCallTile(title: "Stop recording", icon: "stop_circle", isRecording: true) { here.stopRecording() }
+                    } else if sound.canRecord {
+                        WideCallTile(title: "Record", icon: "fiber_manual_record") { if isKnown { here.record() } else { asks.toggle() } }
+                            .help("Both sides, to a file in \(here.folderName)")
+                    }
+                }
+                if sound.place != .phone { CallDeviceMenus(devices: here.devices) }
+            }
+            // First what it means, then the click that starts it.
+            if asks, sound.canRecord, !sound.isRecording {
+                Text(CallSound.question(folder: here.folderName))
+                    .font(PixelFonts.uiFont(size: 13, weight: .regular))
+                    .foregroundStyle(palette.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    ToastButton(title: "Record this call", role: .primary) {
+                        (asks, isKnown) = (false, true)
+                        here.record()
+                    }
+                    ToastButton(title: "Not now") { asks = false }
+                }
+            }
+            if let status = here.status { ToastStatusLine(status: status) }
+        }
+        .animation(PixelMotion.fastEffects, value: asks)
+        .animation(PixelMotion.fastEffects, value: sound)
+    }
+}
+
+/// Half a row wide, with its words beside the icon. Stopping a recording never looks like ending the call.
+private struct WideCallTile: View {
+    @Environment(\.pixelPalette) private var palette
+    let title: String
+    let icon: String
+    var isRecording = false
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                PixelIcon(icon, size: 18, isFilled: true)
+                    .foregroundStyle(icon == "fiber_manual_record" ? ToastButton.bad : palette.onSurface)
+                Text(title)
+                    .font(PixelFonts.uiFont(size: 13, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.onSurface)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .background(isRecording ? ToastButton.bad.opacity(isHovered ? 0.42 : 0.30) : palette.onSurface.opacity(isHovered ? 0.17 : 0.10),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PixelTactileButtonStyle(focusShape: .rounded(14)))
+        .onHover { isHovered = $0 }
+        .animation(PixelMotion.fastEffects, value: isHovered)
     }
 }
 

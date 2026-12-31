@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Conduit uses Bluetooth to find your paired phone nearby and learn its current network address, so they connect even when Wi-Fi discovery can't. Nothing else travels over Bluetooth.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Conduit uses this Mac's microphone only while you talk through the Mac in a phone call. The sound goes straight to your phone, over the cable or the encrypted Wi-Fi link.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Conduit uses the local network to discover and maintain an encrypted peer-to-peer connection with your paired Android phone on shared Wi-Fi or Mobile Hotspot.</string>
 	<key>NSBonjourServices</key>

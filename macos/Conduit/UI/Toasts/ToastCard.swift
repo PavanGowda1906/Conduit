@@ -146,7 +146,8 @@ struct ToastCard<Extra: View>: View {
     let text: String
     var textLines = 4
     let isHovered: Bool
-    let onClose: () -> Void
+    /// Nil: it can't be hidden now.
+    let onClose: (() -> Void)?
     @ViewBuilder let extra: Extra
 
     var body: some View {
@@ -179,7 +180,7 @@ struct ToastCard<Extra: View>: View {
         }
         .padding(ToastMetrics.padding)
         .overlay(alignment: .topTrailing) {
-            ToastCloseButton(isHovered: isHovered, action: onClose).padding(9)
+            if let onClose { ToastCloseButton(isHovered: isHovered, action: onClose).padding(9) }
         }
         .frame(width: ToastMetrics.width)
         .fixedSize(horizontal: false, vertical: true)
