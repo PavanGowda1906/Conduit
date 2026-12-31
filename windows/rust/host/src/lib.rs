@@ -5,12 +5,20 @@
 
 pub mod adb;
 pub mod clipboard;
+pub mod companion;
+pub mod crash;
 pub mod creds;
+pub mod diag;
 pub mod discovery;
 pub mod gateway;
 pub mod host;
 pub mod hotkeys;
 pub mod lan;
-pub mod settings;
+pub mod names;
+pub mod prefs;
+pub mod proc;
 pub mod window;
 pub mod winmgmt;
+
+#[cfg(test)]
+mod testdir;

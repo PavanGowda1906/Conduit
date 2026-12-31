@@ -19,7 +19,7 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 | 1.2 | "Open" is offered only for viewer types (`isSafeToOpen`: pictures, video, audio, PDF, text, Office without macros). Everything else is revealed in Explorer only. The decision is made on the sanitized name. | B | ✅ |
 | 1.3 | Write Mark-of-the-Web (`:Zone.Identifier`, `ZoneId=3`) on every file received from the phone (shares, screenshots, Files downloads, recordings pulled from the phone) **before** its final rename, so SmartScreen and Office Protected View apply. `crates/conduit-ffi/src/share.rs`, `crates/conduit-vfs/src/transfer.rs` under `cfg(windows)`. | A | ⬜ |
 | 1.4 | Open and reveal through `ShellExecuteExW` / `SHOpenFolderAndSelectItems` (a Rust API) instead of `explorer.exe` arguments, which split `/select,` paths on commas. | A then B | ⬜ |
-| 1.5 | The same sanitizer in Rust for any name the core writes (one shared rule set, mirrored by tests on both sides). | A | ⬜ |
+| 1.5 | The same sanitizer in Rust for any name the core writes (one shared rule set, mirrored by tests on both sides). The rules exist (`rust/host/src/names.rs`, same examples as the Dart tests); the core does not use them yet. | A | ⬜ |
 
 ## 2. Starting other programs
 
@@ -29,16 +29,16 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 | 2.2 | `adb.exe` / `scrcpy.exe`: prefer the bundled copies; skip relative or empty `PATH` entries. `windows/rust/host/src/adb.rs` | A | ⬜ |
 | 2.3 | Same for `lib/scrcpy/scrcpy_locator.dart` (bundle first; PATH only absolute local folders). | B | ✅ |
 | 2.4 | `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR \| LOAD_LIBRARY_SEARCH_SYSTEM32)` first thing in `wWinMain`; link with `/DEPENDENTLOADFLAG:0x800`. The portable zip unpacks into its own folder, never loose into Downloads. | A | ⬜ |
-| 2.5 | Put the app in a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so adb and scrcpy never outlive a crash. | A | ⬜ |
+| 2.5 | Put the app in a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so adb and scrcpy never outlive a crash. Only our children go in, not the app, or a browser opened from Conduit would close with it. adb: done (`rust/host/src/proc.rs`). scrcpy is started by the UI and joins through `attach_pid` (A5). | A | ⬜ |
 | 2.6 | Dart `Process.start/run`: default mode only; never `runInShell: true`, `detached`, `detachedWithStdio` or `inheritStdio`. Argument arrays only. | A + B | ✅ (existing code complies) |
 
 ## 3. Secrets and local data
 
 | # | Rule | Owner | Status |
 |---|---|---|---|
-| 3.1 | Pairing/session secrets: `CRED_PERSIST_LOCAL_MACHINE` (not enterprise/roaming) via `CredWriteW`, or DPAPI CurrentUser with app entropy under `%LOCALAPPDATA%`. Document the remaining same-user risk honestly (Windows has no per-app secret ACL). `windows/rust/host/src/creds.rs` | A | ⬜ |
-| 3.2 | `settings.json`, the app-icon cache and any cache live in `%LOCALAPPDATA%\Conduit`, not Roaming. No phone serial in settings (`conduit.wirelessScrcpy.armedSerialNo` moves to the credential store). Icon cache file names are hashed, not package names. | A + B | ⬜ |
-| 3.3 | Opt out of Windows Error Reporting dumps (`WerAddExcludedApplication` / `WerSetFlags`, `SetErrorMode`), so no memory with phone content lands in `%LOCALAPPDATA%\CrashDumps` or goes to Microsoft. | A | ⬜ |
+| 3.1 | Pairing/session secrets: `CRED_PERSIST_LOCAL_MACHINE` (not enterprise/roaming) via `CredWriteW`, or DPAPI CurrentUser with app entropy under `%LOCALAPPDATA%`. Document the remaining same-user risk honestly (Windows has no per-app secret ACL). `windows/rust/host/src/creds.rs` (entries of earlier builds are moved over; the risk is described there) | A | ✅ |
+| 3.2 | `settings.json`, the app-icon cache and any cache live in `%LOCALAPPDATA%\Conduit`, not Roaming. No phone serial in settings (`conduit.wirelessScrcpy.armedSerialNo` moves to the credential store). Icon cache file names are hashed, not package names. Folder: done (`rust/host/src/prefs.rs`); serial and icon names are open. | A + B | ⬜ |
+| 3.3 | Opt out of Windows Error Reporting dumps (`WerAddExcludedApplication` / `WerSetFlags`, `SetErrorMode`), so no memory with phone content lands in `%LOCALAPPDATA%\CrashDumps` or goes to Microsoft. `rust/host/src/crash.rs` does it; the app has to call it at start (A4). | A | ⬜ |
 | 3.4 | Test fixtures use obviously fake values only: serials like `TESTSERIAL00001`, addresses from the documentation ranges (`192.0.2.x`), or textbook private ones (`10.0.0.2`, `172.16.0.20`) where the code under test accepts private addresses only. | A | ✅ (`rust/host`; Track B files: see `PORTING-STATUS.md`) |
 
 ## 4. Clipboard
