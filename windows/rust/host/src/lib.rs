@@ -19,6 +19,7 @@ pub mod lan;
 pub mod names;
 pub mod prefs;
 pub mod proc;
+pub mod upstream;
 pub mod window;
 pub mod winmgmt;
 
