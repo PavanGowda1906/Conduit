@@ -30,7 +30,7 @@ double contrast(Color a, Color b) {
 Color composite(Color fill, double alpha, Color under) => Color.lerp(under, fill, alpha)!;
 
 /// The three colours of LookBackdrop's gradient.
-List<Color> backdropStops(PixelPalette p) => [Color.lerp(p.surface, p.primaryContainer, 0.45)!, p.surface, Color.lerp(p.surface, p.secondaryContainer, 0.55)!];
+List<Color> backdropStops(PixelPalette p) => backdropColors(p);
 
 /// Pairs under 4.5:1 for [p] in the glass look, as "role on surface" strings (worst over Clear..Tinted and every backdrop stop).
 Set<String> glassFailures(PixelPalette p) {
@@ -51,15 +51,9 @@ Set<String> glassFailures(PixelPalette p) {
   return out;
 }
 
-/// Known gaps in design/look.dart (not this slice's file), reported to its owner: the Liquid Glass backdrop's
-/// top-left stop mixes 45% primaryContainer into the surface, which is too bright for dark palettes.
-const knownGlassGaps = <String, Set<String>>{
-  'pixel_blue dark': {'onSurfaceVariant on backdrop'},
-  'sage dark': {'onSurface on backdrop', 'onSurfaceVariant on backdrop', 'onSurfaceVariant on glass surfaceContainerHigh', 'onSurfaceVariant on glass surfaceContainerHighest'},
-  'terracotta dark': {'onSurfaceVariant on backdrop'},
-  'lavender dark': {'onSurfaceVariant on backdrop'},
-  'monochrome dark': {'onSurface on backdrop', 'onSurfaceVariant on backdrop', 'onSurfaceVariant on glass surfaceContainerHigh', 'onSurfaceVariant on glass surfaceContainerHighest'},
-};
+/// Pairs allowed under 4.5:1 in the glass look. Empty since the dark backdrop mixes in less colour
+/// (design/look.dart backdropColors); keep it empty.
+const knownGlassGaps = <String, Set<String>>{};
 
 /// Every semantics node under [finder] that can be tapped.
 List<SemanticsNode> tappables(WidgetTester t, Finder finder) {

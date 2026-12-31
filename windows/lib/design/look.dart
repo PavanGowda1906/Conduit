@@ -95,6 +95,13 @@ ShapeDecoration surfaceDecoration(BuildContext context, {required Color base, do
   );
 }
 
+/// The three stops of the Liquid Glass backdrop. Dark palettes mix in less colour: their primary and secondary
+/// containers are light enough that a stronger mix drops text under 4.5:1 (test/a11y).
+List<Color> backdropColors(PixelPalette p) {
+  final (a, b) = p.isDark ? (0.14, 0.18) : (0.45, 0.55);
+  return [Color.lerp(p.surface, p.primaryContainer, a)!, p.surface, Color.lerp(p.surface, p.secondaryContainer, b)!];
+}
+
 /// The window backdrop: plain surface for Pixel; one soft gradient under the glass for Liquid Glass.
 class LookBackdrop extends StatelessWidget {
   const LookBackdrop({super.key, required this.child});
@@ -110,7 +117,7 @@ class LookBackdrop extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color.lerp(p.surface, p.primaryContainer, 0.45)!, p.surface, Color.lerp(p.surface, p.secondaryContainer, 0.55)!],
+          colors: backdropColors(p),
         ),
       ),
       child: child,

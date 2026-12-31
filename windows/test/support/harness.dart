@@ -1,6 +1,7 @@
 // Test harness for the contract app: real bundled fonts (so goldens match across machines), a FakeConduitApi
 // on a fixed clock, and a window size.
 
+import 'package:conduit_windows/bridge/conduit_api.dart';
 import 'package:conduit_windows/bridge/fake_conduit_api.dart';
 import 'package:conduit_windows/conduit_app.dart';
 import 'package:conduit_windows/core/conduit_env.dart';
@@ -29,12 +30,14 @@ class AppHarness {
 }
 
 /// Boots the contract app on [scenario] at [size] and lets the first snapshots arrive.
-Future<AppHarness> pumpConduit(WidgetTester t, {String scenario = 'demo', Size size = const Size(1280, 820), ShellHooks? hooks}) async {
+/// First-run setup stays closed unless [onboarding] is true (it covers the app when no phone is paired).
+Future<AppHarness> pumpConduit(WidgetTester t, {String scenario = 'demo', Size size = const Size(1280, 820), ShellHooks? hooks, bool onboarding = false}) async {
   await loadAppFonts();
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   final api = FakeConduitApi(scenario: scenario);
+  if (!onboarding) await api.updateSettings(const SettingsPatch(onboardingDone: true));
   final env = ConduitEnv(api);
   await t.runAsync(env.start);
   await t.pumpWidget(ConduitApp(env: env, hooks: hooks));

@@ -11,6 +11,7 @@ import '../../../theme/pixel_theme.dart';
 import '../../../theme/typography.dart';
 import '../../../ui/pixel/tactile.dart';
 import '../settings_widgets.dart';
+import '../theme_studio.dart';
 
 class AppearanceSection extends StatelessWidget {
   const AppearanceSection({super.key});
@@ -72,6 +73,9 @@ class AppearanceSection extends StatelessWidget {
           ]),
         ]),
       ]),
+      const SizedBox(height: 16),
+      // Monet presets and the bundled terminal themes with a live preview in both looks.
+      const ThemeStudio(),
       const SizedBox(height: 16),
       SettingsGroup(title: 'Comfort', rows: [
         SettingsSwitchRow(

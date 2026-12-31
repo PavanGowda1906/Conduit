@@ -20,6 +20,9 @@ import '../features/apps/apps_page.dart';
 import '../features/files/files_page.dart';
 import '../features/home/home_page.dart';
 import '../features/mirror/mirror_page.dart';
+import '../features/phones/usb_offer_listener.dart';
+import '../features/search/command_palette.dart';
+import '../features/settings/sections/shortcuts_section.dart';
 import '../features/settings/settings_page.dart';
 import '../theme/motion.dart';
 import '../theme/pixel_icon.dart';
@@ -164,7 +167,8 @@ class ConduitShellState extends State<ConduitShell> {
       SessionTone.off => OverlayIconState.none,
     };
     final config = ShellConfig(
-      hotkeys: s.hotkeys,
+      // The user's chords, or the defaults when none were edited yet.
+      hotkeys: effectiveHotkeys(s.hotkeys),
       trayMenu: const [
         TrayMenuItem(id: 'open.home', label: 'Open Conduit'),
         TrayMenuItem(id: 'mirror.start', label: 'Mirror phone'),
@@ -216,55 +220,62 @@ class ConduitShellState extends State<ConduitShell> {
     return ShellNav(
       go: go,
       openSettings: openSettings,
-      child: CallbackShortcuts(
-        bindings: _bindings,
-        child: FocusTraversalGroup(
-          child: Focus(
-            autofocus: true,
-            child: LookBackdrop(
-              child: Column(
-                children: [
-                  TitleBar(controls: widget.controls),
-                  Expanded(
-                    // Live alerts and calls become in-app overlays here (never Windows toasts with content).
-                    child: AlertOverlayHost(
-                      onOpenAlerts: () => go(ShellSection.alerts),
-                      copyOtp: widget.otpCopy ? (widget.copyOtp ?? (id, _) => _env.api.copyAlertOtp(id)) : null,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: AnimatedSwitcher(
-                              duration: reduce ? const Duration(milliseconds: 120) : spring.duration,
-                              switchInCurve: spring.curve,
-                              transitionBuilder: (child, anim) {
-                                if (reduce) return FadeTransition(opacity: anim, child: child);
-                                final incoming = child.key == ValueKey(section);
-                                final dx = (incoming ? 0.04 : -0.04) * _direction;
-                                return FadeTransition(
-                                  opacity: anim,
-                                  child: SlideTransition(
-                                    position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(anim),
-                                    child: child,
-                                  ),
-                                );
-                              },
-                              child: KeyedSubtree(key: ValueKey(section), child: _page(section)),
-                            ),
+      // Ctrl+K opens the command palette (it fills hooks.openSearch).
+      child: CommandPaletteHost(
+        hooks: hooks,
+        child: CallbackShortcuts(
+          bindings: _bindings,
+          child: FocusTraversalGroup(
+            child: Focus(
+              autofocus: true,
+              child: LookBackdrop(
+                // Zero-click USB pairing offers (never auto-accepted) show over everything below the backdrop.
+                child: UsbOfferListener(
+                  child: Column(
+                    children: [
+                      TitleBar(controls: widget.controls),
+                      Expanded(
+                        // Live alerts and calls become in-app overlays here (never Windows toasts with content).
+                        child: AlertOverlayHost(
+                          onOpenAlerts: () => go(ShellSection.alerts),
+                          copyOtp: widget.otpCopy ? (widget.copyOtp ?? (id, _) => _env.api.copyAlertOtp(id)) : null,
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
+                                child: AnimatedSwitcher(
+                                  duration: reduce ? const Duration(milliseconds: 120) : spring.duration,
+                                  switchInCurve: spring.curve,
+                                  transitionBuilder: (child, anim) {
+                                    if (reduce) return FadeTransition(opacity: anim, child: child);
+                                    final incoming = child.key == ValueKey(section);
+                                    final dx = (incoming ? 0.04 : -0.04) * _direction;
+                                    return FadeTransition(
+                                      opacity: anim,
+                                      child: SlideTransition(
+                                        position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(anim),
+                                        child: child,
+                                      ),
+                                    );
+                                  },
+                                  child: KeyedSubtree(key: ValueKey(section), child: _page(section)),
+                                ),
+                              ),
+                              Positioned(
+                                left: 0,
+                                right: 0,
+                                bottom: 20,
+                                child: Center(
+                                  child: NavPill(selected: section, onSelect: go),
+                                ),
+                              ),
+                              const Positioned(left: 0, right: 0, bottom: 92, child: Center(child: MessageBar())),
+                            ],
                           ),
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 20,
-                            child: Center(
-                              child: NavPill(selected: section, onSelect: go),
-                            ),
-                          ),
-                          const Positioned(left: 0, right: 0, bottom: 92, child: Center(child: MessageBar())),
-                        ],
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
