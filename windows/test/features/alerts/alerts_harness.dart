@@ -41,7 +41,7 @@ Future<AppHarness> pumpAlerts(WidgetTester t, {String scenario = 'demo', FakeCon
   addTearDown(() => AlertsPage.clock = DateTime.now);
   final env = ConduitEnv(fake);
   await t.runAsync(env.start);
-  await t.pumpWidget(ConduitScope(env: env, child: AlertOverlayHost(copyOtp: copyOtp, child: ConduitApp(env: env))));
+  await t.pumpWidget(ConduitApp(env: env, copyOtp: copyOtp, otpCopy: copyOtp != null));
   await settle(t);
   addTearDown(() async {
     await t.pumpWidget(const SizedBox());

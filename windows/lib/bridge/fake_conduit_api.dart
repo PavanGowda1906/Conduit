@@ -310,7 +310,6 @@ class FakeConduitApi implements ConduitApi {
   Future<void> setHideSensitiveApps(bool hide) async {
     _enter('setHideSensitiveApps');
     _patchSettings(SettingsPatch(connection: ConnectionSettingsPatch(hideSensitiveApps: hide)));
-    _emitAlerts();
   }
 
   @override
@@ -494,6 +493,23 @@ class FakeConduitApi implements ConduitApi {
     _enter('sendTestAlert');
     _requireOnline();
     pushAlert(AlertItem(id: _id('alert'), phoneId: _w.activePhoneId ?? demoPhoneId, packageName: 'com.conduit.companion', appLabel: 'Conduit', title: 'Test alert', body: 'Alerts from your phone show up here.', when: _now, kind: AlertKind.system));
+  }
+
+  /// Alert ids whose code was copied (the fake has no clipboard).
+  final List<String> copiedOtps = [];
+
+  @override
+  Future<void> copyAlertOtp(String alertId) async {
+    _enter('copyAlertOtp');
+    final a = _w.alerts.where((x) => x.id == alertId).firstOrNull;
+    if (a == null || a.otp == null) throw const ConduitFailure.notFound();
+    copiedOtps.add(alertId);
+  }
+
+  /// Simulates the phone's notification listener being unbound (or bound again).
+  void simulateListenerHealthy(bool healthy) {
+    _w.listenerHealthy = healthy;
+    _emitAlerts();
   }
 
   @override
@@ -1668,6 +1684,8 @@ class FakeConduitApi implements ConduitApi {
   void _patchSettings(SettingsPatch p) {
     _settings = _settings.apply(p);
     _emit(_settingsCtl, _settings);
+    // What the alert list shows depends on these, so it changes with them (like the real bridge).
+    if (p.connection?.hideSensitiveApps != null || p.connection?.notificationRules != null) _emitAlerts();
   }
 
   void _holdKeepAwake(bool held) {

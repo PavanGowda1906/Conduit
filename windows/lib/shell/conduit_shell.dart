@@ -15,6 +15,7 @@ import '../core/session_copy.dart';
 import '../design/look.dart';
 import '../features/activity/activity_page.dart';
 import '../features/alerts/alerts_page.dart';
+import '../features/alerts/overlay_presenter.dart';
 import '../features/apps/apps_page.dart';
 import '../features/files/files_page.dart';
 import '../features/home/home_page.dart';
@@ -52,11 +53,17 @@ class ShellHooks {
 }
 
 class ConduitShell extends StatefulWidget {
-  const ConduitShell({super.key, this.controls = const NoWindowControls(), this.initial = ShellSection.home, this.hooks});
+  const ConduitShell({super.key, this.controls = const NoWindowControls(), this.initial = ShellSection.home, this.hooks, this.copyOtp, this.otpCopy = true});
 
   final WindowControls controls;
   final ShellSection initial;
   final ShellHooks? hooks;
+
+  /// Copies an alert's one-time code; defaults to the host's private clipboard (api.copyAlertOtp).
+  final OtpCopier? copyOtp;
+
+  /// False leaves "Copy code" out (tests of the no-private-clipboard state).
+  final bool otpCopy;
 
   @override
   State<ConduitShell> createState() => ConduitShellState();
@@ -181,14 +188,14 @@ class ConduitShellState extends State<ConduitShell> {
   }
 
   Widget _page(ShellSection s) => switch (s) {
-        ShellSection.home => const HomePage(),
-        ShellSection.files => const FilesPage(),
-        ShellSection.apps => const AppsPage(),
-        ShellSection.alerts => const AlertsPage(),
-        ShellSection.mirror => const MirrorPage(),
-        ShellSection.activity => const ActivityPage(),
-        ShellSection.settings => SettingsPage(key: _settingsKey),
-      };
+    ShellSection.home => const HomePage(),
+    ShellSection.files => const FilesPage(),
+    ShellSection.apps => const AppsPage(),
+    ShellSection.alerts => const AlertsPage(),
+    ShellSection.mirror => const MirrorPage(),
+    ShellSection.activity => const ActivityPage(),
+    ShellSection.settings => SettingsPage(key: _settingsKey),
+  };
 
   static const _digits = [
     LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2, LogicalKeyboardKey.digit3, //
@@ -196,10 +203,10 @@ class ConduitShellState extends State<ConduitShell> {
   ];
 
   Map<ShortcutActivator, VoidCallback> get _bindings => {
-        for (final s in ShellSection.pill) SingleActivator(_digits[s.shortcutNumber! - 1], control: true): () => go(s),
-        const SingleActivator(LogicalKeyboardKey.comma, control: true): () => go(ShellSection.settings),
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () => hooks.openSearch?.call(),
-      };
+    for (final s in ShellSection.pill) SingleActivator(_digits[s.shortcutNumber! - 1], control: true): () => go(s),
+    const SingleActivator(LogicalKeyboardKey.comma, control: true): () => go(ShellSection.settings),
+    const SingleActivator(LogicalKeyboardKey.keyK, control: true): () => hooks.openSearch?.call(),
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -215,31 +222,50 @@ class ConduitShellState extends State<ConduitShell> {
           child: Focus(
             autofocus: true,
             child: LookBackdrop(
-              child: Column(children: [
-                TitleBar(controls: widget.controls),
-                Expanded(
-                  child: Stack(children: [
-                    Positioned.fill(
-                      child: AnimatedSwitcher(
-                        duration: reduce ? const Duration(milliseconds: 120) : spring.duration,
-                        switchInCurve: spring.curve,
-                        transitionBuilder: (child, anim) {
-                          if (reduce) return FadeTransition(opacity: anim, child: child);
-                          final incoming = child.key == ValueKey(section);
-                          final dx = (incoming ? 0.04 : -0.04) * _direction;
-                          return FadeTransition(
-                            opacity: anim,
-                            child: SlideTransition(position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(anim), child: child),
-                          );
-                        },
-                        child: KeyedSubtree(key: ValueKey(section), child: _page(section)),
+              child: Column(
+                children: [
+                  TitleBar(controls: widget.controls),
+                  Expanded(
+                    // Live alerts and calls become in-app overlays here (never Windows toasts with content).
+                    child: AlertOverlayHost(
+                      onOpenAlerts: () => go(ShellSection.alerts),
+                      copyOtp: widget.otpCopy ? (widget.copyOtp ?? (id, _) => _env.api.copyAlertOtp(id)) : null,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: AnimatedSwitcher(
+                              duration: reduce ? const Duration(milliseconds: 120) : spring.duration,
+                              switchInCurve: spring.curve,
+                              transitionBuilder: (child, anim) {
+                                if (reduce) return FadeTransition(opacity: anim, child: child);
+                                final incoming = child.key == ValueKey(section);
+                                final dx = (incoming ? 0.04 : -0.04) * _direction;
+                                return FadeTransition(
+                                  opacity: anim,
+                                  child: SlideTransition(
+                                    position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(anim),
+                                    child: child,
+                                  ),
+                                );
+                              },
+                              child: KeyedSubtree(key: ValueKey(section), child: _page(section)),
+                            ),
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 20,
+                            child: Center(
+                              child: NavPill(selected: section, onSelect: go),
+                            ),
+                          ),
+                          const Positioned(left: 0, right: 0, bottom: 92, child: Center(child: MessageBar())),
+                        ],
                       ),
                     ),
-                    Positioned(left: 0, right: 0, bottom: 20, child: Center(child: NavPill(selected: section, onSelect: go))),
-                    const Positioned(left: 0, right: 0, bottom: 92, child: Center(child: MessageBar())),
-                  ]),
-                ),
-              ]),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -260,28 +286,32 @@ class TitleBar extends StatelessWidget {
     final p = context.palette;
     return SizedBox(
       height: 44,
-      child: Row(children: [
-        Expanded(
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => controls.startDragging(),
-            onDoubleTap: controls.toggleMaximize,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 18),
-              child: Row(children: [
-                PixelIcon('hub', size: 18, color: p.primary),
-                const SizedBox(width: 10),
-                Text('Conduit', style: PixelType.labelLarge.copyWith(color: p.onSurface)),
-                const SizedBox(width: 16),
-                const StatusPill(),
-              ]),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => controls.startDragging(),
+              onDoubleTap: controls.toggleMaximize,
+              child: Padding(
+                padding: const EdgeInsets.only(left: 18),
+                child: Row(
+                  children: [
+                    PixelIcon('hub', size: 18, color: p.primary),
+                    const SizedBox(width: 10),
+                    Text('Conduit', style: PixelType.labelLarge.copyWith(color: p.onSurface)),
+                    const SizedBox(width: 16),
+                    const StatusPill(),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-        _CaptionButton(icon: 'minimize', label: 'Minimize', onTap: controls.minimize),
-        _CaptionButton(icon: 'crop_square', label: 'Maximize', onTap: controls.toggleMaximize),
-        _CaptionButton(icon: 'close', label: 'Close', onTap: controls.close, danger: true),
-      ]),
+          _CaptionButton(icon: 'minimize', label: 'Minimize', onTap: controls.minimize),
+          _CaptionButton(icon: 'crop_square', label: 'Maximize', onTap: controls.toggleMaximize),
+          _CaptionButton(icon: 'close', label: 'Close', onTap: controls.close, danger: true),
+        ],
+      ),
     );
   }
 }
@@ -338,11 +368,14 @@ class StatusPill extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
             decoration: surfaceDecoration(context, base: p.surfaceContainerHigh, radius: 14),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              PixelIcon(copy.icon, size: 14, color: color),
-              const SizedBox(width: 6),
-              Text(copy.title, style: PixelType.labelMedium.copyWith(color: p.onSurface)),
-            ]),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                PixelIcon(copy.icon, size: 14, color: color),
+                const SizedBox(width: 6),
+                Text(copy.title, style: PixelType.labelMedium.copyWith(color: p.onSurface)),
+              ],
+            ),
           ),
         );
       },
@@ -372,17 +405,22 @@ class NavPill extends StatelessWidget {
           decoration: ShapeDecoration(
             // The pill floats over scrolling content, so even Clear glass keeps it readable.
             color: glass ? p.surfaceContainerHigh.withValues(alpha: context.look.glassOpacity.clamp(0.82, 1.0)) : p.surfaceContainerHigh,
-            shape: StadiumBorder(side: BorderSide(color: p.outlineVariant.withValues(alpha: glass ? 0.5 : 0.28))),
+            shape: StadiumBorder(
+              side: BorderSide(color: p.outlineVariant.withValues(alpha: glass ? 0.5 : 0.28)),
+            ),
             shadows: [BoxShadow(color: Color.fromRGBO(0, 0, 0, p.isDark ? 0.36 : 0.14), blurRadius: 16, offset: const Offset(0, 6))],
           ),
           child: Semantics(
             container: true,
             label: 'Sections',
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              for (final s in ShellSection.pill) item(s),
-              Container(width: 1, height: 28, margin: const EdgeInsets.symmetric(horizontal: 6), color: p.outlineVariant),
-              item(ShellSection.settings),
-            ]),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final s in ShellSection.pill) item(s),
+                Container(width: 1, height: 28, margin: const EdgeInsets.symmetric(horizontal: 6), color: p.outlineVariant),
+                item(ShellSection.settings),
+              ],
+            ),
           ),
         );
       },
@@ -419,25 +457,28 @@ class _PillItem extends StatelessWidget {
             color: selected ? p.secondaryContainer : (hovered ? p.surfaceContainerHighest : const Color(0x00000000)),
             shape: const StadiumBorder(),
           ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Stack(clipBehavior: Clip.none, children: [
-              PixelIcon(section.icon, size: 22, filled: selected, color: selected ? p.onSecondaryContainer : p.onSurfaceVariant),
-              if (badge > 0)
-                Positioned(
-                  right: -8,
-                  top: -6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: ShapeDecoration(color: p.error, shape: const StadiumBorder()),
-                    child: Text(badge > 99 ? '99+' : '$badge', style: PixelType.labelSmall.copyWith(color: p.surface, fontSize: 10)),
-                  ),
-                ),
-            ]),
-            if (selected) ...[
-              const SizedBox(width: 8),
-              Text(section.label, style: PixelType.labelLarge.copyWith(color: p.onSecondaryContainer)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  PixelIcon(section.icon, size: 22, filled: selected, color: selected ? p.onSecondaryContainer : p.onSurfaceVariant),
+                  if (badge > 0)
+                    Positioned(
+                      right: -8,
+                      top: -6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: ShapeDecoration(color: p.error, shape: const StadiumBorder()),
+                        child: Text(badge > 99 ? '99+' : '$badge', style: PixelType.labelSmall.copyWith(color: p.surface, fontSize: 10)),
+                      ),
+                    ),
+                ],
+              ),
+              if (selected) ...[const SizedBox(width: 8), Text(section.label, style: PixelType.labelLarge.copyWith(color: p.onSecondaryContainer))],
             ],
-          ]),
+          ),
         ),
       ),
     );
@@ -471,22 +512,29 @@ class MessageBar extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: surfaceDecoration(context, base: p.surfaceContainerHighest, radius: 18),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                PixelIcon(icon, size: 18, color: color),
-                const SizedBox(width: 10),
-                Flexible(
-                  child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(m.text, style: PixelType.labelLarge.copyWith(color: p.onSurface)),
-                    if (m.hint != null && m.hint!.isNotEmpty) Text(m.hint!, style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant)),
-                  ]),
-                ),
-                const SizedBox(width: 8),
-                PixelTactile(
-                  onTap: env.messages.clear,
-                  semanticLabel: 'Dismiss',
-                  builder: (context, _, _) => PixelIcon('close', size: 16, color: p.onSurfaceVariant),
-                ),
-              ]),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PixelIcon(icon, size: 18, color: color),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(m.text, style: PixelType.labelLarge.copyWith(color: p.onSurface)),
+                        if (m.hint != null && m.hint!.isNotEmpty) Text(m.hint!, style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  PixelTactile(
+                    onTap: env.messages.clear,
+                    semanticLabel: 'Dismiss',
+                    builder: (context, _, _) => PixelIcon('close', size: 16, color: p.onSurfaceVariant),
+                  ),
+                ],
+              ),
             ),
           ),
         );

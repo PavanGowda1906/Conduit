@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart' show MaterialApp, ThemeData, Color
 
 import 'core/conduit_env.dart';
 import 'design/look.dart';
+import 'features/alerts/overlay_presenter.dart';
 import 'shell/conduit_shell.dart';
 import 'shell/window_controls.dart';
 import 'theme/motion.dart';
@@ -13,11 +14,13 @@ import 'theme/pixel_theme.dart';
 import 'theme/typography.dart';
 
 class ConduitApp extends StatelessWidget {
-  const ConduitApp({super.key, required this.env, this.controls = const NoWindowControls(), this.hooks});
+  const ConduitApp({super.key, required this.env, this.controls = const NoWindowControls(), this.hooks, this.copyOtp, this.otpCopy = true});
 
   final ConduitEnv env;
   final WindowControls controls;
   final ShellHooks? hooks;
+  final OtpCopier? copyOtp;
+  final bool otpCopy;
 
   @override
   Widget build(BuildContext context) {
@@ -58,7 +61,7 @@ class ConduitApp extends StatelessWidget {
                 ),
               ),
             ),
-            home: ConduitShell(controls: controls, hooks: hooks),
+            home: ConduitShell(controls: controls, hooks: hooks, copyOtp: copyOtp, otpCopy: otpCopy),
           );
         },
       ),

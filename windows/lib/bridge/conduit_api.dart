@@ -91,6 +91,12 @@ abstract interface class ConduitApi {
   Future<void> dismissAllAlerts();
   Future<void> sendTestAlert();
 
+  /// Copies the one-time code of alert [alertId] to this PC's clipboard with the Windows exclusion formats set
+  /// (never in clipboard history, cloud clipboard or clipboard monitors) and clears it again after 45 s if it is
+  /// still ours. The host copies the code it already holds; the UI never passes the code back down.
+  /// X1 2026-12-31 (B3). notFound when the alert has no code; notSupported until the host implements it.
+  Future<void> copyAlertOtp(String alertId);
+
   Future<CallState> callSnapshot();
   Stream<CallState> get call;
   Future<void> answerCall();
