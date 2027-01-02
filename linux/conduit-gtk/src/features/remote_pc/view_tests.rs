@@ -197,8 +197,10 @@ mod with_pictures {
         let (feed, src) = screen(1280, 720, 0xFFFF_FFFF);
         assert!(tokio::time::timeout(Duration::from_secs(10), feed.changed()).await.expect("a picture in time"));
         // From here on nothing changes, and a desktop sends pictures only of changes.
-        src.set_state(gstreamer::State::Paused).unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        let pad = src.static_pad("src").unwrap();
+        pad.add_probe(gstreamer::PadProbeType::BUFFER, |_, _| gstreamer::PadProbeReturn::Drop);
+        // One that is past this point already arrives before the lock is free.
+        drop(pad.peer().unwrap().stream_lock());
         let (tx, rx) = watch::channel(ASKED);
         let got = Mutex::new(Vec::new());
         let send = |f: ScreenFrame| {

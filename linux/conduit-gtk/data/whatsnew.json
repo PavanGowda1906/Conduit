@@ -1,93 +1,94 @@
 {
-  "id": "2026.12.27",
+  "id": "2027.01.02",
   "items": [
     {
-      "icon": "palette",
-      "title": "Two looks",
-      "text": "Pixel, solid as before, or Liquid Glass with a slider from Clear to Tinted. Choose in Settings › Look."
-    },
-    {
-      "icon": "music_note",
-      "title": "A bigger Now Playing",
-      "text": "The artwork fills the card, across the top or at the side, with the player's own buttons. The colours can follow the song."
-    },
-    {
-      "icon": "volume_up",
-      "title": "The phone's sound on {computer}",
-      "text": "Uncompressed, and without mirroring. The button on the Now Playing card picks where it plays."
+      "icon": "arrow_upward",
+      "title": "The phone app, updated from here",
+      "text": "Home says when the phone's Conduit is older, and updates it. The one from 2026.12.27 or before has to be replaced once, over the cable."
     },
     {
       "icon": "smartphone",
-      "title": "More than one phone",
-      "text": "Pair several and switch between them: click the phone's name on Home."
+      "title": "A new phone in one click",
+      "text": "Plug it in, and Conduit puts its app there, pairs it and says what to tap. Every brand, from Android 9 on."
     },
     {
-      "icon": "tune",
-      "title": "Set up from here",
-      "text": "Settings › Set up your phone allows what Conduit needs, so nobody has to dig through Android's settings."
+      "icon": "person",
+      "title": "Calls, answered here",
+      "text": "See who is calling, answer, mute and end the call on {computer}. What else a call offers depends on the phone."
     },
     {
-      "icon": "folder",
-      "title": "Files, several at once",
-      "text": "Copy whole folders both ways, drag and drop, look at a file with Space, and cancel a running copy."
+      "icon": "mic",
+      "title": "Talk and record",
+      "text": "Take a call with the microphone and speakers of {computer}, or record it. Android 13 and newer, recording from 11, where the phone allows it."
+    },
+    {
+      "icon": "contacts",
+      "title": "Call by name",
+      "text": "Home › More › Call a number finds people by name, or press {search} and type a number. Your contacts stay on the phone."
+    },
+    {
+      "icon": "open_in_new",
+      "title": "Continue here",
+      "text": "Home › More › Continue here moves the app you have open on the phone into a window, still running. Where Android can't, the whole screen opens."
+    },
+    {
+      "icon": "apps",
+      "title": "Phone apps among your own",
+      "text": "Add one to this Mac's apps from its menu on the Apps page. Spotlight finds it, and you can drag it to the Dock.",
+      "only": "mac"
+    },
+    {
+      "icon": "apps",
+      "title": "Phone apps among your own",
+      "text": "Add one to this computer's apps from its menu on the Apps page. Then it is in your app menu, like any other.",
+      "only": "linux"
+    },
+    {
+      "icon": "history",
+      "title": "What's running on your phone",
+      "text": "Downloads, timers, directions and the like stand on Home and in the menu, as they go on, with their own buttons."
     },
     {
       "icon": "notifications",
-      "title": "Alerts you can sort",
-      "text": "Search and filter them, mute an app, look at earlier ones. A call shows a panel with Answer and Decline."
+      "title": "New alert cards",
+      "text": "The sender's picture, the text and the app's own buttons. A click opens that very chat on the phone."
     },
     {
       "icon": "photo_camera",
-      "title": "Mirror and camera",
-      "text": "Record either one, keep the phone's screen dark while you mirror, and pick the camera's shape and quality."
-    },
-    {
-      "icon": "screen_share",
-      "title": "Start it from the phone",
-      "text": "Mirror, PC Mode and camera now have tiles in the phone app that open and close them on {computer}."
-    },
-    {
-      "icon": "sports_esports",
-      "title": "Game controllers and Game Mode",
-      "text": "A controller at {computer} works on the mirrored phone. Game Mode does the same for mouse and keyboard."
-    },
-    {
-      "icon": "mouse",
-      "title": "Mouse instead of touch",
-      "text": "Dragging selects text instead of scrolling, if you want it, in the Mirror and in PC Mode."
-    },
-    {
-      "icon": "desktop_windows",
-      "title": "PC Mode grew up",
-      "text": "Previews of open windows, a calendar, volume and brightness sliders, wallpapers, app groups and icons on the desktop.",
-      "only": "mac"
-    },
-    {
-      "icon": "touch_app",
-      "title": "Control {computer} from the phone",
-      "text": "The phone as touchpad, keyboard and screen. Off until you allow it, for each phone, in Settings."
+      "title": "Photos, as you take them",
+      "text": "A new photo shows up here like a screenshot does, to copy or save. Settings › Clipboard and files can save each one by itself."
     },
     {
       "icon": "search",
-      "title": "Search for everything",
-      "text": "Press {search} to find any page, setting or action. Recent Clips keeps the last hour of the clipboard, in memory only."
-    },
-    {
-      "icon": "lan",
-      "title": "Use the network cable",
-      "text": "With Ethernet next to Wi-Fi, Conduit takes the cable and everything else stays on Wi-Fi. Switch it on in Settings.",
+      "title": "Text from pictures",
+      "text": "When a new photo or screenshot has text in it, Copy text takes it out. macOS reads it on this Mac.",
       "only": "mac"
     },
     {
-      "icon": "videocam",
-      "title": "The phone as a webcam",
-      "text": "Its camera shows up as a camera of {computer}, for any app that takes one.",
-      "only": "linux"
+      "icon": "upload_file",
+      "title": "Files into the open app",
+      "text": "Paste or drop files and pictures on the Mirror, and they go into the app that is open on the phone."
+    },
+    {
+      "icon": "cameraswitch",
+      "title": "Switch the camera",
+      "text": "Front or back with one click on Home or one tap on the phone, while the camera runs."
+    },
+    {
+      "icon": "screen_share",
+      "title": "A phone with a broken screen",
+      "text": "Say so in Settings, and its Mirror opens by itself whenever that phone comes."
+    },
+    {
+      "icon": "mouse",
+      "title": "Scrolling follows your fingers",
+      "text": "On the trackpad, a page in the Mirror now moves exactly as far as they do.",
+      "only": "mac"
     },
     {
       "icon": "check",
       "title": "Fixed",
-      "text": "The phone app opens on Android 11 again, and wireless mirroring works on phones that list themselves twice or can't send Opus sound."
+      "text": "The camera starts on phones where it never did, wireless mirroring comes back after a new pairing, and mouse instead of touch works again."
     }
   ]
 }

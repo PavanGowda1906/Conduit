@@ -119,7 +119,7 @@ adb -s "$CONDUIT_PHONE_SERIAL" install -r android/app/build/outputs/apk/optimize
 
 # Probes (resolve the phone safely; see docs/HANDOFF.md section 11). Not read-only: perf-baseline.sh sends key
 # events, launches the app and resets gfxinfo; pc-mode-probe.sh writes settings and restores them.
-python3 -m unittest discover -s scripts/tests          # 46 script tests (supply-chain pins, symbols, words alike on all apps, no per-frame drawing)
+python3 -m unittest discover -s scripts/tests          # 47 script tests (supply-chain pins, symbols, words alike on all apps, no per-frame drawing)
 ./scripts/probes/perf-baseline.sh phone|route|sizes|android|android-service|mac <label>|transport|guided|mini
 ./target/release/examples/rtt_probe --selftest|--pairing-check|--auth-check
 SERIAL="$CONDUIT_PHONE_SERIAL" MODE=cp4 bash scripts/probes/pc-mode-probe.sh

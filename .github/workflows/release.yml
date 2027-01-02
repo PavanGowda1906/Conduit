@@ -646,8 +646,9 @@ jobs:
             Anyway; on macOS 13-14 Control-click Conduit and choose Open.
             macOS may ask again for Local Network and Keychain access after an update.
           - **Conduit-Companion-*.apk**: the phone app (Android 9 or later), for setting up without a
-            cable: open it on the phone. From now on every release installs over the one before. Over a release up to
-            v2026.12.27 it doesn't: uninstall that one once and pair again.
+            cable: open it on the phone. To update, you don't need it: Conduit on the computer updates the phone app.
+            The one from v2026.12.27 or before can't be updated, only replaced, once: plug the phone in and click
+            Replace on Home. Without a cable, uninstall it on the phone, install this one and pair again.
           - **Conduit-Linux-*-x86_64.AppImage**: any 64-bit (x86_64) Linux, old or new (preview). Nothing to install:
             `chmod +x <file>`, then start it. adb and scrcpy are inside. If the phone doesn't appear over USB, install
             your system's adb USB rules (Ubuntu, Debian: `android-sdk-platform-tools-common`; Fedora: `android-tools`).

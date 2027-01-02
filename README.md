@@ -55,7 +55,7 @@ shows. Conduit puts its app on the phone, pairs it and allows what it needs.
   signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
 - **`Conduit-Companion-<version>.apk`**: the Android companion (Android 9 or later), for setting up without a cable:
   open it on the phone, or `adb -s <serial> install -r Conduit-Companion-<version>.apk`.
-- **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): see [Linux](#linux).
+- **`Conduit-Linux-…`** (preview, x86_64): see [Linux](#linux).
   - `.AppImage`: any distribution, nothing to install (`chmod +x <file>`, then start it)
   - `.pkg.tar.zst`: Arch (`sudo pacman -U <file>`)
   - `.deb`: Ubuntu 24.04+ and Debian 13+ (`sudo apt install ./<file>`)
@@ -161,18 +161,14 @@ Gradle cache, and the Gradle wrapper checks the distribution's SHA-256. To bump 
 with `git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'` and use the peeled `^{}` commit when
 there is one.
 
-To cut a release (tag a commit that is already on `main`; the workflow refuses other tags):
-
-```sh
-git tag -a v0.2.0 -m "Conduit v0.2.0"
-git push origin v0.2.0
-```
+A push to `main` is a release: the workflow makes the tag from the date (`v2026.12.27`, a second one that day gets
+`.2`). To try one first, run it by hand on another branch: it builds the same files and publishes nothing.
 
 Limits of the CI-built artifacts:
 - The APK is signed with one permanent key, kept in the repository secrets `ANDROID_KEYSTORE_BASE64` and
   `ANDROID_KEYSTORE_PASSWORD`, so each release installs over the one before; without the secrets the workflow refuses to
-  publish. It won't install over a locally built companion or a release up to v2026.12.27: uninstall that first, which
-  drops pairing.
+  publish. It won't install over a locally built companion or a release up to v2026.12.27: Conduit on the computer
+  offers to replace those releases over the cable and pairs the phone again; a locally built one has to be uninstalled first.
 - The macOS app is not notarized. First launch: see [Download](#download) (Privacy & Security > Open Anyway on
   macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access.
 

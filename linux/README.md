@@ -23,8 +23,7 @@ Status: **preview**. Arch Linux is the first-class target. Each release also has
 ## Install
 
 Ready-made x86_64 packages for Arch, Ubuntu 24.04+/Debian 13+ and the current Fedora are on the
-[Releases](https://github.com/PavanGowda1906/Conduit/releases) page, from the first release that includes the Linux
-port. The sections below build them yourself.
+[Releases](https://github.com/PavanGowda1906/Conduit/releases) page. The sections below build them yourself.
 
 ### AppImage (any distribution)
 

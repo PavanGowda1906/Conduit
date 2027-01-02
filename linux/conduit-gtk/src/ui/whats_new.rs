@@ -156,7 +156,7 @@ mod tests {
     fn the_notes_are_for_this_app() {
         let notes = read(FILE, "Ctrl+K").expect("whatsnew.json");
         assert!(notes.items.len() >= 5);
-        assert!(notes.items.iter().any(|i| i.title == "The phone as a webcam"));
+        assert!(notes.items.iter().any(|i| i.only.as_deref() == Some("linux")));
         for i in &notes.items {
             assert_ne!(i.only.as_deref(), Some("mac"), "{}", i.title);
             let words = format!("{} {}", i.title, i.text);
