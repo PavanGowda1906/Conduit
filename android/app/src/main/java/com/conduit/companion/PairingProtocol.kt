@@ -569,6 +569,8 @@ class PairingInitiator private constructor(
 sealed class PairingServerState {
     data class Listening(val uri: String, val expiresAtMs: Long) : PairingServerState()
     data class Completed(val peerId: String, val peerName: String, val sasCode: String) : PairingServerState()
+    /** Finished, but worth nothing until the computer's user confirms the code ([HeldPairing]). */
+    data class AwaitingConfirm(val peerId: String, val peerName: String, val sasCode: String) : PairingServerState()
     data object FailedLocked : PairingServerState()
     data object Expired : PairingServerState()
     data object Cancelled : PairingServerState()

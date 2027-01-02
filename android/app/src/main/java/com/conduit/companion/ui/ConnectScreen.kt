@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.conduit.companion.PairingServerState
 import kotlinx.coroutines.delay
@@ -95,7 +96,7 @@ fun ConnectScreen(status: CompanionStatus, actions: CompanionActions) {
             listening?.let { PairingCodeBox(it, status.paired, actions) }
         }
 
-        PairingEvent(status, onUnpair = ::confirmUnpair)
+        PairingEvent(status, onUnpair = ::confirmUnpair, onRefuse = actions::cancelPairing)
 
         Spacer(Modifier.size(16.dp))
         AnimatedContent(
@@ -309,7 +310,7 @@ private fun PairingCodeBox(state: PairingServerState.Listening, paired: Boolean,
 }
 
 @Composable
-private fun PairingEvent(status: CompanionStatus, onUnpair: () -> Unit) {
+private fun PairingEvent(status: CompanionStatus, onUnpair: () -> Unit, onRefuse: () -> Unit) {
     val p = LocalPixelPalette.current
     when (val s = status.pairing) {
         is PairingServerState.Completed -> Column(
@@ -327,6 +328,23 @@ private fun PairingEvent(status: CompanionStatus, onUnpair: () -> Unit) {
                 PixelText("Paired with ${s.peerName}", PixelType.titleMedium, p.onSurface, Modifier.weight(1f, fill = false), maxLines = 3)
             }
             SasCheck(s.sasCode, onUnpair)
+        }
+        is PairingServerState.AwaitingConfirm -> Column(
+            Modifier
+                .padding(top = 16.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(p.surfaceContainerLow)
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val line = PixelType.bodyMedium.copy(textAlign = TextAlign.Center)
+            PixelText("${s.peerName} wants to pair", PixelType.titleMedium, p.onSurface, maxLines = 3)
+            PixelText("Your computer should show the same code:", line, p.onSurfaceVariant)
+            SasCode(s.sasCode)
+            PixelText("It gets no access until you click Codes match there.", line, p.onSurfaceVariant)
+            PixelPillButton("Don't pair", icon = "close", height = 48.dp, onClick = onRefuse)
         }
         else -> {
             val message = when (s) {

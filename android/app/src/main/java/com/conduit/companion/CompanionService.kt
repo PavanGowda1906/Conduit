@@ -1355,6 +1355,8 @@ class CompanionService : Service() {
          * reload intent reaches the service (which may be refused from the background).
          */
         fun onCredentialsSaved(context: Context) {
+            // The newest pairing wins: an older one still waiting for "Codes match" must not replace it later.
+            PairingSessionManager.dropHeld()
             // Pairing is asking for a connection: an older "Disconnect" must not refuse it.
             if (CompanionPrefs.isPaused(context)) resumeConnections(context)
             val stale = sessions.revokeAndDetach()
