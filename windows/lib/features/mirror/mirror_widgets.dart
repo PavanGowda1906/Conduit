@@ -109,7 +109,7 @@ enum MirrorPreset {
 }
 
 String presetSummary(MirrorOptions o) => o.maxSize == null && o.bitrate == null && o.maxFps == null
-    ? 'The phone\'s own resolution; scrcpy picks bitrate and frame rate.'
+    ? 'The phone\'s own resolution, up to 60 fps. Over Wi-Fi a smaller picture.'
     : '${sizeLabel(o.maxSize)} · ${bitrateLabel(o.bitrate)} · ${fpsLabel(o.maxFps)}';
 
 List<Widget> rotationAndToggleRows(BuildContext context, MirrorOptions o) => [

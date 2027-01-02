@@ -110,6 +110,10 @@ pub struct BadSpec(pub &'static str);
 const BRIDGE_SIZE: u32 = 1600;
 const BRIDGE_BIT_RATE: u32 = 6_000_000;
 
+/// Without a limit a 120 Hz phone encodes every picture it draws. Many encoders can't keep up at full size, and the
+/// pictures queue up: seen as lag. The Mac app has the same limit.
+const FRAME_RATE: u32 = 60;
+
 pub fn arguments(s: &Spec) -> Result<Vec<OsString>, BadSpec> {
     let wifi = is_bridge_serial(&s.serial);
     if !wifi && !is_valid_usb_serial(&s.serial) {
@@ -127,7 +131,9 @@ pub fn arguments(s: &Spec) -> Result<Vec<OsString>, BadSpec> {
     // A display made for this PC is never scaled down: its text would blur.
     let own_display = matches!(s.source, Source::Desktop(_) | Source::App(_));
     number("size", "max-size", s.max_size.or((wifi && !own_display).then_some(BRIDGE_SIZE)), 64..=8192)?;
-    number("frame rate", "max-fps", s.max_fps, 1..=240)?;
+    // A camera has frame rates of its own.
+    let fps = s.max_fps.or((!matches!(s.source, Source::Camera { .. })).then_some(FRAME_RATE));
+    number("frame rate", "max-fps", fps, 1..=240)?;
     number("bit rate", "video-bit-rate", s.bit_rate.or(wifi.then_some(BRIDGE_BIT_RATE)), 100_000..=200_000_000)?;
     if s.rotation.is_some_and(|r| !matches!(r, 0 | 90 | 180 | 270)) {
         return Err(BadSpec("rotation"));
@@ -422,7 +428,10 @@ mod tests {
 
     #[test]
     fn always_names_the_phone_and_only_what_was_asked() {
-        assert_eq!(args(&spec()), ["--serial=TESTSERIAL00001", "--window-title=Phone"]);
+        assert_eq!(args(&spec()), ["--serial=TESTSERIAL00001", "--max-fps=60", "--window-title=Phone"]);
+        assert!(args(&Spec { max_fps: Some(120), ..spec() }).contains(&"--max-fps=120".into()), "the user's choice wins");
+        let camera = Source::Camera { id: None, facing: None };
+        assert!(!args(&Spec { source: camera, ..spec() }).iter().any(|a| a.starts_with("--max-fps")));
         let all = Spec { max_size: Some(1920), bit_rate: Some(8_000_000), max_fps: Some(60), rotation: Some(90), screen_off: true, stay_awake: true, show_touches: true, ..spec() };
         assert_eq!(
             args(&all)[1..],
