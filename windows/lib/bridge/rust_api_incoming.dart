@@ -62,7 +62,7 @@ mixin _Sharing on _Shared, _Clipboard {
       case incoming.ShareKind.offline:
         return;
       case incoming.ShareKind.clipboard:
-        if (s.text.isNotEmpty) await _quietly(() => _writeText(s.text));
+        if (s.text.isNotEmpty) await _quietly(() => _writeText(s.text, asked: true));
       case incoming.ShareKind.url:
         final uri = Uri.tryParse(s.text.trim());
         if (uri == null || !_isWebUri(uri)) return _offerText(s);

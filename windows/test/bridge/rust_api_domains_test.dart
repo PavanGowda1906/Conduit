@@ -816,11 +816,13 @@ void main() {
       expect(lib.calls.last, 'release 7');
     });
 
-    test('"send clipboard" on the phone goes to the clipboard', () async {
-      await start();
+    test('"send clipboard" on the phone goes to the clipboard, also when the text came from this PC', () async {
+      final api = await start();
+      await api.sendTextToPhone('hi');
       lib.shares.add(share(incoming.ShareKind.clipboard, text: 'hi'));
       await pumpEventQueue();
       expect(lib.pcWrites, [('hi', false)]);
+      expect((await api.clipboardStatus()).lastDirection, ClipboardDirection.fromPhone);
     });
   });
 

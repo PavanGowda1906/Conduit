@@ -171,11 +171,12 @@ mixin _Clipboard on _Shared {
     });
   }
 
-  /// Text from the phone onto this PC's clipboard.
-  Future<void> _writeText(String text) async {
+  /// Text from the phone onto this PC's clipboard. With [asked] the phone's user pressed Send: then it counts also when it
+  /// came from this PC.
+  Future<void> _writeText(String text, {bool asked = false}) async {
     final bytes = utf8.encode(text);
     if (bytes.length > _maxTextBytes) return _skipped('oversized');
-    if (_print(bytes) == _lastSent) return;
+    if (!asked && _print(bytes) == _lastSent) return;
     await pc.pcClipSetText(text: text, concealed: false);
     _seenToken = pc.pcClipChangeToken();
     _moved(ClipboardDirection.fromPhone, ClipboardKind.text);

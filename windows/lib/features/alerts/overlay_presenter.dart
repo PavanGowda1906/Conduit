@@ -44,6 +44,7 @@ abstract final class OverlayActions {
 }
 
 const callOverlayId = 'call';
+const clipboardOverlayId = 'clipboard';
 
 /// The overlay id for [a]: one per app, so a burst from one app replaces its card instead of stacking.
 String alertOverlayId(AlertItem a) => 'alert:${a.packageName ?? a.id}';
@@ -95,6 +96,20 @@ OverlaySpec callOverlaySpec(AppSettings s) => OverlaySpec(
       tokenSet: tokenSetFor(s),
     );
 
+/// "Text received": something the phone copied or sent is on this PC's clipboard now. Says what kind, never what.
+OverlaySpec clipboardOverlaySpec(ClipboardKind kind, AppSettings s) => OverlaySpec(
+      overlayId: clipboardOverlayId,
+      kind: OverlayKind.alert,
+      variant: s.alerts.overlayPosition == OverlayPosition.topCenter ? OverlayVariant.banner : OverlayVariant.toast,
+      appLabel: 'Clipboard',
+      title: kind == ClipboardKind.image ? 'Picture received from your phone' : 'Text received from your phone',
+      body: 'Press Ctrl+V to paste it.',
+      actions: const [OverlayActionSpec(id: OverlayActions.dismiss, label: 'Dismiss', kind: OverlayActionKind.dismiss)],
+      autoDismissAfter: const Duration(seconds: 3),
+      position: s.alerts.overlayPosition,
+      tokenSet: tokenSetFor(s),
+    );
+
 class AlertOverlayPresenter extends ChangeNotifier {
   AlertOverlayPresenter(this.env, {this.copyOtp, this.onOpenAlerts, this.toastBurst = const Duration(seconds: 10)});
 
@@ -113,6 +128,8 @@ class AlertOverlayPresenter extends ChangeNotifier {
   bool _primed = false;
   final Map<String, String> _overlayAlert = {}; // overlayId -> alert id shown in it
   bool _callShown = false;
+  bool _clipPrimed = false;
+  DateTime? _clipAt;
   final List<String> _queued = []; // alert ids held back during Focus (ids only)
   StreamSubscription<OverlayAction>? _actions;
   Timer? _toastWindow;
@@ -127,8 +144,10 @@ class AlertOverlayPresenter extends ChangeNotifier {
     _actions = api.overlayActions.listen(_onAction);
     env.alerts.addListener(_onAlerts);
     env.call.addListener(_onCall);
+    env.clipboard.addListener(_onClipboard);
     _onAlerts();
     _onCall();
+    _onClipboard();
   }
 
   void stop() {
@@ -136,6 +155,7 @@ class AlertOverlayPresenter extends ChangeNotifier {
     _started = false;
     env.alerts.removeListener(_onAlerts);
     env.call.removeListener(_onCall);
+    env.clipboard.removeListener(_onClipboard);
     unawaited(_actions?.cancel());
     _actions = null;
     _toastWindow?.cancel();
@@ -226,6 +246,17 @@ class AlertOverlayPresenter extends ChangeNotifier {
       _callShown = false;
       unawaited(_quiet(() => api.dismissOverlay(callOverlayId)));
     }
+  }
+
+  /// Held back while Windows Focus is on, like alerts, but never queued: it is only news for a moment.
+  void _onClipboard() {
+    final c = env.clipboard.value;
+    if (c == null) return;
+    final fresh = _clipPrimed && c.lastAt != null && c.lastAt != _clipAt && c.lastDirection == ClipboardDirection.fromPhone;
+    _clipPrimed = true;
+    _clipAt = c.lastAt;
+    if (!fresh || overlayDecision(focus: _focus, settings: _settings.alerts, kind: OverlayKind.alert) != OverlayDecision.show) return;
+    unawaited(_quiet(() => api.showOverlay(clipboardOverlaySpec(c.lastKind ?? ClipboardKind.text, _settings))));
   }
 
   void _onAction(OverlayAction a) {

@@ -3,6 +3,15 @@
 What tests can't show. Write the date, Windows version, phone model and Android version beside each tick; no serials, names
 or phone content. Pairing comes first: its steps are in `PORTING-STATUS.md`, section A3.
 
+## Clipboard (D6)
+
+Tried on 2027-01-02: Windows 11, realme RMX3867, Android 16, over the cable.
+
+- [x] Text both ways: Send text, Copy clipboard to phone, and a copy on the phone; Win+V does not list the phone's text.
+- [x] The PC shows "Text received from your phone", the phone "Text received from your computer"; never the text itself.
+- [ ] Pictures both ways, with their notices.
+- [ ] Over Wi-Fi.
+
 ## A4: around the window (Manoj)
 
 Without a phone:
