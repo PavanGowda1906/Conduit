@@ -127,6 +127,11 @@ object UsbPairing {
         runCatching { NotificationManagerCompat.from(context).notify(NOTICE_ID, n) }
     }
 
+    /** The code to compare is of no use once its pairing ended. */
+    internal fun cancelNotice(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(NOTICE_ID) }
+    }
+
     private const val NOTICE_ID = 1900
     private const val NOTICE_TIMEOUT_MS = 2L * 60 * 1000
 }

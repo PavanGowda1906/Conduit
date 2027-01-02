@@ -158,9 +158,11 @@ object PairingSessionManager {
         // raises the generation and then drops what is held.
         synchronized(lock) {
             check(myGeneration == generation) { "cancelled" }
-            held.hold(creds) { endHeldState(PairingServerState.Expired) }
+            held.hold(creds, onEnd = { UsbPairing.cancelNotice(context) }) { endHeldState(PairingServerState.Expired) }
         }
         UsbPairing.postCheckNotice(context, creds)
+        // It ended while the notice was on its way.
+        if (!held.holds(creds.peerId)) UsbPairing.cancelNotice(context)
     }
 
     /** A held pairing that finished is not "paired": the phone shows its code and waits. */
@@ -177,7 +179,9 @@ object PairingSessionManager {
      */
     fun confirmHeld(context: Context, peerId: String): Boolean {
         val appCtx = context.applicationContext
-        val creds = held.take(peerId) ?: return snapshot.get().let { it.isPaired && it.peerId == peerId }
+        val creds = held.take(peerId) ?: return savedBefore(peerId, snapshot.get()) {
+            SecureKeyStore(appCtx.filesDir).load()?.let { stored -> stored.peerId.also { stored.wipe() } }
+        }
         return try {
             saveUsbPairing(appCtx, creds)
             publish { it.copy(serverState = PairingServerState.Completed(creds.peerId, creds.deviceName, creds.sasCode)) }
@@ -189,6 +193,10 @@ object PairingSessionManager {
             creds.wipe()
         }
     }
+
+    /** The snapshot knows nothing yet when the app was started again after saving: then the stored pairing counts. */
+    internal fun savedBefore(peerId: String, now: Snapshot, storedPeerId: () -> String?): Boolean =
+        peerId == if (now.loaded) now.peerId.takeIf { now.isPaired } else runCatching(storedPeerId).getOrNull()
 
     /** The user of either side said no, or something newer takes its place. */
     fun dropHeld(peerId: String? = null): Boolean {

@@ -14,18 +14,22 @@ class HeldPairing(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val schedule: (Long, () -> Unit) -> () -> Unit = ::runLater,
 ) {
-    private class Held(val creds: PairedCredentials, val deadlineMs: Long) {
+    private class Held(val creds: PairedCredentials, val deadlineMs: Long, val onEnd: () -> Unit) {
         var stopTimer: () -> Unit = {}
     }
 
     private val lock = Any()
     private var held: Held? = null
 
-    /** Keeps a copy of [creds] (the pairing server wipes its own); [onExpired] runs when nobody confirmed. */
-    fun hold(creds: PairedCredentials, onExpired: () -> Unit) {
+    /**
+     * Keeps a copy of [creds] (the pairing server wipes its own). [onExpired] runs when nobody confirmed, [onEnd]
+     * whenever it is no longer held: confirmed, refused, replaced or too old.
+     */
+    fun hold(creds: PairedCredentials, onEnd: () -> Unit = {}, onExpired: () -> Unit) {
         val next = Held(
             PairedCredentials(creds.sessionKey.copyOf(), creds.peerId, creds.deviceName, creds.sasCode),
             now() + ttlMs,
+            onEnd,
         )
         synchronized(lock) {
             held?.let(::forget)
@@ -39,6 +43,7 @@ class HeldPairing(
         val h = held?.takeIf { it.creds.peerId == peerId } ?: return null
         held = null
         h.stopTimer()
+        h.onEnd()
         if (now() < h.deadlineMs) return h.creds
         h.creds.wipe()
         null
@@ -52,16 +57,20 @@ class HeldPairing(
         true
     }
 
+    fun holds(peerId: String): Boolean = synchronized(lock) { held?.creds?.peerId == peerId }
+
     private fun dropExactly(h: Held): Boolean = synchronized(lock) {
         if (held !== h) return false
         held = null
         h.creds.wipe()
+        h.onEnd()
         true
     }
 
     private fun forget(h: Held) {
         h.stopTimer()
         h.creds.wipe()
+        h.onEnd()
     }
 
     companion object {

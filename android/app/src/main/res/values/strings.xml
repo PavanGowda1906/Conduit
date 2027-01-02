@@ -101,6 +101,7 @@
     </plurals>
     <string name="action_send_clipboard">Send clipboard</string>
     <string name="clipboard_push_sent">Clipboard sent to your computer</string>
+    <string name="clipboard_notice_description">A short message when your computer puts text or a picture on this phone\u2019s clipboard. It never shows what it is.</string>
     <string name="clipboard_received_text">Text received from your computer</string>
     <string name="clipboard_received_image">Picture received from your computer</string>
     <string name="clipboard_push_empty">Clipboard has no text</string>

@@ -16,6 +16,7 @@ object CompanionPrefs {
     private const val KEY_WIRELESS_ENABLED = "wireless_enabled"
     private const val KEY_USER_DISABLED = "user_disabled"
     private const val KEY_SAVER_DONE = "makers_saver_done"
+    private const val KEY_CLIP_NOTICE = "clipboard_notice"
     private const val KEY_TOUCHPAD_NATURAL = "touchpad_natural_scrolling"
     private const val KEY_TOUCHPAD_SPEED = "touchpad_speed"
 
@@ -51,6 +52,11 @@ object CompanionPrefs {
     fun setUserDisabled(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_USER_DISABLED, value).apply()
     }
+
+    /** Say when the computer puts something on the clipboard. Off: a computer may send every copy. */
+    fun clipNotice(context: Context): Boolean = prefs(context).getBoolean(KEY_CLIP_NOTICE, false)
+
+    fun setClipNotice(context: Context, value: Boolean) = prefs(context).edit().putBoolean(KEY_CLIP_NOTICE, value).apply()
 
     /** The touchpad scrolls like this phone's own pages (true) or the other way round. */
     fun touchpadNatural(context: Context): Boolean = prefs(context).getBoolean(KEY_TOUCHPAD_NATURAL, true)

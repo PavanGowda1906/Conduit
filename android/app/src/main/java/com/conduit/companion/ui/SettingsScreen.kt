@@ -101,6 +101,19 @@ fun SettingsScreen(
         }
     }
 
+    // Clipboard
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("Clipboard")
+        PixelSegmentedGroup {
+            PixelToggleRow(
+                SegmentPosition.Single, "content_paste", "Say when something arrives",
+                stringResource(R.string.clipboard_notice_description),
+                checked = status.clipNotice,
+                onCheckedChange = actions::setClipNotice,
+            )
+        }
+    }
+
     // Wireless camera & screen
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionLabel("Camera & screen")

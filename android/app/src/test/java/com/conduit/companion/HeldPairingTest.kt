@@ -30,6 +30,43 @@ class HeldPairingTest {
         assertTrue("the timer went with it", timers.isEmpty())
     }
 
+    /** The notice with the code goes away with the pairing, however that ends. */
+    @Test
+    fun saysOnceThatItEnded() {
+        var ended = 0
+        fun hold(id: String) = slot.hold(creds(id), onEnd = { ended++ }) {}
+        hold(idA)
+        assertTrue(slot.holds(idA))
+        assertEquals(0, ended)
+        slot.take(idA)
+        assertEquals("confirmed", 1, ended)
+        hold(idA)
+        slot.drop(idA)
+        assertEquals("refused", 2, ended)
+        hold(idA)
+        hold(idB)
+        assertEquals("replaced", 3, ended)
+        timers.single()()
+        assertEquals("expired", 4, ended)
+        slot.drop()
+        assertEquals(4, ended)
+        assertFalse(slot.holds(idB))
+    }
+
+    /** Saved, then the app was started again before the computer had its answer. */
+    @Test
+    fun aConfirmationAskedAgainFindsTheSavedPairing() {
+        fun before(snapshot: PairingSessionManager.Snapshot, stored: String?) =
+            PairingSessionManager.savedBefore(idA, snapshot) { stored }
+        val fresh = PairingSessionManager.Snapshot(false, null, null, null, null)
+        assertTrue(before(fresh, idA))
+        assertFalse(before(fresh, idB))
+        assertFalse(before(fresh, null))
+        assertFalse(PairingSessionManager.savedBefore(idA, fresh) { error("keystore") })
+        assertTrue(before(fresh.copy(isPaired = true, peerId = idA, loaded = true), null))
+        assertFalse("unpaired since", before(fresh.copy(loaded = true), idA))
+    }
+
     /** The pairing server wipes its own copy right after the exchange. */
     @Test
     fun keepsItsOwnCopyOfTheKey() {
