@@ -42,6 +42,32 @@ impl std::fmt::Debug for Media {
     }
 }
 
+/// The playing app's position and what it lets others do with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Player {
+    pub available: bool,
+    pub package: String,
+    /// The position moves on by itself.
+    pub is_advancing: bool,
+    pub position_ms: i64,
+    /// -1 when unknown, as for a live stream.
+    pub duration_ms: i64,
+    pub can_seek: bool,
+}
+
+impl From<conduit_ffi::PlayerInfo> for Player {
+    fn from(p: conduit_ffi::PlayerInfo) -> Self {
+        Self {
+            available: p.available,
+            package: p.package,
+            is_advancing: p.is_advancing,
+            position_ms: p.position_ms,
+            duration_ms: p.duration_ms,
+            can_seek: p.can_seek,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallPhase {
     Idle,
@@ -84,6 +110,7 @@ pub enum TelemetryKind {
     Snapshot,
     Battery,
     Media,
+    Player,
     Call,
     Ring,
     Theme,
@@ -97,6 +124,7 @@ pub struct TelemetryEvent {
     pub snapshot: Option<Telemetry>,
     pub battery: Option<Battery>,
     pub media: Option<Media>,
+    pub player: Option<Player>,
     pub call: Option<Call>,
     pub is_ringing: bool,
     pub theme: Option<PhoneTheme>,
@@ -167,22 +195,25 @@ impl From<conduit_ffi::TelemetryInfo> for Telemetry {
 
 impl TelemetryEvent {
     fn base(kind: TelemetryKind) -> Self {
-        Self { kind, snapshot: None, battery: None, media: None, call: None, is_ringing: false, theme: None }
+        Self { kind, snapshot: None, battery: None, media: None, player: None, call: None, is_ringing: false, theme: None }
     }
 }
 
-impl From<conduit_ffi::TelemetryUpdate> for TelemetryEvent {
-    fn from(u: conduit_ffi::TelemetryUpdate) -> Self {
+impl TelemetryEvent {
+    /// `None` for what this app does not show yet.
+    fn from_update(u: conduit_ffi::TelemetryUpdate) -> Option<Self> {
         use conduit_ffi::TelemetryUpdate as U;
-        match u {
+        Some(match u {
             U::Snapshot { snapshot } => Self { snapshot: Some(snapshot.into()), ..Self::base(TelemetryKind::Snapshot) },
             U::Battery { battery } => Self { battery: Some(battery.into()), ..Self::base(TelemetryKind::Battery) },
             U::Media { media } => Self { media: Some(media.into()), ..Self::base(TelemetryKind::Media) },
+            U::Player { player } => Self { player: Some(player.into()), ..Self::base(TelemetryKind::Player) },
             U::Call { call } => Self { call: Some(call.into()), ..Self::base(TelemetryKind::Call) },
             U::Ring { is_ringing } => Self { is_ringing, ..Self::base(TelemetryKind::Ring) },
             U::Theme { theme } => Self { theme: Some(theme.into()), ..Self::base(TelemetryKind::Theme) },
             U::Offline => Self::base(TelemetryKind::Offline),
-        }
+            U::CallControls { .. } => return None,
+        })
     }
 }
 
@@ -190,7 +221,9 @@ struct TelemetryForwarder(StreamSink<TelemetryEvent>);
 
 impl TelemetryListener for TelemetryForwarder {
     fn on_update(&self, update: conduit_ffi::TelemetryUpdate) {
-        let _ = self.0.add(update.into());
+        if let Some(event) = TelemetryEvent::from_update(update) {
+            let _ = self.0.add(event);
+        }
     }
 }
 
@@ -223,6 +256,12 @@ pub async fn media_control(command: MediaCommand) -> Result<(), BridgeError> {
         MediaCommand::Prev => conduit_ffi::MediaAction::Prev,
     };
     on_runtime(async move { c.media_control(action).await }).await
+}
+
+/// Moves the playing app `package` to a position. A conflict when another app plays by now.
+pub async fn player_seek(package: String, position_ms: i64) -> Result<(), BridgeError> {
+    let c = core::client()?;
+    on_runtime(async move { c.player_command(package, conduit_ffi::PlayerCommandKind::Seek { position_ms }).await }).await
 }
 
 pub async fn call_control(answer: bool) -> Result<(), BridgeError> {

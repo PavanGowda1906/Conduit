@@ -1,36 +1,50 @@
-//! Wireless scrcpy: adb over the encrypted tunnel. The phone arms adbd on a random port
-//! (49152-65535, never 5555); this PC proxies `127.0.0.1:<local port>` to it through the tunnel.
+//! Wireless scrcpy: adb over the encrypted tunnel (see `conduit_host::wireless`). adbd on the phone listens on 5555, which
+//! it shares with Shizuku; this PC's end binds `127.0.0.1` only.
 
 use super::types::BridgeError;
-use crate::core::{self, on_runtime};
+use crate::core::{self, runtime};
 use crate::frb_generated::StreamSink;
+use crate::wireless;
 use conduit_ffi::AdbBridgeListener;
+use std::future::Future;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbBridgeState {
+    /// The phone app can do it.
     pub supported: bool,
+    /// The phone's own switch.
     pub enabled: bool,
     pub armed_port: Option<u16>,
+    /// This PC's end, while it runs.
+    pub local_port: Option<u16>,
+    /// Checked: it leads to the paired phone.
+    pub ready: bool,
 }
 
-fn map(i: conduit_ffi::AdbBridgeInfo) -> AdbBridgeState {
-    AdbBridgeState { supported: i.supported, enabled: i.enabled, armed_port: i.armed_port }
+fn now(i: conduit_ffi::AdbBridgeInfo) -> AdbBridgeState {
+    AdbBridgeState {
+        supported: i.supported,
+        enabled: i.enabled,
+        armed_port: i.armed_port,
+        local_port: core::client().ok().and_then(|c| c.adb_bridge_local_port()),
+        ready: wireless::bridge_serial().is_some(),
+    }
 }
 
-#[flutter_rust_bridge::frb(sync)]
 pub fn adb_bridge_state() -> Result<AdbBridgeState, BridgeError> {
-    Ok(map(core::client()?.adb_bridge_info()))
+    Ok(now(core::client()?.adb_bridge_info()))
 }
 
 struct Forwarder(StreamSink<AdbBridgeState>);
 
 impl AdbBridgeListener for Forwarder {
     fn on_adb_bridge(&self, info: conduit_ffi::AdbBridgeInfo) {
-        let _ = self.0.add(map(info));
+        let _ = self.0.add(now(info));
     }
 }
 
+/// The phone's side; emits the current state first.
 pub fn watch_adb_bridge(sink: StreamSink<AdbBridgeState>) -> Result<(), BridgeError> {
     let c = core::client()?;
     let sub = c.subscribe_adb_bridge(Arc::new(Forwarder(sink)));
@@ -38,42 +52,31 @@ pub fn watch_adb_bridge(sink: StreamSink<AdbBridgeState>) -> Result<(), BridgeEr
     Ok(())
 }
 
-pub async fn adb_bridge_set_enabled(enabled: bool) -> Result<AdbBridgeState, BridgeError> {
-    let c = core::client()?;
-    on_runtime(async move { c.adb_bridge_set_enabled(enabled).await }).await.map(map)
+async fn on_rt<T: Send + 'static>(f: impl Future<Output = Result<T, BridgeError>> + Send + 'static) -> Result<T, BridgeError> {
+    runtime()?.spawn(f).await.map_err(|_| BridgeError::platform("task failed"))?
 }
 
-/// Records the port adbd was armed on (after `adb -s <usb serial> tcpip <port>`).
-pub async fn adb_bridge_arm(port: u16) -> Result<AdbBridgeState, BridgeError> {
-    if port < 49152 {
-        return Err(BridgeError::new(super::types::ErrorKind::InvalidArgument, "port must be 49152-65535"));
-    }
-    let c = core::client()?;
-    on_runtime(async move { c.adb_bridge_arm(port).await }).await.map(map)
+/// The user's click: turns it on at the phone and opens 5555, over the cable or the phone's paired Wireless debugging.
+/// `NeedsUsb`: the cable is needed once.
+pub async fn arm_wireless() -> Result<(), BridgeError> {
+    on_rt(wireless::arm()).await
 }
 
-pub async fn adb_bridge_disarm() -> Result<AdbBridgeState, BridgeError> {
-    let c = core::client()?;
-    on_runtime(async move { c.adb_bridge_disarm().await }).await.map(map)
+/// After the phone came back over the network: connects again if the user had it on.
+pub async fn resume_wireless() -> Result<(), BridgeError> {
+    on_rt(async { wireless::resume(true).await.map(|_| ()) }).await
 }
 
-/// Starts the local proxy; returns the loopback port for `adb connect 127.0.0.1:<port>`.
-pub async fn start_adb_bridge() -> Result<u16, BridgeError> {
-    let c = core::client()?;
-    on_runtime(async move { c.start_adb_bridge().await }).await
+/// The connection is gone, or the app ends. Changes nothing on the phone.
+pub async fn release_wireless() -> Result<(), BridgeError> {
+    on_rt(async {
+        wireless::let_go().await;
+        Ok(())
+    })
+    .await
 }
 
-pub fn stop_adb_bridge() -> Result<(), BridgeError> {
-    core::client()?.stop_adb_bridge();
-    Ok(())
-}
-
-#[flutter_rust_bridge::frb(sync)]
-pub fn adb_bridge_local_port() -> Option<u16> {
-    core::client().ok()?.adb_bridge_local_port()
-}
-
-/// The serial adb uses for the bridge (`127.0.0.1:<port>`), so tunnel hooks skip it.
-pub fn set_adb_bridge_serial(serial: Option<String>) -> Result<(), BridgeError> {
-    core::client()?.set_adb_bridge_serial(serial).map_err(BridgeError::from)
+/// The user's click: nothing is forwarded any more. 5555 stays open for Shizuku.
+pub async fn disarm_wireless() -> Result<(), BridgeError> {
+    on_rt(wireless::disarm()).await
 }

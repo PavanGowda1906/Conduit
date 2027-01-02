@@ -43,66 +43,89 @@ Future<void> _advance(WidgetTester t, FakeConduitApi api, Duration d) async {
   await settle(t, const Duration(milliseconds: 1100));
 }
 
-void main() {
-  testWidgets('the offer appears with its SAS, label and countdown', (t) async {
-    final (api, _) = await _pump(t);
-    expect(_panel, findsNothing);
-    await _advance(t, api, const Duration(seconds: 1));
-    expect(_panel, findsOneWidget);
-    expect(find.text('Demo Phone is plugged in and asks to pair with this PC.'), findsOneWidget);
-    expect(find.text('482 913'), findsOneWidget);
-    expect(find.text('Expires in 2:00'), findsOneWidget);
-  });
+Future<(FakeConduitApi, ConduitEnv)> _offer(WidgetTester t) async {
+  final (api, env) = await _pump(t);
+  await _advance(t, api, const Duration(seconds: 1));
+  return (api, env);
+}
 
-  testWidgets('never auto-accepted: waiting changes nothing', (t) async {
-    final (api, _) = await _pump(t);
-    await _advance(t, api, const Duration(seconds: 1));
+Future<void> _tap(WidgetTester t, String text) async {
+  await t.tap(find.text(text));
+  await settle(t);
+}
+
+void main() {
+  testWidgets('the offer warns about the old computer first; no code and no pairing yet', (t) async {
+    final (api, _) = await _offer(t);
+    expect(_panel, findsOneWidget);
+    expect(find.textContaining('Demo Phone is plugged in'), findsOneWidget);
+    expect(find.text(replaceWarning), findsOneWidget);
+    expect(find.byKey(const Key('sas')), findsNothing);
+    expect(find.text('Cancel'), findsOneWidget);
     for (var i = 0; i < 6; i++) {
       await _advance(t, api, const Duration(seconds: 10));
     }
-    expect(_panel, findsOneWidget);
-    expect(api.calls, isNot(contains('acceptUsbPair')));
+    expect(api.calls, isNot(contains('startUsbPairing')), reason: 'waiting changes nothing');
     expect((await api.phoneRoster()).phones, isEmpty);
   });
 
-  testWidgets('decline', (t) async {
-    final (api, env) = await _pump(t);
-    await _advance(t, api, const Duration(seconds: 1));
-    await t.tap(find.text('Decline'));
-    await settle(t);
+  testWidgets('cancel at the warning', (t) async {
+    final (api, env) = await _offer(t);
+    await _tap(t, 'Cancel');
     expect(_panel, findsNothing);
     expect(api.calls, contains('declineUsbPair'));
-    expect(api.calls, isNot(contains('acceptUsbPair')));
-    expect(env.messages.current?.text, 'Pairing declined');
+    expect(api.calls, isNot(contains('startUsbPairing')));
+    expect(env.messages.current?.text, 'Nothing was paired');
   });
 
-  testWidgets('accept pairs the phone', (t) async {
-    final (api, env) = await _pump(t);
-    await _advance(t, api, const Duration(seconds: 1));
-    await t.tap(find.text('Codes match, pair'));
-    await settle(t);
+  testWidgets('Continue shows the codes; only Codes match pairs', (t) async {
+    final (api, env) = await _offer(t);
+    await _tap(t, 'Continue');
+    expect(find.text('135 790'), findsOneWidget);
+    await _advance(t, api, const Duration(seconds: 30));
+    expect((await api.phoneRoster()).phones, isEmpty);
+    await _tap(t, 'Codes match');
     expect(_panel, findsNothing);
-    expect(api.calls, contains('acceptUsbPair'));
     expect((await api.phoneRoster()).phones.single.label, 'Demo Phone');
     expect(env.messages.current?.text, 'Paired with Demo Phone');
   });
 
-  testWidgets('an accept failure stays on the panel with its copy', (t) async {
-    final (api, _) = await _pump(t);
-    await _advance(t, api, const Duration(seconds: 1));
-    api.failNext('acceptUsbPair', FailureCode.adbUnauthorized);
-    await t.tap(find.text('Codes match, pair'));
-    await settle(t);
+  testWidgets('cancel at the codes ends it and mentions Unpair', (t) async {
+    final (api, env) = await _offer(t);
+    await _tap(t, 'Continue');
+    await _tap(t, 'Cancel');
+    expect(_panel, findsNothing);
+    expect(api.calls, contains('cancelPairing'));
+    expect(api.calls, isNot(contains('confirmPairing')));
+    expect((await api.phoneRoster()).phones, isEmpty);
+    expect(env.messages.current?.hint, unpairHint);
+    await t.pump(const Duration(seconds: 13));
+  });
+
+  testWidgets('a failure stays on the panel with its copy', (t) async {
+    final (api, _) = await _offer(t);
+    api.failNext('startUsbPairing', FailureCode.adbUnauthorized);
+    await _tap(t, 'Continue');
     expect(_panel, findsOneWidget);
     expect(find.textContaining('USB debugging is not allowed yet'), findsOneWidget);
   });
 
-  testWidgets('expires after two minutes and returns to idle', (t) async {
-    final (api, env) = await _pump(t);
-    await _advance(t, api, const Duration(seconds: 1));
+  testWidgets('the offer and the codes both run out', (t) async {
+    final (api, env) = await _offer(t);
     await _advance(t, api, const Duration(seconds: 121));
     expect(_panel, findsNothing);
-    expect(env.messages.current?.text, startsWith('The USB pairing offer expired'));
-    expect(api.calls, isNot(contains('acceptUsbPair')));
+    expect(env.messages.current?.text, startsWith('USB pairing ran out of time'));
+    expect(api.calls, isNot(contains('startUsbPairing')));
+    await t.pump(const Duration(seconds: 7));
+  });
+
+  testWidgets('unanswered codes run out without pairing', (t) async {
+    final (api, env) = await _offer(t);
+    await _tap(t, 'Continue');
+    await _advance(t, api, const Duration(seconds: 121));
+    expect(_panel, findsNothing);
+    expect(env.messages.current?.hint, unpairHint);
+    expect((await api.phoneRoster()).phones, isEmpty);
+    await t.pump(const Duration(seconds: 13));
   });
 }

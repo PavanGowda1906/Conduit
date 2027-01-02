@@ -95,6 +95,8 @@ interface CompanionActions {
     fun sendClipboard()
     /** Opens the system file picker and sends the picked files to the paired computer. */
     fun sendFiles()
+    /** Say when the computer puts something on this phone's clipboard. */
+    fun setClipNotice(enabled: Boolean)
     fun setCallAwareness(enabled: Boolean)
     /** Look up who is calling, on phones whose own alert doesn't reach Conduit. */
     fun setCallerLookup(enabled: Boolean)

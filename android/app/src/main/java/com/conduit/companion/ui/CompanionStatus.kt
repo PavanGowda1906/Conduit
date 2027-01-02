@@ -121,6 +121,8 @@ data class CompanionStatus(
     val saver: MakersSaver? = null,
     /** The user has seen to it. */
     val saverDone: Boolean = false,
+    /** Say when the computer puts something on the clipboard here. */
+    val clipNotice: Boolean = false,
     /** Android's page for Conduit Input was opened from here since the app started. */
     val inputTried: Boolean = false,
     /** Whether Conduit looks up who is calling, where the phone's own alert doesn't say it. */
@@ -250,6 +252,7 @@ data class CompanionStatus(
                 pairingError = snap.lastError,
                 localIps = NetworkAddressHelper.localCandidateIps(),
                 callAwareness = callPrefs.enabled && has(Manifest.permission.READ_PHONE_STATE),
+                clipNotice = CompanionPrefs.clipNotice(context),
                 hasTelephony = telephony,
                 access = access,
                 bridgeEnabled = bridge.enabled,

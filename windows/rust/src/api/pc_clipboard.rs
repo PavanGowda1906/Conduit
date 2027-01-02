@@ -11,9 +11,41 @@ pub fn pc_clip_get_text() -> Result<Option<String>, BridgeError> {
     cb::get_text().map_err(err)
 }
 
-/// `concealed`: one-time codes (hidden from clipboard monitors too).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipForPhone {
+    /// `text` may be sent.
+    Text,
+    /// No text; there may be a picture.
+    NoText,
+    /// Marked as private by the program that copied it, or written by Conduit itself.
+    Concealed,
+    TooLarge,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipRead {
+    pub kind: ClipForPhone,
+    pub text: Option<String>,
+}
+
+/// What of this PC's clipboard may go to the phone (at most 256 KiB, the phone's limit).
+pub fn pc_clip_read_for_phone() -> Result<ClipRead, BridgeError> {
+    Ok(match cb::read_for_phone(256 * 1024).map_err(err)? {
+        cb::ForPhone::Text(t) => ClipRead { kind: ClipForPhone::Text, text: Some(t) },
+        cb::ForPhone::Nothing => ClipRead { kind: ClipForPhone::NoText, text: None },
+        cb::ForPhone::Concealed => ClipRead { kind: ClipForPhone::Concealed, text: None },
+        cb::ForPhone::TooLarge => ClipRead { kind: ClipForPhone::TooLarge, text: None },
+    })
+}
+
+/// Empties the clipboard if it still holds what Conduit wrote last (on quit).
+pub fn pc_clip_clear_if_ours() -> Result<bool, BridgeError> {
+    cb::clear_if_ours().map_err(err)
+}
+
+/// `concealed`: one-time codes; they are removed again after 45 s.
 pub fn pc_clip_set_text(text: String, concealed: bool) -> Result<(), BridgeError> {
-    cb::set_text(&text, concealed).map_err(err)
+    if concealed { cb::set_one_time_code(&text) } else { cb::set_text(&text, false) }.map_err(err)
 }
 
 #[flutter_rust_bridge::frb(sync)]

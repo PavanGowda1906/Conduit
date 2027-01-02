@@ -1,6 +1,6 @@
 //! adb actions on the paired phone: Open on Phone, App Info, Uninstall, Install APK.
-//! Only the paired phone: the serial saved at pairing (when attached), else the only attached
-//! phone with Conduit; never plain `adb`, never another device.
+//! Only the paired phone (`adb::paired_phone`): the serial saved at pairing and no other; paired
+//! over Wi-Fi, the only attached phone with Conduit. Never plain `adb`.
 
 use super::types::{BridgeError, ErrorKind};
 use crate::core::runtime;
@@ -9,25 +9,17 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn no_phone() -> BridgeError {
-    BridgeError::new(ErrorKind::NotConnected, "This needs the phone on USB.")
+    BridgeError::new(ErrorKind::NeedsUsb, "This needs the phone on USB.")
 }
 
 async fn target() -> Result<(PathBuf, String), BridgeError> {
-    let adb_path = adb::locate_adb().ok_or_else(|| BridgeError::platform("adb not found: install Android platform-tools"))?;
-    let phones = adb::list_phones(&adb_path).await.map_err(|e| BridgeError::platform(e.to_string()))?;
-    let saved = creds::load().ok().flatten().and_then(|c| c.usb_serial.clone());
-    if let Some(s) = saved {
-        if phones.iter().any(|p| p.serial == s) {
-            return Ok((adb_path, s));
-        }
+    let adb_path = adb::locate_adb().ok_or_else(|| BridgeError::new(ErrorKind::AdbMissing, "adb not found: install Android platform-tools"))?;
+    let saved = creds::load().map_err(|e| BridgeError::platform(e.to_string()))?.and_then(|c| c.usb_serial);
+    match adb::paired_phone(&adb_path, saved.as_deref()).await {
+        Ok(serial) => Ok((adb_path, serial)),
+        Err(adb::AdbError::NoPhone | adb::AdbError::InvalidSerial) => Err(no_phone()),
+        Err(e) => Err(BridgeError::platform(e.to_string())),
     }
-    let mut with_app = Vec::new();
-    for p in phones {
-        if adb::has_companion(&adb_path, &p.serial).await.unwrap_or(false) {
-            with_app.push(p.serial);
-        }
-    }
-    if with_app.len() == 1 { Ok((adb_path, with_app.remove(0))) } else { Err(no_phone()) }
 }
 
 async fn exec(args: Vec<String>, timeout: Duration, check_error_lines: bool) -> Result<(), BridgeError> {
@@ -76,6 +68,12 @@ pub async fn open_app_info(pkg: String) -> Result<(), BridgeError> {
         true,
     )
     .await
+}
+
+/// Force stops the app on the phone.
+pub async fn stop_app(pkg: String) -> Result<(), BridgeError> {
+    let p = package(&pkg)?;
+    exec(vec!["shell".into(), "am".into(), "force-stop".into(), p], Duration::from_secs(10), true).await
 }
 
 /// Removes the app and its data. Refused for the Conduit companion.

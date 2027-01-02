@@ -16,13 +16,19 @@ import 'api/files.dart';
 import 'api/handoff.dart';
 import 'api/hotkeys.dart';
 import 'api/incoming.dart';
+import 'api/mirror.dart';
 import 'api/notifications.dart';
 import 'api/pairing.dart';
 import 'api/pc_clipboard.dart';
+import 'api/pc_mode.dart';
 import 'api/phone_apps.dart';
+import 'api/platform.dart';
 import 'api/prefs.dart';
+import 'api/remote_pc.dart';
+import 'api/shell.dart';
 import 'api/system.dart';
 import 'api/types.dart';
+import 'api/usb_offers.dart';
 import 'api/window.dart';
 
 import 'dart:async';
@@ -49,13 +55,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<bool> dco_decode_StreamSink_bool_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<ClipPush> dco_decode_StreamSink_clip_push_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<DiscoveryInfo> dco_decode_StreamSink_discovery_info_Sse(
+    dynamic raw,
+  );
 
   @protected
   RustStreamSink<int> dco_decode_StreamSink_i_32_Sse(dynamic raw);
 
   @protected
   RustStreamSink<IncomingShare> dco_decode_StreamSink_incoming_share_Sse(
+    dynamic raw,
+  );
+
+  @protected
+  RustStreamSink<MirrorEvent> dco_decode_StreamSink_mirror_event_Sse(
     dynamic raw,
   );
 
@@ -68,10 +87,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<PcModeEvent> dco_decode_StreamSink_pc_mode_event_Sse(
+    dynamic raw,
+  );
+
+  @protected
+  RustStreamSink<RemotePcNews> dco_decode_StreamSink_remote_pc_news_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<Route> dco_decode_StreamSink_route_Sse(dynamic raw);
 
   @protected
   RustStreamSink<Screenshot> dco_decode_StreamSink_screenshot_Sse(dynamic raw);
+
+  @protected
+  RustStreamSink<SessionInfo> dco_decode_StreamSink_session_info_Sse(
+    dynamic raw,
+  );
+
+  @protected
+  RustStreamSink<ShellSignal> dco_decode_StreamSink_shell_signal_Sse(
+    dynamic raw,
+  );
 
   @protected
   RustStreamSink<TelemetryEvent> dco_decode_StreamSink_telemetry_event_Sse(
@@ -84,7 +123,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<UsbOffer> dco_decode_StreamSink_usb_offer_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
+
+  @protected
+  AdapterInfo dco_decode_adapter_info(dynamic raw);
 
   @protected
   AdbBridgeState dco_decode_adb_bridge_state(dynamic raw);
@@ -96,19 +141,49 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Battery dco_decode_battery(dynamic raw);
 
   @protected
+  BleRadio dco_decode_ble_radio(dynamic raw);
+
+  @protected
+  BleResult dco_decode_ble_result(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
   Battery dco_decode_box_autoadd_battery(dynamic raw);
 
   @protected
+  BleResult dco_decode_box_autoadd_ble_result(dynamic raw);
+
+  @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
+  BridgeError dco_decode_box_autoadd_bridge_error(dynamic raw);
+
+  @protected
   Call dco_decode_box_autoadd_call(dynamic raw);
+
+  @protected
+  CameraFace dco_decode_box_autoadd_camera_face(dynamic raw);
 
   @protected
   ConnectionProblem dco_decode_box_autoadd_connection_problem(dynamic raw);
 
   @protected
+  FocusKind dco_decode_box_autoadd_focus_kind(dynamic raw);
+
+  @protected
+  PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
+
+  @protected
   Media dco_decode_box_autoadd_media(dynamic raw);
+
+  @protected
+  MirrorEnd dco_decode_box_autoadd_mirror_end(dynamic raw);
+
+  @protected
+  MirrorSpec dco_decode_box_autoadd_mirror_spec(dynamic raw);
 
   @protected
   Notif dco_decode_box_autoadd_notif(dynamic raw);
@@ -117,7 +192,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OrientationEvent dco_decode_box_autoadd_orientation_event(dynamic raw);
 
   @protected
+  OverlayCard dco_decode_box_autoadd_overlay_card(dynamic raw);
+
+  @protected
   PairedInfo dco_decode_box_autoadd_paired_info(dynamic raw);
+
+  @protected
+  PcModeSpec dco_decode_box_autoadd_pc_mode_spec(dynamic raw);
 
   @protected
   PhoneInfo dco_decode_box_autoadd_phone_info(dynamic raw);
@@ -126,13 +207,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PhoneTheme dco_decode_box_autoadd_phone_theme(dynamic raw);
 
   @protected
+  Player dco_decode_box_autoadd_player(dynamic raw);
+
+  @protected
+  PowerInfo dco_decode_box_autoadd_power_info(dynamic raw);
+
+  @protected
   RgbaImage dco_decode_box_autoadd_rgba_image(dynamic raw);
+
+  @protected
+  ShellNowPlaying dco_decode_box_autoadd_shell_now_playing(dynamic raw);
 
   @protected
   Telemetry dco_decode_box_autoadd_telemetry(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_16(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
 
   @protected
   BridgeError dco_decode_bridge_error(dynamic raw);
@@ -144,10 +240,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CallPhase dco_decode_call_phase(dynamic raw);
 
   @protected
+  CameraFace dco_decode_camera_face(dynamic raw);
+
+  @protected
   CameraSensorInfo dco_decode_camera_sensor_info(dynamic raw);
 
   @protected
+  CardAction dco_decode_card_action(dynamic raw);
+
+  @protected
+  CardActionKind dco_decode_card_action_kind(dynamic raw);
+
+  @protected
+  CardColors dco_decode_card_colors(dynamic raw);
+
+  @protected
+  CardCorner dco_decode_card_corner(dynamic raw);
+
+  @protected
   ChargeSource dco_decode_charge_source(dynamic raw);
+
+  @protected
+  ClipForPhone dco_decode_clip_for_phone(dynamic raw);
 
   @protected
   ClipImage dco_decode_clip_image(dynamic raw);
@@ -156,7 +270,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClipPush dco_decode_clip_push(dynamic raw);
 
   @protected
+  ClipRead dco_decode_clip_read(dynamic raw);
+
+  @protected
   ConnectionProblem dco_decode_connection_problem(dynamic raw);
+
+  @protected
+  DiscoveryInfo dco_decode_discovery_info(dynamic raw);
 
   @protected
   ErrorKind dco_decode_error_kind(dynamic raw);
@@ -169,6 +289,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilePage dco_decode_file_page(dynamic raw);
+
+  @protected
+  FocusKind dco_decode_focus_kind(dynamic raw);
+
+  @protected
+  FoundAddress dco_decode_found_address(dynamic raw);
+
+  @protected
+  FoundBy dco_decode_found_by(dynamic raw);
+
+  @protected
+  HeldPairing dco_decode_held_pairing(dynamic raw);
+
+  @protected
+  HelloState dco_decode_hello_state(dynamic raw);
 
   @protected
   int dco_decode_i_16(dynamic raw);
@@ -189,10 +324,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<AdapterInfo> dco_decode_list_adapter_info(dynamic raw);
+
+  @protected
   List<AppIcon> dco_decode_list_app_icon(dynamic raw);
 
   @protected
+  List<CardAction> dco_decode_list_card_action(dynamic raw);
+
+  @protected
   List<ExternalWindow> dco_decode_list_external_window(dynamic raw);
+
+  @protected
+  List<FoundAddress> dco_decode_list_found_address(dynamic raw);
 
   @protected
   List<MonitorInfo> dco_decode_list_monitor_info(dynamic raw);
@@ -204,13 +348,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NotifAction> dco_decode_list_notif_action(dynamic raw);
 
   @protected
+  List<OpenWindow> dco_decode_list_open_window(dynamic raw);
+
+  @protected
   List<PairingNetwork> dco_decode_list_pairing_network(dynamic raw);
+
+  @protected
+  List<PcCheck> dco_decode_list_pc_check(dynamic raw);
 
   @protected
   List<PhoneApp> dco_decode_list_phone_app(dynamic raw);
 
   @protected
+  List<PhoneCamera> dco_decode_list_phone_camera(dynamic raw);
+
+  @protected
   List<PhoneFile> dco_decode_list_phone_file(dynamic raw);
+
+  @protected
+  List<PhoneWindow> dco_decode_list_phone_window(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_32_loose(dynamic raw);
@@ -225,10 +381,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<SavedPhone> dco_decode_list_saved_phone(dynamic raw);
+
+  @protected
   List<SharedFile> dco_decode_list_shared_file(dynamic raw);
 
   @protected
+  List<ShellHotkey> dco_decode_list_shell_hotkey(dynamic raw);
+
+  @protected
+  List<ShellMenuItem> dco_decode_list_shell_menu_item(dynamic raw);
+
+  @protected
+  List<ShellSignal> dco_decode_list_shell_signal(dynamic raw);
+
+  @protected
   List<Transfer> dco_decode_list_transfer(dynamic raw);
+
+  @protected
+  List<TransferProgress> dco_decode_list_transfer_progress(dynamic raw);
 
   @protected
   List<UsbPhoneInfo> dco_decode_list_usb_phone_info(dynamic raw);
@@ -246,6 +417,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MediaListing dco_decode_media_listing(dynamic raw);
 
   @protected
+  MirrorEnd dco_decode_mirror_end(dynamic raw);
+
+  @protected
+  MirrorEvent dco_decode_mirror_event(dynamic raw);
+
+  @protected
+  MirrorSpec dco_decode_mirror_spec(dynamic raw);
+
+  @protected
   MonitorInfo dco_decode_monitor_info(dynamic raw);
 
   @protected
@@ -261,19 +441,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NotifEventKind dco_decode_notif_event_kind(dynamic raw);
 
   @protected
+  OpenWindow dco_decode_open_window(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
   Battery? dco_decode_opt_box_autoadd_battery(dynamic raw);
 
   @protected
+  BleResult? dco_decode_opt_box_autoadd_ble_result(dynamic raw);
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
+  BridgeError? dco_decode_opt_box_autoadd_bridge_error(dynamic raw);
+
+  @protected
   Call? dco_decode_opt_box_autoadd_call(dynamic raw);
+
+  @protected
+  CameraFace? dco_decode_opt_box_autoadd_camera_face(dynamic raw);
 
   @protected
   ConnectionProblem? dco_decode_opt_box_autoadd_connection_problem(dynamic raw);
 
   @protected
+  FocusKind? dco_decode_opt_box_autoadd_focus_kind(dynamic raw);
+
+  @protected
+  PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
+
+  @protected
   Media? dco_decode_opt_box_autoadd_media(dynamic raw);
+
+  @protected
+  MirrorEnd? dco_decode_opt_box_autoadd_mirror_end(dynamic raw);
 
   @protected
   Notif? dco_decode_opt_box_autoadd_notif(dynamic raw);
@@ -291,7 +495,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PhoneTheme? dco_decode_opt_box_autoadd_phone_theme(dynamic raw);
 
   @protected
+  Player? dco_decode_opt_box_autoadd_player(dynamic raw);
+
+  @protected
+  PowerInfo? dco_decode_opt_box_autoadd_power_info(dynamic raw);
+
+  @protected
   RgbaImage? dco_decode_opt_box_autoadd_rgba_image(dynamic raw);
+
+  @protected
+  ShellNowPlaying? dco_decode_opt_box_autoadd_shell_now_playing(dynamic raw);
 
   @protected
   Telemetry? dco_decode_opt_box_autoadd_telemetry(dynamic raw);
@@ -300,7 +513,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
+
+  @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<PhoneWindow>? dco_decode_opt_list_phone_window(dynamic raw);
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
@@ -309,7 +531,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OrientationEvent dco_decode_orientation_event(dynamic raw);
 
   @protected
-  PairOutcome dco_decode_pair_outcome(dynamic raw);
+  OverlayCard dco_decode_overlay_card(dynamic raw);
 
   @protected
   PairedInfo dco_decode_paired_info(dynamic raw);
@@ -321,10 +543,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PairingNetwork dco_decode_pairing_network(dynamic raw);
 
   @protected
+  PcCheck dco_decode_pc_check(dynamic raw);
+
+  @protected
+  PcCheckState dco_decode_pc_check_state(dynamic raw);
+
+  @protected
+  PcModeEvent dco_decode_pc_mode_event(dynamic raw);
+
+  @protected
+  PcModeSpec dco_decode_pc_mode_spec(dynamic raw);
+
+  @protected
   Permissions dco_decode_permissions(dynamic raw);
 
   @protected
   PhoneApp dco_decode_phone_app(dynamic raw);
+
+  @protected
+  PhoneCamera dco_decode_phone_camera(dynamic raw);
 
   @protected
   PhoneFile dco_decode_phone_file(dynamic raw);
@@ -333,10 +570,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PhoneInfo dco_decode_phone_info(dynamic raw);
 
   @protected
+  PhoneLevels dco_decode_phone_levels(dynamic raw);
+
+  @protected
   PhoneTheme dco_decode_phone_theme(dynamic raw);
 
   @protected
+  PhoneWindow dco_decode_phone_window(dynamic raw);
+
+  @protected
+  Player dco_decode_player(dynamic raw);
+
+  @protected
+  PowerInfo dco_decode_power_info(dynamic raw);
+
+  @protected
   Problem dco_decode_problem(dynamic raw);
+
+  @protected
+  RemotePcNews dco_decode_remote_pc_news(dynamic raw);
 
   @protected
   RgbaImage dco_decode_rgba_image(dynamic raw);
@@ -348,7 +600,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RouteKind dco_decode_route_kind(dynamic raw);
 
   @protected
+  SavedPhone dco_decode_saved_phone(dynamic raw);
+
+  @protected
+  ScrcpyInfo dco_decode_scrcpy_info(dynamic raw);
+
+  @protected
   Screenshot dco_decode_screenshot(dynamic raw);
+
+  @protected
+  SessionInfo dco_decode_session_info(dynamic raw);
 
   @protected
   ShareKind dco_decode_share_kind(dynamic raw);
@@ -357,7 +618,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedFile dco_decode_shared_file(dynamic raw);
 
   @protected
+  ShellHotkey dco_decode_shell_hotkey(dynamic raw);
+
+  @protected
+  ShellMenuItem dco_decode_shell_menu_item(dynamic raw);
+
+  @protected
+  ShellNowPlaying dco_decode_shell_now_playing(dynamic raw);
+
+  @protected
+  ShellReport dco_decode_shell_report(dynamic raw);
+
+  @protected
+  ShellSignal dco_decode_shell_signal(dynamic raw);
+
+  @protected
+  ShellSignalKind dco_decode_shell_signal_kind(dynamic raw);
+
+  @protected
   Storage dco_decode_storage(dynamic raw);
+
+  @protected
+  TaskbarBadge dco_decode_taskbar_badge(dynamic raw);
 
   @protected
   Telemetry dco_decode_telemetry(dynamic raw);
@@ -369,7 +651,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TelemetryKind dco_decode_telemetry_kind(dynamic raw);
 
   @protected
+  ToastKind dco_decode_toast_kind(dynamic raw);
+
+  @protected
   Transfer dco_decode_transfer(dynamic raw);
+
+  @protected
+  TransferProgress dco_decode_transfer_progress(dynamic raw);
 
   @protected
   TransportMode dco_decode_transport_mode(dynamic raw);
@@ -393,6 +681,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  UsbOffer dco_decode_usb_offer(dynamic raw);
+
+  @protected
   UsbPhoneInfo dco_decode_usb_phone_info(dynamic raw);
 
   @protected
@@ -404,7 +695,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<bool> sse_decode_StreamSink_bool_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<ClipPush> sse_decode_StreamSink_clip_push_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<DiscoveryInfo> sse_decode_StreamSink_discovery_info_Sse(
     SseDeserializer deserializer,
   );
 
@@ -419,12 +720,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<MirrorEvent> sse_decode_StreamSink_mirror_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<NotifEvent> sse_decode_StreamSink_notif_event_Sse(
     SseDeserializer deserializer,
   );
 
   @protected
   RustStreamSink<OrientationEvent> sse_decode_StreamSink_orientation_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<PcModeEvent> sse_decode_StreamSink_pc_mode_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<RemotePcNews> sse_decode_StreamSink_remote_pc_news_Sse(
     SseDeserializer deserializer,
   );
 
@@ -439,6 +755,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<SessionInfo> sse_decode_StreamSink_session_info_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<ShellSignal> sse_decode_StreamSink_shell_signal_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<TelemetryEvent> sse_decode_StreamSink_telemetry_event_Sse(
     SseDeserializer deserializer,
   );
@@ -449,7 +775,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<UsbOffer> sse_decode_StreamSink_usb_offer_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
+
+  @protected
+  AdapterInfo sse_decode_adapter_info(SseDeserializer deserializer);
 
   @protected
   AdbBridgeState sse_decode_adb_bridge_state(SseDeserializer deserializer);
@@ -461,13 +795,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Battery sse_decode_battery(SseDeserializer deserializer);
 
   @protected
+  BleRadio sse_decode_ble_radio(SseDeserializer deserializer);
+
+  @protected
+  BleResult sse_decode_ble_result(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
   Battery sse_decode_box_autoadd_battery(SseDeserializer deserializer);
 
   @protected
+  BleResult sse_decode_box_autoadd_ble_result(SseDeserializer deserializer);
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  BridgeError sse_decode_box_autoadd_bridge_error(SseDeserializer deserializer);
+
+  @protected
   Call sse_decode_box_autoadd_call(SseDeserializer deserializer);
+
+  @protected
+  CameraFace sse_decode_box_autoadd_camera_face(SseDeserializer deserializer);
 
   @protected
   ConnectionProblem sse_decode_box_autoadd_connection_problem(
@@ -475,7 +827,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FocusKind sse_decode_box_autoadd_focus_kind(SseDeserializer deserializer);
+
+  @protected
+  PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
   Media sse_decode_box_autoadd_media(SseDeserializer deserializer);
+
+  @protected
+  MirrorEnd sse_decode_box_autoadd_mirror_end(SseDeserializer deserializer);
+
+  @protected
+  MirrorSpec sse_decode_box_autoadd_mirror_spec(SseDeserializer deserializer);
 
   @protected
   Notif sse_decode_box_autoadd_notif(SseDeserializer deserializer);
@@ -486,7 +850,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OverlayCard sse_decode_box_autoadd_overlay_card(SseDeserializer deserializer);
+
+  @protected
   PairedInfo sse_decode_box_autoadd_paired_info(SseDeserializer deserializer);
+
+  @protected
+  PcModeSpec sse_decode_box_autoadd_pc_mode_spec(SseDeserializer deserializer);
 
   @protected
   PhoneInfo sse_decode_box_autoadd_phone_info(SseDeserializer deserializer);
@@ -495,13 +865,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PhoneTheme sse_decode_box_autoadd_phone_theme(SseDeserializer deserializer);
 
   @protected
+  Player sse_decode_box_autoadd_player(SseDeserializer deserializer);
+
+  @protected
+  PowerInfo sse_decode_box_autoadd_power_info(SseDeserializer deserializer);
+
+  @protected
   RgbaImage sse_decode_box_autoadd_rgba_image(SseDeserializer deserializer);
+
+  @protected
+  ShellNowPlaying sse_decode_box_autoadd_shell_now_playing(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Telemetry sse_decode_box_autoadd_telemetry(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
@@ -513,10 +900,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CallPhase sse_decode_call_phase(SseDeserializer deserializer);
 
   @protected
+  CameraFace sse_decode_camera_face(SseDeserializer deserializer);
+
+  @protected
   CameraSensorInfo sse_decode_camera_sensor_info(SseDeserializer deserializer);
 
   @protected
+  CardAction sse_decode_card_action(SseDeserializer deserializer);
+
+  @protected
+  CardActionKind sse_decode_card_action_kind(SseDeserializer deserializer);
+
+  @protected
+  CardColors sse_decode_card_colors(SseDeserializer deserializer);
+
+  @protected
+  CardCorner sse_decode_card_corner(SseDeserializer deserializer);
+
+  @protected
   ChargeSource sse_decode_charge_source(SseDeserializer deserializer);
+
+  @protected
+  ClipForPhone sse_decode_clip_for_phone(SseDeserializer deserializer);
 
   @protected
   ClipImage sse_decode_clip_image(SseDeserializer deserializer);
@@ -525,7 +930,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ClipPush sse_decode_clip_push(SseDeserializer deserializer);
 
   @protected
+  ClipRead sse_decode_clip_read(SseDeserializer deserializer);
+
+  @protected
   ConnectionProblem sse_decode_connection_problem(SseDeserializer deserializer);
+
+  @protected
+  DiscoveryInfo sse_decode_discovery_info(SseDeserializer deserializer);
 
   @protected
   ErrorKind sse_decode_error_kind(SseDeserializer deserializer);
@@ -538,6 +949,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   FilePage sse_decode_file_page(SseDeserializer deserializer);
+
+  @protected
+  FocusKind sse_decode_focus_kind(SseDeserializer deserializer);
+
+  @protected
+  FoundAddress sse_decode_found_address(SseDeserializer deserializer);
+
+  @protected
+  FoundBy sse_decode_found_by(SseDeserializer deserializer);
+
+  @protected
+  HeldPairing sse_decode_held_pairing(SseDeserializer deserializer);
+
+  @protected
+  HelloState sse_decode_hello_state(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_16(SseDeserializer deserializer);
@@ -558,10 +984,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<AdapterInfo> sse_decode_list_adapter_info(SseDeserializer deserializer);
+
+  @protected
   List<AppIcon> sse_decode_list_app_icon(SseDeserializer deserializer);
 
   @protected
+  List<CardAction> sse_decode_list_card_action(SseDeserializer deserializer);
+
+  @protected
   List<ExternalWindow> sse_decode_list_external_window(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<FoundAddress> sse_decode_list_found_address(
     SseDeserializer deserializer,
   );
 
@@ -575,15 +1012,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NotifAction> sse_decode_list_notif_action(SseDeserializer deserializer);
 
   @protected
+  List<OpenWindow> sse_decode_list_open_window(SseDeserializer deserializer);
+
+  @protected
   List<PairingNetwork> sse_decode_list_pairing_network(
     SseDeserializer deserializer,
   );
 
   @protected
+  List<PcCheck> sse_decode_list_pc_check(SseDeserializer deserializer);
+
+  @protected
   List<PhoneApp> sse_decode_list_phone_app(SseDeserializer deserializer);
 
   @protected
+  List<PhoneCamera> sse_decode_list_phone_camera(SseDeserializer deserializer);
+
+  @protected
   List<PhoneFile> sse_decode_list_phone_file(SseDeserializer deserializer);
+
+  @protected
+  List<PhoneWindow> sse_decode_list_phone_window(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_32_loose(SseDeserializer deserializer);
@@ -598,10 +1047,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<SavedPhone> sse_decode_list_saved_phone(SseDeserializer deserializer);
+
+  @protected
   List<SharedFile> sse_decode_list_shared_file(SseDeserializer deserializer);
 
   @protected
+  List<ShellHotkey> sse_decode_list_shell_hotkey(SseDeserializer deserializer);
+
+  @protected
+  List<ShellMenuItem> sse_decode_list_shell_menu_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ShellSignal> sse_decode_list_shell_signal(SseDeserializer deserializer);
+
+  @protected
   List<Transfer> sse_decode_list_transfer(SseDeserializer deserializer);
+
+  @protected
+  List<TransferProgress> sse_decode_list_transfer_progress(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<UsbPhoneInfo> sse_decode_list_usb_phone_info(
@@ -621,6 +1089,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MediaListing sse_decode_media_listing(SseDeserializer deserializer);
 
   @protected
+  MirrorEnd sse_decode_mirror_end(SseDeserializer deserializer);
+
+  @protected
+  MirrorEvent sse_decode_mirror_event(SseDeserializer deserializer);
+
+  @protected
+  MirrorSpec sse_decode_mirror_spec(SseDeserializer deserializer);
+
+  @protected
   MonitorInfo sse_decode_monitor_info(SseDeserializer deserializer);
 
   @protected
@@ -636,13 +1113,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   NotifEventKind sse_decode_notif_event_kind(SseDeserializer deserializer);
 
   @protected
+  OpenWindow sse_decode_open_window(SseDeserializer deserializer);
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
   Battery? sse_decode_opt_box_autoadd_battery(SseDeserializer deserializer);
 
   @protected
+  BleResult? sse_decode_opt_box_autoadd_ble_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  BridgeError? sse_decode_opt_box_autoadd_bridge_error(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Call? sse_decode_opt_box_autoadd_call(SseDeserializer deserializer);
+
+  @protected
+  CameraFace? sse_decode_opt_box_autoadd_camera_face(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ConnectionProblem? sse_decode_opt_box_autoadd_connection_problem(
@@ -650,7 +1148,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  FocusKind? sse_decode_opt_box_autoadd_focus_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
   Media? sse_decode_opt_box_autoadd_media(SseDeserializer deserializer);
+
+  @protected
+  MirrorEnd? sse_decode_opt_box_autoadd_mirror_end(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Notif? sse_decode_opt_box_autoadd_notif(SseDeserializer deserializer);
@@ -676,7 +1187,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Player? sse_decode_opt_box_autoadd_player(SseDeserializer deserializer);
+
+  @protected
+  PowerInfo? sse_decode_opt_box_autoadd_power_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RgbaImage? sse_decode_opt_box_autoadd_rgba_image(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ShellNowPlaying? sse_decode_opt_box_autoadd_shell_now_playing(
     SseDeserializer deserializer,
   );
 
@@ -687,7 +1211,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<PhoneWindow>? sse_decode_opt_list_phone_window(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -696,7 +1231,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OrientationEvent sse_decode_orientation_event(SseDeserializer deserializer);
 
   @protected
-  PairOutcome sse_decode_pair_outcome(SseDeserializer deserializer);
+  OverlayCard sse_decode_overlay_card(SseDeserializer deserializer);
 
   @protected
   PairedInfo sse_decode_paired_info(SseDeserializer deserializer);
@@ -708,10 +1243,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PairingNetwork sse_decode_pairing_network(SseDeserializer deserializer);
 
   @protected
+  PcCheck sse_decode_pc_check(SseDeserializer deserializer);
+
+  @protected
+  PcCheckState sse_decode_pc_check_state(SseDeserializer deserializer);
+
+  @protected
+  PcModeEvent sse_decode_pc_mode_event(SseDeserializer deserializer);
+
+  @protected
+  PcModeSpec sse_decode_pc_mode_spec(SseDeserializer deserializer);
+
+  @protected
   Permissions sse_decode_permissions(SseDeserializer deserializer);
 
   @protected
   PhoneApp sse_decode_phone_app(SseDeserializer deserializer);
+
+  @protected
+  PhoneCamera sse_decode_phone_camera(SseDeserializer deserializer);
 
   @protected
   PhoneFile sse_decode_phone_file(SseDeserializer deserializer);
@@ -720,10 +1270,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PhoneInfo sse_decode_phone_info(SseDeserializer deserializer);
 
   @protected
+  PhoneLevels sse_decode_phone_levels(SseDeserializer deserializer);
+
+  @protected
   PhoneTheme sse_decode_phone_theme(SseDeserializer deserializer);
 
   @protected
+  PhoneWindow sse_decode_phone_window(SseDeserializer deserializer);
+
+  @protected
+  Player sse_decode_player(SseDeserializer deserializer);
+
+  @protected
+  PowerInfo sse_decode_power_info(SseDeserializer deserializer);
+
+  @protected
   Problem sse_decode_problem(SseDeserializer deserializer);
+
+  @protected
+  RemotePcNews sse_decode_remote_pc_news(SseDeserializer deserializer);
 
   @protected
   RgbaImage sse_decode_rgba_image(SseDeserializer deserializer);
@@ -735,7 +1300,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RouteKind sse_decode_route_kind(SseDeserializer deserializer);
 
   @protected
+  SavedPhone sse_decode_saved_phone(SseDeserializer deserializer);
+
+  @protected
+  ScrcpyInfo sse_decode_scrcpy_info(SseDeserializer deserializer);
+
+  @protected
   Screenshot sse_decode_screenshot(SseDeserializer deserializer);
+
+  @protected
+  SessionInfo sse_decode_session_info(SseDeserializer deserializer);
 
   @protected
   ShareKind sse_decode_share_kind(SseDeserializer deserializer);
@@ -744,7 +1318,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SharedFile sse_decode_shared_file(SseDeserializer deserializer);
 
   @protected
+  ShellHotkey sse_decode_shell_hotkey(SseDeserializer deserializer);
+
+  @protected
+  ShellMenuItem sse_decode_shell_menu_item(SseDeserializer deserializer);
+
+  @protected
+  ShellNowPlaying sse_decode_shell_now_playing(SseDeserializer deserializer);
+
+  @protected
+  ShellReport sse_decode_shell_report(SseDeserializer deserializer);
+
+  @protected
+  ShellSignal sse_decode_shell_signal(SseDeserializer deserializer);
+
+  @protected
+  ShellSignalKind sse_decode_shell_signal_kind(SseDeserializer deserializer);
+
+  @protected
   Storage sse_decode_storage(SseDeserializer deserializer);
+
+  @protected
+  TaskbarBadge sse_decode_taskbar_badge(SseDeserializer deserializer);
 
   @protected
   Telemetry sse_decode_telemetry(SseDeserializer deserializer);
@@ -756,7 +1351,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TelemetryKind sse_decode_telemetry_kind(SseDeserializer deserializer);
 
   @protected
+  ToastKind sse_decode_toast_kind(SseDeserializer deserializer);
+
+  @protected
   Transfer sse_decode_transfer(SseDeserializer deserializer);
+
+  @protected
+  TransferProgress sse_decode_transfer_progress(SseDeserializer deserializer);
 
   @protected
   TransportMode sse_decode_transport_mode(SseDeserializer deserializer);
@@ -780,6 +1381,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  UsbOffer sse_decode_usb_offer(SseDeserializer deserializer);
+
+  @protected
   UsbPhoneInfo sse_decode_usb_phone_info(SseDeserializer deserializer);
 
   @protected
@@ -795,8 +1399,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_bool_Sse(
+    RustStreamSink<bool> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_clip_push_Sse(
     RustStreamSink<ClipPush> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_discovery_info_Sse(
+    RustStreamSink<DiscoveryInfo> self,
     SseSerializer serializer,
   );
 
@@ -813,6 +1429,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_mirror_event_Sse(
+    RustStreamSink<MirrorEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_notif_event_Sse(
     RustStreamSink<NotifEvent> self,
     SseSerializer serializer,
@@ -821,6 +1443,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_orientation_event_Sse(
     RustStreamSink<OrientationEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_pc_mode_event_Sse(
+    RustStreamSink<PcModeEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_remote_pc_news_Sse(
+    RustStreamSink<RemotePcNews> self,
     SseSerializer serializer,
   );
 
@@ -837,6 +1471,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_session_info_Sse(
+    RustStreamSink<SessionInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_shell_signal_Sse(
+    RustStreamSink<ShellSignal> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_telemetry_event_Sse(
     RustStreamSink<TelemetryEvent> self,
     SseSerializer serializer,
@@ -849,7 +1495,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_usb_offer_Sse(
+    RustStreamSink<UsbOffer> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_adapter_info(AdapterInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_adb_bridge_state(
@@ -864,13 +1519,40 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_battery(Battery self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ble_radio(BleRadio self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ble_result(BleResult self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_battery(Battery self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_ble_result(
+    BleResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_bridge_error(
+    BridgeError self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_call(Call self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_camera_face(
+    CameraFace self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_connection_problem(
@@ -879,7 +1561,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_focus_kind(
+    FocusKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_i_64(
+    PlatformInt64 self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_media(Media self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_mirror_end(
+    MirrorEnd self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_mirror_spec(
+    MirrorSpec self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_notif(Notif self, SseSerializer serializer);
@@ -891,8 +1597,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_overlay_card(
+    OverlayCard self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_paired_info(
     PairedInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_pc_mode_spec(
+    PcModeSpec self,
     SseSerializer serializer,
   );
 
@@ -909,8 +1627,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_player(Player self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_power_info(
+    PowerInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_rgba_image(
     RgbaImage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_shell_now_playing(
+    ShellNowPlaying self,
     SseSerializer serializer,
   );
 
@@ -924,6 +1657,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
 
   @protected
@@ -933,13 +1672,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_call_phase(CallPhase self, SseSerializer serializer);
 
   @protected
+  void sse_encode_camera_face(CameraFace self, SseSerializer serializer);
+
+  @protected
   void sse_encode_camera_sensor_info(
     CameraSensorInfo self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_card_action(CardAction self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_card_action_kind(
+    CardActionKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_card_colors(CardColors self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_card_corner(CardCorner self, SseSerializer serializer);
+
+  @protected
   void sse_encode_charge_source(ChargeSource self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_clip_for_phone(ClipForPhone self, SseSerializer serializer);
 
   @protected
   void sse_encode_clip_image(ClipImage self, SseSerializer serializer);
@@ -948,10 +1708,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_clip_push(ClipPush self, SseSerializer serializer);
 
   @protected
+  void sse_encode_clip_read(ClipRead self, SseSerializer serializer);
+
+  @protected
   void sse_encode_connection_problem(
     ConnectionProblem self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_discovery_info(DiscoveryInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_error_kind(ErrorKind self, SseSerializer serializer);
@@ -967,6 +1733,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_file_page(FilePage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_focus_kind(FocusKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_found_address(FoundAddress self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_found_by(FoundBy self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_held_pairing(HeldPairing self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_hello_state(HelloState self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_16(int self, SseSerializer serializer);
@@ -987,11 +1768,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_adapter_info(
+    List<AdapterInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_app_icon(List<AppIcon> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_card_action(
+    List<CardAction> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_external_window(
     List<ExternalWindow> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_found_address(
+    List<FoundAddress> self,
     SseSerializer serializer,
   );
 
@@ -1011,17 +1810,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_open_window(
+    List<OpenWindow> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_pairing_network(
     List<PairingNetwork> self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_list_pc_check(List<PcCheck> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_phone_app(List<PhoneApp> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_phone_camera(
+    List<PhoneCamera> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_phone_file(
     List<PhoneFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_phone_window(
+    List<PhoneWindow> self,
     SseSerializer serializer,
   );
 
@@ -1047,13 +1867,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_saved_phone(
+    List<SavedPhone> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_shared_file(
     List<SharedFile> self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_list_shell_hotkey(
+    List<ShellHotkey> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_shell_menu_item(
+    List<ShellMenuItem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_shell_signal(
+    List<ShellSignal> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_transfer(List<Transfer> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_transfer_progress(
+    List<TransferProgress> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_usb_phone_info(
@@ -1074,6 +1924,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_media_listing(MediaListing self, SseSerializer serializer);
 
   @protected
+  void sse_encode_mirror_end(MirrorEnd self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mirror_event(MirrorEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mirror_spec(MirrorSpec self, SseSerializer serializer);
+
+  @protected
   void sse_encode_monitor_info(MonitorInfo self, SseSerializer serializer);
 
   @protected
@@ -1092,6 +1951,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_open_window(OpenWindow self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
@@ -1101,7 +1963,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ble_result(
+    BleResult? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_error(
+    BridgeError? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_call(Call? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_camera_face(
+    CameraFace? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_connection_problem(
@@ -1110,7 +1993,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_focus_kind(
+    FocusKind? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_i_64(
+    PlatformInt64? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_media(Media? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_mirror_end(
+    MirrorEnd? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_box_autoadd_notif(Notif? self, SseSerializer serializer);
@@ -1140,8 +2041,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_player(
+    Player? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_power_info(
+    PowerInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_rgba_image(
     RgbaImage? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_shell_now_playing(
+    ShellNowPlaying? self,
     SseSerializer serializer,
   );
 
@@ -1155,7 +2074,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_phone_window(
+    List<PhoneWindow>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
@@ -1170,7 +2101,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_pair_outcome(PairOutcome self, SseSerializer serializer);
+  void sse_encode_overlay_card(OverlayCard self, SseSerializer serializer);
 
   @protected
   void sse_encode_paired_info(PairedInfo self, SseSerializer serializer);
@@ -1188,10 +2119,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_pc_check(PcCheck self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pc_check_state(PcCheckState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pc_mode_event(PcModeEvent self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pc_mode_spec(PcModeSpec self, SseSerializer serializer);
+
+  @protected
   void sse_encode_permissions(Permissions self, SseSerializer serializer);
 
   @protected
   void sse_encode_phone_app(PhoneApp self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_phone_camera(PhoneCamera self, SseSerializer serializer);
 
   @protected
   void sse_encode_phone_file(PhoneFile self, SseSerializer serializer);
@@ -1200,10 +2146,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_phone_info(PhoneInfo self, SseSerializer serializer);
 
   @protected
+  void sse_encode_phone_levels(PhoneLevels self, SseSerializer serializer);
+
+  @protected
   void sse_encode_phone_theme(PhoneTheme self, SseSerializer serializer);
 
   @protected
+  void sse_encode_phone_window(PhoneWindow self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_player(Player self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_power_info(PowerInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_problem(Problem self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_remote_pc_news(RemotePcNews self, SseSerializer serializer);
 
   @protected
   void sse_encode_rgba_image(RgbaImage self, SseSerializer serializer);
@@ -1215,7 +2176,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_route_kind(RouteKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_saved_phone(SavedPhone self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_scrcpy_info(ScrcpyInfo self, SseSerializer serializer);
+
+  @protected
   void sse_encode_screenshot(Screenshot self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_info(SessionInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_share_kind(ShareKind self, SseSerializer serializer);
@@ -1224,7 +2194,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_shared_file(SharedFile self, SseSerializer serializer);
 
   @protected
+  void sse_encode_shell_hotkey(ShellHotkey self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_shell_menu_item(ShellMenuItem self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_shell_now_playing(
+    ShellNowPlaying self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_shell_report(ShellReport self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_shell_signal(ShellSignal self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_shell_signal_kind(
+    ShellSignalKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_storage(Storage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_taskbar_badge(TaskbarBadge self, SseSerializer serializer);
 
   @protected
   void sse_encode_telemetry(Telemetry self, SseSerializer serializer);
@@ -1239,7 +2236,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_telemetry_kind(TelemetryKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_toast_kind(ToastKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_transfer(Transfer self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_transfer_progress(
+    TransferProgress self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_transport_mode(TransportMode self, SseSerializer serializer);
@@ -1261,6 +2267,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usb_offer(UsbOffer self, SseSerializer serializer);
 
   @protected
   void sse_encode_usb_phone_info(UsbPhoneInfo self, SseSerializer serializer);

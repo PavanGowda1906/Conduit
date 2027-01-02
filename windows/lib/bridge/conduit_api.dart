@@ -68,13 +68,36 @@ abstract interface class ConduitApi {
   Future<void> forgetPhone(String phoneId);
 
   Stream<PairingSession> get pairing;
+
+  /// Every way of pairing stops at [PairingStage.confirmSas]: until [confirmPairing] nothing is saved on this PC
+  /// and nothing connects. Cancelling, closing, or two minutes without an answer wipe the new key.
   Future<PairingSession> startCodePairing();
+
+  /// [code] is the whole `conduit://pair?…` link the phone's "Pair with a code" gives (X1 2027-01-02; it never
+  /// was 6 digits). Check it with [readPairingLink] and ask the user first: the phone replaces the computer it
+  /// was paired with as soon as this runs. invalidArgument leaves the session open for another try.
   Future<PairingSession> submitPairingCode(String sessionId, String code);
+
+  /// What a pasted link points at, to ask "Pair with this phone?". Contacts nobody. X1 2027-01-02.
+  Future<PairingLinkInfo> readPairingLink(String link);
+
+  /// Anyone's scan of the QR code pairs, and the phone replaces its old computer then: warn before calling.
   Future<PairingSession> startQrPairing();
+
+  /// The user compared the security codes and clicked "Codes match": the only call that saves a pairing and
+  /// connects. Works once. X1 2027-01-02.
+  Future<PairingSession> confirmPairing(String sessionId);
   Future<void> cancelPairing(String sessionId);
 
-  /// Zero-click USB offers. Accepting requires the user to confirm the 6-digit SAS; never auto-accepted.
+  /// A phone with Conduit was plugged in while none is paired. Nothing was exchanged with it yet.
   Stream<UsbPairOffer> get usbPairOffers;
+
+  /// The user read the warning and wants to go on: pairs over the cable up to [PairingStage.confirmSas]. Phone
+  /// and PC both hold the result until [confirmPairing] or [cancelPairing]. X1 2027-01-02.
+  Future<PairingSession> startUsbPairing(String offerId);
+
+  /// Replaced by [startUsbPairing] + [confirmPairing] (X1 2027-01-02); always throws notSupported, because it
+  /// has no place to compare the codes.
   Future<void> acceptUsbPair(String offerId);
   Future<void> declineUsbPair(String offerId);
 
@@ -286,6 +309,9 @@ abstract interface class ConduitApi {
 
   // W-P3-01/02/10 shell integration (Send to phone, Share target, jump lists)
   Future<ShellIntegrationStatus> shellIntegrationStatus();
+
+  /// Every kind (X1 2027-01-02); [shellIntegrationStatus] answers for sendToPhone only.
+  Future<List<ShellIntegrationStatus>> shellIntegrations();
   Future<void> setShellIntegrationEnabled(ShellIntegrationKind kind, bool enabled);
   Stream<IncomingShellFiles> get incomingShellFiles;
   Future<void> respondToIncomingShellFiles(String id, bool accept);

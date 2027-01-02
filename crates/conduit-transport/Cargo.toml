@@ -12,5 +12,9 @@ tokio.workspace = true
 # Already in the tree through tokio; ties a socket to an interface without unsafe code.
 socket2 = { version = "0.6", features = ["all"] }
 
+# Windows only, and already in the tree through socket2, which has no call for the same choice there.
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

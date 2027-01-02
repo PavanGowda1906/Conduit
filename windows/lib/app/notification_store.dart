@@ -214,6 +214,7 @@ class NotificationStore extends ChangeNotifier {
       postTimeMs: DateTime.now().millisecondsSinceEpoch,
       isOngoing: false,
       isSilent: false,
+      isCall: false,
       isSensitive: false,
       redacted: false,
       title: title,
@@ -288,12 +289,16 @@ class NotificationStore extends ChangeNotifier {
         return 'Invalid request: ${e.message}';
       case ErrorKind.transport:
         return 'Connection error';
+      case ErrorKind.needsUsb:
+        return e.message;
       case ErrorKind.notFound:
         return 'No longer on the phone';
       case ErrorKind.permissionDenied:
         return 'Not allowed on the phone';
       case ErrorKind.conflict:
         return "Conflicts with the phone's current state";
+      case ErrorKind.storageFull:
+        return 'Not enough free space';
       case ErrorKind.fileSystem:
         return 'File error on the phone';
       case ErrorKind.focusRequired:
@@ -308,6 +313,12 @@ class NotificationStore extends ChangeNotifier {
         };
       case ErrorKind.noClient:
         return 'Not paired';
+      case ErrorKind.adbMissing:
+      case ErrorKind.cancelled:
+      case ErrorKind.phoneRefused:
+      case ErrorKind.phoneBusy:
+      case ErrorKind.oldPhoneApp:
+      case ErrorKind.notSavedHere:
       case ErrorKind.platform:
         return e.message;
     }

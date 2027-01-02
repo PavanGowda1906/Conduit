@@ -304,6 +304,7 @@ dependencies = [
  "socket2",
  "thiserror",
  "tokio",
+ "windows-sys",
  "zeroize",
 ]
 

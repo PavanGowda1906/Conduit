@@ -1722,6 +1722,9 @@ mod race_tests {
         LanEndpoint { host: IpAddr::V4(Ipv4Addr::LOCALHOST), port }
     }
 
+    /// Windows asks a port that refuses again, and says so only after about two seconds.
+    const REFUSAL: Duration = if cfg!(windows) { Duration::from_secs(4) } else { Duration::from_millis(400) };
+
     async fn closed_port() -> u16 {
         let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let p = l.local_addr().expect("addr").port();
@@ -1751,7 +1754,7 @@ mod race_tests {
     #[tokio::test]
     async fn reports_the_failure_when_nothing_answers() {
         let dead = closed_port().await;
-        let err = race_lan(vec![ep(dead)], Duration::from_secs(2), &Cable::default()).await.err();
+        let err = race_lan(vec![ep(dead)], Duration::from_secs(2).max(REFUSAL), &Cable::default()).await.err();
         assert_eq!(err, Some(TransportError::Io(std::io::ErrorKind::ConnectionRefused)));
         assert_eq!(
             race_lan(Vec::new(), Duration::from_secs(1), &Cable::default()).await.err(),
@@ -1784,7 +1787,7 @@ mod race_tests {
         let dead = closed_port().await;
         // 192.0.2.1 (TEST-NET-1) never answers, so it times out after the refusal.
         let blackhole = LanEndpoint { host: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), port: 9 };
-        let err = race_lan(vec![ep(dead), blackhole], Duration::from_millis(400), &Cable::default()).await.err();
+        let err = race_lan(vec![ep(dead), blackhole], REFUSAL, &Cable::default()).await.err();
         assert!(
             matches!(
                 err,

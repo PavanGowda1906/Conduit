@@ -1,0 +1,18 @@
+[package]
+name = "conduit_cli"
+version = "0.1.0"
+edition = "2021"
+description = "conduit-cli: Conduit for Windows from a terminal or a script"
+publish = false
+
+[[bin]]
+name = "conduit-cli"
+path = "src/main.rs"
+
+[dependencies]
+conduit_host = { path = "../host" }
+# The same pairing, files and adb rules as the app. The Dart half of the bridge is not used.
+rust_lib_conduit_windows = { path = ".." }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+zeroize = "1"

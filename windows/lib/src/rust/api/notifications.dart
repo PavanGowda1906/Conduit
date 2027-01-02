@@ -52,6 +52,9 @@ class Notif {
   final PlatformInt64 postTimeMs;
   final bool isOngoing;
   final bool isSilent;
+
+  /// The phone's own alert for a call.
+  final bool isCall;
   final bool isSensitive;
   final bool redacted;
   final String title;
@@ -66,6 +69,7 @@ class Notif {
     required this.postTimeMs,
     required this.isOngoing,
     required this.isSilent,
+    required this.isCall,
     required this.isSensitive,
     required this.redacted,
     required this.title,
@@ -82,6 +86,7 @@ class Notif {
       postTimeMs.hashCode ^
       isOngoing.hashCode ^
       isSilent.hashCode ^
+      isCall.hashCode ^
       isSensitive.hashCode ^
       redacted.hashCode ^
       title.hashCode ^
@@ -100,6 +105,7 @@ class Notif {
           postTimeMs == other.postTimeMs &&
           isOngoing == other.isOngoing &&
           isSilent == other.isSilent &&
+          isCall == other.isCall &&
           isSensitive == other.isSensitive &&
           redacted == other.redacted &&
           title == other.title &&

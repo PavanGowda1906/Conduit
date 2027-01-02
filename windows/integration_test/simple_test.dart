@@ -1,7 +1,7 @@
 import 'dart:io' show Platform;
 
 import 'package:conduit_windows/app/env.dart';
-import 'package:conduit_windows/main.dart';
+import 'package:conduit_windows/legacy_main.dart';
 import 'package:conduit_windows/shortcuts/app_shortcut_actions.dart';
 import 'package:conduit_windows/src/rust/api/pairing.dart' as pairing;
 import 'package:conduit_windows/src/rust/api/types.dart';

@@ -15,6 +15,10 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  // Puts the (still hidden) window where the user left it, or in the middle of
+  // the screen, and remembers from now on where the user moves it.
+  void RestorePlacement();
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -23,6 +27,8 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  bool remember_placement_ = false;
+
   // The project to run.
   flutter::DartProject project_;
 

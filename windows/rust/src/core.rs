@@ -7,7 +7,7 @@
 use crate::api::types::BridgeError;
 use conduit_ffi::{
     AdbBridgeSubscription, CameraOrientationSubscription, ClipboardSubscription, ConduitClient, NotificationSubscription,
-    RouteSubscription, ScreenshotSubscription, ShareSubscription, StateSubscription, TelemetrySubscription,
+    ScreenshotSubscription, ShareSubscription, StateSubscription, TelemetrySubscription,
 };
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tokio::runtime::Runtime;
@@ -26,7 +26,6 @@ macro_rules! cancellable {
 }
 cancellable!(
     StateSubscription,
-    RouteSubscription,
     NotificationSubscription,
     TelemetrySubscription,
     ClipboardSubscription,

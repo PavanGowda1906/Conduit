@@ -3,7 +3,8 @@
 Conduit is a local-first continuity suite for a computer and an Android phone. It brings the phone's notifications,
 clipboard, files, screen, apps and camera to the desktop, and adds developer-grade ADB utilities underneath. There is an
 app for the **Mac** (menu bar, SwiftUI) and one for **Linux** (GTK4 + libadwaita, preview; see [Linux](#linux)) with the
-same pages, controls and shortcuts. Both use the same Android companion and the same Rust core.
+same pages, controls and shortcuts, and one for **Windows** is in development (Flutter; see [Windows](#windows)). All use
+the same Android companion and the same Rust core.
 
 - **No accounts, no telemetry, no servers.** Everything runs between your own computer and phone, over USB
   (`adb forward`) or an encrypted, paired Wi-Fi link.
@@ -74,6 +75,7 @@ macos/                     Swift 6 / SwiftUI + AppKit menu-bar app (macOS 13+); 
 android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 9+)
 linux/                     Linux app: a separate Cargo workspace (GTK4 + libadwaita app `conduit`, adb/scrcpy/FUSE crates,
                            packaging for Arch, Fedora, Debian); path-depends on crates/
+windows/                   Windows app, in development: Flutter UI over a separate Cargo workspace (windows/rust); path-depends on crates/
 scripts/                   build, run and test scripts; scripts/probes for device probes (mostly passive; see each header)
 docs/                      handoff reference, performance baselines, design mock-ups
 .github/workflows/         CI and release pipelines
@@ -151,7 +153,7 @@ Both pipelines live in `.github/workflows/` and never talk to a phone.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK |
+| **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK. **Windows jobs** (also on push to `windows`): Rust tests, `flutter analyze`, `flutter test` and the portable zip |
 | **Linux** (`linux.yml`) | push to `main` and pull requests that touch `crates/`, the root Cargo files, `linux/` or the workflow; manual | Ubuntu 24.04 and an Arch Linux container: `bash linux/scripts/test-linux.sh --locked` (core tests, Linux workspace tests, packaging lint). The Arch job also checks the `PKGBUILD` metadata. Tests only, nothing is published |
 | **Release** (`release.yml`) | push to `main` (not for docs-only pushes or a subject with `[skip release]`), manual | Builds the `optimized` APK, a universal Release `Conduit.app` (ad hoc, Info.plist bound) in a DMG, and the Linux packages (Arch, Ubuntu/Debian, Fedora), and publishes them with `SHA256SUMS.txt` as a GitHub Release tagged with the date. A manual run on another branch builds and uploads the artifacts without publishing a release |
 
@@ -200,6 +202,12 @@ bash linux/scripts/probes/phone-serial.sh        # prints the one safe phone ser
 | [`docs/linux/DESIGN.md`](docs/linux/DESIGN.md) | the Linux design system (glass modes, tokens, components) |
 | [`docs/linux/TESTING.md`](docs/linux/TESTING.md) | automated gates, live checks on the phone, Fedora/Ubuntu VM steps, perf probe |
 | [`docs/linux/STATUS.md`](docs/linux/STATUS.md) | feature parity with macOS: implemented, live-verified, gaps |
+
+## Windows
+
+Conduit for Windows (`windows/`, in development, not released yet) is a Flutter app over the same Rust core, with the
+same companion, protocol and privacy rules as the Mac app. Windows 11 x64 is the target; Windows 10 22H2 is best effort.
+Build it, run its demo without a phone and see its rules in [`windows/README.md`](windows/README.md).
 
 ## Security model
 

@@ -44,6 +44,22 @@ class UsbPairingTest {
         assertEquals("usb_pair", UsbPairing.PATH)
     }
 
+    /** A phone app without these paths answers the held request with its state, never with a window. */
+    @Test
+    fun heldPairingHasPathsOfItsOwn() {
+        assertEquals("usb_pair_held", UsbPairing.PATH_HELD)
+        assertEquals("usb_pair_confirm", UsbPairing.PATH_CONFIRM)
+        assertEquals("usb_pair_discard", UsbPairing.PATH_DISCARD)
+    }
+
+    @Test
+    fun onlyRealPeerIdsAreLookedUp() {
+        assertTrue(UsbPairing.validPeerId("0123456789abcdef0123456789abcdef"))
+        for (bad in listOf(null, "", "0123", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcde;")) {
+            assertFalse(UsbPairing.validPeerId(bad))
+        }
+    }
+
     @Test
     fun bootReceiverHandlesBootAndUpdateOnly() {
         assertTrue(BootReceiver.shouldHandle(Intent.ACTION_BOOT_COMPLETED))

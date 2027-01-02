@@ -24,7 +24,7 @@ Future<void> showPairDialog(BuildContext context, {bool code = false}) {
     context: context,
     barrierDismissible: true,
     builder: (_) => AppEnvScope(env: env, child: _PairDialog(initial: code ? _Mode.code : _Mode.qr)),
-  ).whenComplete(pairing.cancelQrPairing);
+  );
 }
 
 class _PairDialog extends StatefulWidget {
@@ -45,7 +45,12 @@ class _PairDialogState extends State<_PairDialog> {
   Timer? _countdown;
   int _generation = 0;
   String? _error;
-  PairOutcome? _outcome;
+  HeldPairing? _held;
+  bool _confirmed = false;
+
+  /// The attempt Rust knows; replaced with every new one.
+  String _id = '';
+  static int _count = 0;
   bool _copied = false;
   Timer? _stillConnecting;
   bool _showStillConnecting = false;
@@ -69,10 +74,21 @@ class _PairDialogState extends State<_PairDialog> {
   void dispose() {
     _countdown?.cancel();
     _stillConnecting?.cancel();
-    pairing.cancelQrPairing();
+    _cancelAttempt();
     _code.clear();
     _code.dispose();
     super.dispose();
+  }
+
+  /// Ends the attempt: Rust wipes a pairing that was not confirmed.
+  void _cancelAttempt() {
+    if (_id.isNotEmpty && !_confirmed) pairing.cancelPairing(id: _id);
+    _id = '';
+  }
+
+  String _newAttempt() {
+    _cancelAttempt();
+    return _id = 'dialog-${DateTime.now().microsecondsSinceEpoch}-${++_count}';
   }
 
   Future<void> _startQr() async {
@@ -89,7 +105,8 @@ class _PairDialogState extends State<_PairDialog> {
       return;
     }
     try {
-      final uri = await pairing.startQrPairing(bindIp: net.ip);
+      final id = _newAttempt();
+      final uri = await pairing.startQrPairing(id: id, bindIp: net.ip);
       if (gen != _generation || !mounted) return;
       setState(() => _uri = uri);
       _countdown = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -97,20 +114,43 @@ class _PairDialogState extends State<_PairDialog> {
         setState(() => _secondsLeft = (_secondsLeft - 1).clamp(0, 120));
         if (_secondsLeft == 0) t.cancel();
       });
-      final outcome = await pairing.awaitQrPairing();
+      final held = await pairing.awaitQrPairing(id: id);
       if (gen != _generation || !mounted) return;
-      await _finished(outcome);
+      _compare(held);
     } on BridgeError catch (e) {
       if (gen != _generation || !mounted) return;
       setState(() => _error = e.message);
     }
   }
 
-  Future<void> _finished(PairOutcome outcome) async {
+  void _compare(HeldPairing held) {
     _countdown?.cancel();
-    await AppEnv.read(context).tunnel.onPaired();
+    setState(() {
+      _held = held;
+      _error = null;
+    });
+  }
+
+  /// "Codes match": only now Rust saves the pairing and connects.
+  Future<void> _confirm() async {
+    final env = AppEnv.read(context);
+    setState(() => _busy = true);
+    try {
+      await pairing.confirmPairing(id: _id);
+      _confirmed = true;
+    } on BridgeError catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _held = null;
+          _error = 'Not paired: ${e.message}. If the phone shows this PC, tap Unpair there.';
+        });
+      }
+      return;
+    }
+    await env.tunnel.onPaired();
     if (!mounted) return;
-    setState(() => _outcome = outcome);
+    setState(() => _busy = false);
     _stillConnecting = Timer(const Duration(seconds: 20), () {
       if (mounted && !AppEnv.read(context).tunnel.isActive) setState(() => _showStillConnecting = true);
     });
@@ -150,9 +190,9 @@ class _PairDialogState extends State<_PairDialog> {
       _error = null;
     });
     try {
-      final outcome = await pairing.pairWithCode(code: code, usbSerial: info.overUsb ? _serial : null);
+      final held = await pairing.beginLinkPairing(id: _newAttempt(), code: code, usbSerial: info.overUsb ? _serial : null);
       _code.clear();
-      if (mounted) await _finished(outcome);
+      if (mounted) _compare(held);
     } on BridgeError catch (e) {
       if (mounted) setState(() => _error = 'Pairing failed: ${e.message}');
     } finally {
@@ -170,26 +210,40 @@ class _PairDialogState extends State<_PairDialog> {
         width: 440,
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: _outcome != null ? _success(context) : _setup(context),
+          child: _confirmed ? _success(context) : (_held != null ? _compareCodes(context) : _setup(context)),
         ),
       ),
     );
   }
 
+  Widget _compareCodes(BuildContext context) {
+    final p = context.palette;
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('Do the codes match?', style: PixelType.titleLarge.copyWith(color: p.onSurface)),
+      const SizedBox(height: 8),
+      Text(_held!.sasCode, key: const Key('sas'), style: PixelType.numeric(28, weight: 600).copyWith(color: p.primary)),
+      const SizedBox(height: 8),
+      Text('${_held!.deviceName} must show the same code. Nothing is saved before you confirm. If you cancel, tap Unpair on the phone.',
+          style: PixelType.bodyMedium.copyWith(color: p.onSurfaceVariant)),
+      const SizedBox(height: 20),
+      Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+        PixelPillButton('Cancel', role: PillRole.surface, enabled: !_busy, onPressed: () => Navigator.of(context).pop()),
+        const SizedBox(width: 8),
+        PixelPillButton('Codes match', role: PillRole.primary, enabled: !_busy, onPressed: _confirm),
+      ]),
+    ]);
+  }
+
   Widget _success(BuildContext context) {
     final env = AppEnv.of(context);
     final p = context.palette;
-    final o = _outcome!;
+    final o = _held!;
     final t = env.tunnel;
     return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
       PixelCircularBadge('check_circle', size: 48, iconSize: 24, highlighted: true),
       const SizedBox(height: 16),
       Text('Paired with ${o.deviceName}', style: PixelType.titleLarge.copyWith(color: p.onSurface)),
       const SizedBox(height: 8),
-      Text('Security code', style: PixelType.labelSmall.copyWith(color: p.onSurfaceVariant)),
-      Text(o.sasCode, key: const Key('sas'), style: PixelType.numeric(28, weight: 600).copyWith(color: p.primary)),
-      const SizedBox(height: 4),
-      Text('Check that the phone shows the same code.', style: PixelType.bodyMedium.copyWith(color: p.onSurfaceVariant)),
       const SizedBox(height: 16),
       PixelStatusChip(
         t.isActive ? 'Connected · ${t.routeLabel}' : (_showStillConnecting ? 'Still connecting…' : t.stateLabel),
@@ -225,7 +279,7 @@ class _PairDialogState extends State<_PairDialog> {
             _startQr();
           } else {
             _generation++;
-            pairing.cancelQrPairing();
+            _cancelAttempt();
           }
         },
       ),

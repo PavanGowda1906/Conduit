@@ -58,6 +58,37 @@ pub fn label(name: &str, ip: Ipv4Addr) -> String {
 
 /// Candidate interfaces, best first.
 pub fn pairing_interfaces() -> Vec<PairingInterface> {
+    // Windows knows which adapters are real; names are translated and can be changed.
+    #[cfg(windows)]
+    if let Some(all) = crate::adapters::list() {
+        return from_adapters(all);
+    }
+    by_name()
+}
+
+#[cfg(any(windows, test))]
+fn from_adapters(all: Vec<crate::adapters::Adapter>) -> Vec<PairingInterface> {
+    use crate::adapters::AdapterKind::{Other, WiFi, Wired};
+    let mut out = Vec::new();
+    for a in all.into_iter().filter(|a| a.is_up) {
+        let (rank, kind) = match a.kind {
+            WiFi => (0, "Wi-Fi"),
+            Wired => (1, "Ethernet"),
+            Other => continue,
+        };
+        let private = a.addresses.iter().find_map(|ip| match ip {
+            std::net::IpAddr::V4(v4) if is_private_v4(*v4) => Some(*v4),
+            _ => None,
+        });
+        if let Some(ip) = private {
+            out.push(PairingInterface { label: format!("{kind} ({}) · {ip}", a.name), name: a.name, ip, rank });
+        }
+    }
+    out.sort_by(|a, b| (a.rank, &a.name).cmp(&(b.rank, &b.name)));
+    out
+}
+
+fn by_name() -> Vec<PairingInterface> {
     let mut out: Vec<PairingInterface> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
@@ -79,9 +110,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pairing_offers_real_adapters_only_wifi_first() {
+        use crate::adapters::{Adapter, AdapterKind};
+        let make = |name: &str, kind, ip: &str| Adapter {
+            index: 1,
+            name: name.into(),
+            description: String::new(),
+            kind,
+            is_up: true,
+            addresses: vec!["fe80::1".parse().expect("ip"), ip.parse().expect("ip")],
+            gateway: None,
+            gateway_mac: None,
+        };
+        let out = from_adapters(vec![
+            make("Kabel", AdapterKind::Wired, "10.0.0.5"),
+            make("Wi-Fi 9", AdapterKind::Other, "10.0.0.6"),
+            make("Drahtlos", AdapterKind::WiFi, "172.16.0.20"),
+            make("No address", AdapterKind::Wired, "169.254.1.1"),
+            Adapter { is_up: false, ..make("Off", AdapterKind::Wired, "10.0.0.7") },
+        ]);
+        let labels: Vec<&str> = out.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Wi-Fi (Drahtlos) · 172.16.0.20", "Ethernet (Kabel) · 10.0.0.5"]);
+    }
+
+    #[test]
     fn private_ranges() {
         assert!(is_private_v4("10.1.2.3".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
-        assert!(is_private_v4("172.18.4.103".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
+        assert!(is_private_v4("172.16.0.20".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
         assert!(is_private_v4("192.168.1.20".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
         assert!(!is_private_v4("172.32.0.1".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));
         assert!(!is_private_v4("8.8.8.8".parse().unwrap_or(Ipv4Addr::UNSPECIFIED)));

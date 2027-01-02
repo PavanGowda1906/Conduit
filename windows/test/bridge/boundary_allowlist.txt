@@ -13,7 +13,6 @@ app/settings_store.dart
 app/telemetry_store.dart
 app/theme_store.dart
 app/tray_controller.dart
-main.dart
 pcmode/host/pcmode_host.dart
 pcmode/pc_mode_services.dart
 pcmode/pc_mode_taskbar_controller.dart

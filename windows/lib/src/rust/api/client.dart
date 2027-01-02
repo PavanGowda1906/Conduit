@@ -7,25 +7,15 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+import 'system.dart';
 import 'types.dart';
 
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `RouteForwarder`, `StateForwarder`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `on_route`, `on_state`
+// These functions are ignored because they are not marked as `pub`: `install_client`, `watch_part`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PartForwarder`, `PresenceForwarder`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `on_session`, `on_usb_presence`
 
 /// Version string of this bridge (shown in Settings > About).
 String bridgeVersion() => RustLib.instance.api.crateApiClientBridgeVersion();
-
-/// Replaces the client. The secret is wiped after use; `adb_serial` pins the paired phone so a
-/// second phone with the companion on USB is never addressed.
-Future<void> createClient({
-  required List<int> secret,
-  String? adbPath,
-  String? adbSerial,
-}) => RustLib.instance.api.crateApiClientCreateClient(
-  secret: secret,
-  adbPath: adbPath,
-  adbSerial: adbSerial,
-);
 
 /// Drops the client (unpair / quit).
 Future<void> dropClient() => RustLib.instance.api.crateApiClientDropClient();
@@ -45,5 +35,65 @@ Stream<TunnelState> watchState() =>
 /// Streams the active route; emits the current route first. A new call replaces the old stream.
 Stream<Route> watchRoute() => RustLib.instance.api.crateApiClientWatchRoute();
 
+/// The whole session as one value; emits the current one first. A new call replaces the old stream.
+Stream<SessionInfo> watchSession() =>
+    RustLib.instance.api.crateApiClientWatchSession();
+
+/// Whether the paired phone is on the cable, with Conduit on it. The serial stays in Rust.
+Stream<bool> watchUsbPresence() =>
+    RustLib.instance.api.crateApiClientWatchUsbPresence();
+
+/// Checks the connection now instead of waiting for the next heartbeat.
+Future<void> probeNow() => RustLib.instance.api.crateApiClientProbeNow();
+
+/// Keeps the current route while something would break if it changed (a transfer, a mirror).
+Future<void> setRouteHold({required bool hold}) =>
+    RustLib.instance.api.crateApiClientSetRouteHold(hold: hold);
+
+Future<void> redialWhenIdle() =>
+    RustLib.instance.api.crateApiClientRedialWhenIdle();
+
+/// This PC's address on the current network route, or `None`.
+Future<String?> lanLocalAddress() =>
+    RustLib.instance.api.crateApiClientLanLocalAddress();
+
 /// Round-trip ping in milliseconds.
 Future<BigInt> pingMs() => RustLib.instance.api.crateApiClientPingMs();
+
+/// The tunnel as one value: state, route, phone and the last problem always belong together.
+class SessionInfo {
+  final TunnelState state;
+  final Route route;
+
+  /// Counts up with each new session.
+  final int epoch;
+  final PhoneInfo? phone;
+  final ConnectionProblem? problem;
+
+  const SessionInfo({
+    required this.state,
+    required this.route,
+    required this.epoch,
+    this.phone,
+    this.problem,
+  });
+
+  @override
+  int get hashCode =>
+      state.hashCode ^
+      route.hashCode ^
+      epoch.hashCode ^
+      phone.hashCode ^
+      problem.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionInfo &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          route == other.route &&
+          epoch == other.epoch &&
+          phone == other.phone &&
+          problem == other.problem;
+}

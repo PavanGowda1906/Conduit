@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -202,7 +203,7 @@ class CompanionService : Service() {
         )
         telemetryBridge = telemetry
         telemetryInstance = telemetry
-        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry)
+        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this), ::showClipReceived), telemetry)
         telemetry.start()
         registerNetworkWatchers()
         appsBridge = AppsBridge(this)
@@ -590,6 +591,13 @@ class CompanionService : Service() {
         Intent(this, CompanionService::class.java).setAction(action),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+
+    /** A short message that the computer put something on the clipboard here, never what. */
+    private fun showClipReceived(image: Boolean) {
+        if (!CompanionPrefs.clipNotice(this)) return
+        val text = if (image) R.string.clipboard_received_image else R.string.clipboard_received_text
+        mainHandler.post { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() }
+    }
 
     /** Swaps the ongoing row to show (or drop) the "Stop ringing" action. */
     private fun updateNotification(@Suppress("UNUSED_PARAMETER") ringing: Boolean) {
@@ -1355,6 +1363,8 @@ class CompanionService : Service() {
          * reload intent reaches the service (which may be refused from the background).
          */
         fun onCredentialsSaved(context: Context) {
+            // The newest pairing wins: an older one still waiting for "Codes match" must not replace it later.
+            PairingSessionManager.dropHeld()
             // Pairing is asking for a connection: an older "Disconnect" must not refuse it.
             if (CompanionPrefs.isPaused(context)) resumeConnections(context)
             val stale = sessions.revokeAndDetach()

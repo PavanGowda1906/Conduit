@@ -9,10 +9,18 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 
 Future<void> setTransportMode({required TransportMode mode}) =>
     RustLib.instance.api.crateApiSystemSetTransportMode(mode: mode);
+
+/// Binds Wi-Fi connections to one network adapter ("Use the network cable"); `None` is automatic.
+Future<void> setCableInterface({int? index}) =>
+    RustLib.instance.api.crateApiSystemSetCableInterface(index: index);
+
+/// This PC's real network adapters (no virtual ones).
+Future<List<AdapterInfo>> networkAdapters() =>
+    RustLib.instance.api.crateApiSystemNetworkAdapters();
 
 /// Candidate phone addresses for Wi-Fi (IP literals on private/link-local networks).
 Future<void> setLanEndpoints({
@@ -38,6 +46,52 @@ ConnectionProblem? connectionProblem() =>
     RustLib.instance.api.crateApiSystemConnectionProblem();
 
 PhoneInfo? phoneInfo() => RustLib.instance.api.crateApiSystemPhoneInfo();
+
+/// A Wi-Fi or wired adapter of this PC.
+class AdapterInfo {
+  final int index;
+  final String name;
+  final String description;
+  final bool isWired;
+  final bool isUp;
+
+  /// Private and link-local addresses only.
+  final List<String> addresses;
+  final String? gateway;
+
+  const AdapterInfo({
+    required this.index,
+    required this.name,
+    required this.description,
+    required this.isWired,
+    required this.isUp,
+    required this.addresses,
+    this.gateway,
+  });
+
+  @override
+  int get hashCode =>
+      index.hashCode ^
+      name.hashCode ^
+      description.hashCode ^
+      isWired.hashCode ^
+      isUp.hashCode ^
+      addresses.hashCode ^
+      gateway.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AdapterInfo &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          name == other.name &&
+          description == other.description &&
+          isWired == other.isWired &&
+          isUp == other.isUp &&
+          addresses == other.addresses &&
+          gateway == other.gateway;
+}
 
 /// Why the tunnel is not active (`message` only for `Other`), or `None`.
 class ConnectionProblem {

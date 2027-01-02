@@ -107,6 +107,11 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
 
+# Microsoft's C++ runtime, next to the exe: a PC without developer tools may not have it.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${CMAKE_INSTALL_PREFIX}")
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT Runtime)
+include(InstallRequiredSystemLibraries)
+
 # scrcpy for Mirror & Camera: scripts/fetch-scrcpy-windows.ps1 puts the official release (hash
 # verified) in windows/scrcpy; it is installed next to the exe as scrcpy\ when present.
 set(CONDUIT_SCRCPY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/scrcpy")

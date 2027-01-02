@@ -2,9 +2,10 @@
 //! Content stays in memory until the user saves it.
 
 use super::types::BridgeError;
-use crate::core::{self, on_runtime};
+use crate::core::{self, on_runtime, runtime};
 use crate::frb_generated::StreamSink;
 use conduit_ffi::{ScreenshotListener, ShareListener};
+use conduit_host::received;
 use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -136,6 +137,30 @@ pub fn watch_shares(sink: StreamSink<IncomingShare>) -> Result<(), BridgeError> 
 pub async fn download_shared(share_id: u64, index: u16, local_path: String, expected_size: u64) -> Result<u64, BridgeError> {
     let c = core::client()?;
     on_runtime(async move { c.handoff_download_shared(share_id, index, local_path, expected_size).await }).await
+}
+
+/// Saves file `index` of a share to `Downloads\Conduit`, under a safe and free name, with the Mark-of-the-Web.
+pub async fn save_shared(share_id: u64, index: u16, name: String, expected_size: u64) -> Result<(), BridgeError> {
+    let c = core::client()?;
+    runtime()?
+        .spawn(async move {
+            let dir = received::folder().ok_or(received::ReceiveError::NoFolder)?;
+            let arriving = received::Arriving::for_folder(&dir)?;
+            c.handoff_download_shared(share_id, index, arriving.path().to_string_lossy().into_owned(), expected_size).await?;
+            arriving.place(&dir, &name)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| BridgeError::platform("task failed"))?
+}
+
+/// Saves text from the phone as a file in `Downloads\Conduit`.
+pub fn save_shared_text(name: String, text: String) -> Result<(), BridgeError> {
+    let dir = received::folder().ok_or(received::ReceiveError::NoFolder)?;
+    let arriving = received::Arriving::for_folder(&dir)?;
+    arriving.write_text(&text)?;
+    arriving.place(&dir, &name)?;
+    Ok(())
 }
 
 pub async fn release_shared(share_id: u64) -> Result<(), BridgeError> {

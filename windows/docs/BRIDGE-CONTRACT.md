@@ -17,9 +17,9 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 ## How the fake and the factory behave
 
 - `createConduitApi()` returns `FakeConduitApi` when `--dart-define=CONDUIT_FAKE=<scenario>` is set (`1` or
-  `true` mean `demo`) or a scenario is passed in. The factory imports no generated code, so fake runs never
-  load the Rust library. Until A3 lands it throws `UnsupportedError` without `CONDUIT_FAKE`;
-  **A3 replaces that line with `RustConduitApi.create()`**.
+  `true` mean `demo`) or a scenario is passed in. Without it, it returns `RustConduitApi.create()`. Only that
+  call loads the Rust library, so fake runs never do. What the Windows host cannot do yet answers `notSupported`
+  (`unwired_conduit_api.dart`), never with made-up data.
 - Ordering: subscribe to a stream, then read its snapshot. Streams never replay; each emitted value has a
   larger `sequence` than the snapshot before it. Transfer progress ticks at 10 Hz.
 - The fake has its own clock: tests call `advance(Duration)`, and demo mode passes `realTimers: true`.
@@ -35,8 +35,8 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | Date | Version | Change | Author | Reason | Rust done | Fake done |
 |---|---|---|---|---|---|---|
 | 2026-12-28 | v1.0 | Initial contract frozen from Master Plan §9 | Manoj + Yashas | M1 | skeleton | yes |
-| 2026-12-31 | v1.0 | D9 `appInfo(String packageName)` is named **`appDetails(String packageName)`**: it collides with D1 `appInfo()` and Dart has no overloading. Pre-freeze fix; needs Manoj's OK. | Yashas | does not compile as written | – | yes |
-| 2026-12-31 | v1.0 | `RemotePcRequest.ipPhone?` is spelled **`phoneId`** (the §9.5 note says "always the connected one"). Pre-freeze fix; needs Manoj's OK. | Yashas | typo | – | yes |
+| 2026-12-31 | v1.0 | D9 `appInfo(String packageName)` is named **`appDetails(String packageName)`**: it collides with D1 `appInfo()` and Dart has no overloading. Pre-freeze fix; agreed by Manoj 2026-12-31. | Yashas | does not compile as written | – | yes |
+| 2026-12-31 | v1.0 | `RemotePcRequest.ipPhone?` is spelled **`phoneId`** (the §9.5 note says "always the connected one"). Pre-freeze fix; agreed by Manoj 2026-12-31. | Yashas | typo | – | yes |
 | 2026-12-31 | v1.0 | `AlertItem.kind` (`AlertKind`, default `message`) added: §9.5 defines `AlertKind` but no field carries it. Add-only. | Yashas | needed by the Alerts screen | – | yes |
 | 2026-12-31 | v1.0 | Types §9.5 names without a shape, chosen in B0: `SessionPhase`, `CallPhase`, `LanSource`, `PhoneNetwork`, `VfsRootKind`, `MirrorMode`, `MirrorKind`, `CameraFacing`, `MirrorRotation`, `MirrorEngine`, `TaskbarPosition`, `WindowBounds`, `SurfaceSize`, `PixelFormat`, `SurfaceKind`, `KeyModifier`, `KeyAction`, `TrayButton`, `TrayMenuItem`, `JumpListTask`, `OverlayKind`, `OverlayVariant`, `OverlayPosition`, `OverlayActionKind`, `ClipboardDirection`, `ClipboardKind`, `ShareKind`, `AppOperationKind`, `AppOperationState`, `WirelessScrcpyState`, `FocusMode`, `CheckStatus`, `ProblemSeverity`, `AppLook`, `FocusBehavior` (deliver / queue / suppress), `AlertRule` (show / quiet / hide, keyed by package name), and the `*Settings` / `*SettingsPatch` sections. | Yashas | §9.5 lists field names only | – | yes |
 | 2026-12-31 | v1.0 | Boundary allowlist: the 9 inherited `lib/ui/**` files that already import generated code are frozen by name in `boundary_test.dart` (`_inheritedUi`); every other `lib/ui/**` entry is rejected. §9.2 bans `lib/ui/**` outright, which the imported code cannot meet until B1-B5. | Yashas | inherited code | – | yes |
@@ -45,6 +45,15 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | 2026-12-31 | v1.0 | X1 add-only: `copyAlertOtp(String alertId)`. The host copies the code it holds with the three Windows exclusion formats and clears it after 45 s (SECURITY-WINDOWS 4.1, 4.2); the UI never sends the code back down. | Yashas | B3 OTP copy had no private clipboard | – | yes |
 | 2026-12-31 | v1.0 | X1 add-only: `AppSettings.onboardingDone` (default false) + `SettingsPatch.onboardingDone`, so first-run setup does not come back after a restart (B8). | Yashas | B8 | – | yes |
 | 2026-12-31 | v1.0 | Security: `windows/docs/SECURITY-WINDOWS.md` adds rules both sides implement (file names from the phone, Mark-of-the-Web, open allowlist, capture exclusion, clipboard lifecycle). | Yashas | Windows threat model | – | partly |
+| 2026-12-31 | v1.0 | Review from the Rust side (A0): both renames and every add-only entry above accepted. Open before A3: `submitPairingCode` takes the phone's `conduit://pair` link, not 6 digits, and `UsbPairOffer.sas` is not known before pairing ends. No member changed; details in `PORTING-STATUS.md`, Contract review. | Manoj | A0 | – | – |
+| 2027-01-02 | v1.0 | X1 add-only: `confirmPairing(sessionId)`, `readPairingLink(link)` with `PairingLinkInfo`, `startUsbPairing(offerId)`. Every way of pairing stops at `confirmSas`; only `confirmPairing` saves and connects (SECURITY-WINDOWS 3.5). `submitPairingCode` takes the phone's whole `conduit://pair` link. `UsbPairOffer.sas` is empty. `acceptUsbPair` stays but always throws `notSupported`: it has no place to compare the codes. | Manoj, approved by Yashas | the two blockers of the A0 review | – | yes |
+| 2027-01-02 | v1.0 | `createConduitApi()` returns `Future<ConduitApi>` and throws `ConduitFailure` when the platform cannot start; `lib/startup.dart` shows the loading and error screens. | Manoj, approved by Yashas | Rust loads asynchronously | – | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `FailureCode.usbRequired` (works only while the phone is on the cable: open, stop, install, uninstall an app) and `FailureCode.storageFull` (phone or PC). Copy in `core/failure_copy.dart`. Both were shown as "phone offline" or "something went wrong". | Manoj | A3 | yes | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `HostCapabilities.smtcAvailable` and `ShellSettings.mediaControls` (with its patch field; off by default): what the phone plays in the Windows media controls. New tray menu id `quit`. | Manoj | A4 | yes | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `HostCapabilities.remotePcAudioAvailable` (default false): the phone's app can't take this PC's sound, so the page hides that switch. `startRemotePc` with `audio` throws `notSupported`. | Manoj | A7 | yes | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `shellIntegrations()` (every `ShellIntegrationKind`; `shellIntegrationStatus()` answers for `sendToPhone` only), `ShellSettings.jumpList` and `taskbarBadge` (with patch fields; both on by default). D15 works for the Hello lock, Send to, jump list and badge. `updateSettings` refuses a change of `vaultLockEnabled` (`permissionDenied`): only `setVaultLockEnabled` changes it, after Windows Hello. | Manoj | A9 | yes | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `FailureCode.connectionFailed`: the connection fails without a reason (a phone that was unpaired there only hangs up). Copy in `core/failure_copy.dart`. Was shown as "something went wrong". | Manoj | A3 | yes | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `CallState.shared` (false while "Calls" is off on the phone) and `CallState.canControl`, both true by default: the cards say what to turn on instead of showing buttons that cannot work. | Manoj | A4 | yes | yes |
 
 ---
 

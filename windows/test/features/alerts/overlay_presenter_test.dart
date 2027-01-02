@@ -20,6 +20,16 @@ class _ToastSpy extends FakeConduitApi {
   }
 }
 
+/// A phone whose clipboard news the test decides.
+class _ClipPhone extends FakeConduitApi {
+  _ClipPhone() : super(scenario: 'connectedUsb');
+
+  final news = StreamController<ClipboardStatus>.broadcast();
+
+  @override
+  Stream<ClipboardStatus> get clipboard => news.stream;
+}
+
 class Rig {
   Rig(this.api, this.env, this.presenter);
   final FakeConduitApi api;
@@ -104,6 +114,31 @@ void main() {
       }
     });
 
+    test('what the phone sends to the clipboard is announced once, without its content', () async {
+      final api = _ClipPhone();
+      final r = await rig(api: api);
+      Future<void> moved(ClipboardDirection d, int second, [ClipboardKind kind = ClipboardKind.text]) async {
+        api.news.add(ClipboardStatus(enabled: true, lastDirection: d, lastKind: kind, lastAt: DateTime.utc(2027, 1, 2, 9, 0, second)));
+        await pumpEventQueue();
+      }
+
+      final before = r.shown.length;
+      await moved(ClipboardDirection.toPhone, 1);
+      expect(r.shown, hasLength(before), reason: 'the phone tells that one');
+      await moved(ClipboardDirection.fromPhone, 2);
+      expect(r.shown.last.overlayId, clipboardOverlayId);
+      expect(r.shown.last.title, 'Text received from your phone');
+      final once = r.shown.length;
+      await moved(ClipboardDirection.fromPhone, 2);
+      expect(r.shown, hasLength(once), reason: 'the same news again');
+      await moved(ClipboardDirection.fromPhone, 3, ClipboardKind.image);
+      expect(r.shown.last.title, 'Picture received from your phone');
+      final shown = r.shown.length;
+      await r.settings(const AlertSettingsPatch(overlayEnabled: false));
+      await moved(ClipboardDirection.fromPhone, 4);
+      expect(r.shown, hasLength(shown), reason: 'pop-ups are off');
+    });
+
     test('ongoing, silent and stale alerts never pop up', () {
       expect(isPoppable(alert('x')), isTrue);
       expect(isPoppable(alert('x', ongoing: true)), isFalse);
@@ -179,6 +214,17 @@ void main() {
       await r.settings(const AlertSettingsPatch(otpActions: false));
       await r.push(alert('c-2', pkg: 'x', otp: '112233'));
       expect(r.alertsShown.last.actions.map((a) => a.id), isNot(contains(OverlayActions.copyOtp)));
+    });
+
+    test('a call this PC cannot answer says what to do instead of showing dead buttons', () {
+      const s = AppSettings();
+      final panel = callOverlaySpec(s, canControl: false);
+      expect(panel.actions.map((a) => a.id), [OverlayActions.dismiss]);
+      expect(panel.body, startsWith('Answer it on the phone.'));
+      final ring = AlertItem(id: 'c', phoneId: demoPhoneId, packageName: 'com.example.dialer', title: 'Robin', body: 'Incoming call', when: DateTime.utc(2027, 1, 2), kind: AlertKind.call);
+      expect(alertOverlaySpec(ring, s, callsOff: true).body, contains('turn on Calls in Conduit on the phone'));
+      expect(alertOverlaySpec(ring, s).body, 'Incoming call');
+      expect(alertOverlaySpec(alert('m'), s, callsOff: true).body, 'See you at 6');
     });
 
     test('the call panel shows no identity and leaves when the call stops ringing', () async {

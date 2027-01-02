@@ -375,6 +375,11 @@ class MainActivity : ComponentActivity(), CompanionActions {
         refresh()
     }
 
+    override fun setClipNotice(enabled: Boolean) {
+        CompanionPrefs.setClipNotice(this, enabled)
+        refresh()
+    }
+
     /** Nothing is looked up until Android has asked the user. */
     override fun setCallerLookup(enabled: Boolean) {
         val missing = listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS).filterNot(::hasPermission)

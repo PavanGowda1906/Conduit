@@ -101,7 +101,7 @@ void main() {
     expect(find.text('Phone drive in File Explorer'), findsOneWidget);
     expect(find.text('Arrives in a later Windows update.'), findsNWidgets(4));
     expect(find.text('Needs the packaged (MSIX) Conduit. Arrives in a later Windows update.'), findsOneWidget);
-    expect(h.api.calls, containsAll(['shellIntegrationStatus', 'cloudFilesStatus']));
+    expect(h.api.calls, containsAll(['shellIntegrations', 'cloudFilesStatus']));
     await t.tap(find.text('Send to phone in File Explorer'));
     await settle(t);
     expect(callsTo(h, 'setShellIntegrationEnabled'), 0);

@@ -18,6 +18,7 @@ import '../shortcuts/shortcut_store.dart';
 import '../src/rust/api/pairing.dart' as pairing;
 import '../src/rust/api/phone_apps.dart' as phone_apps;
 import '../src/rust/api/types.dart' show TunnelState;
+import '../src/rust/frb_generated.dart';
 import 'app_catalog.dart';
 import 'clipboard_controller.dart';
 import 'controller.dart';
@@ -141,6 +142,9 @@ class AppEnv extends ChangeNotifier {
   /// Keyboard shortcuts: `shortcuts.store` (bindings), `register(action, ...)` for features, and
   /// `setScopeForegroundPids` for the Mirror / PC Mode windows. Started by `startShortcuts` (main).
   late final ShortcutDispatcher shortcuts;
+
+  /// Loads the Rust library; before any AppEnv.
+  static Future<void> loadRust() => RustLib.init();
 
   static String? _locatedAdb() {
     try {

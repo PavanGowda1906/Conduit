@@ -391,7 +391,7 @@ void main() {
       usb = null;
       prefs[WirelessScrcpyController.keyArmedSerialNo] = 'ABC123';
       prefs[WirelessScrcpyController.keyArmedPort] = 50001;
-      bridge.current = const rb.AdbBridgeState(supported: true, enabled: true, armedPort: 50001);
+      bridge.current = const rb.AdbBridgeState(supported: true, enabled: true, armedPort: 50001, ready: false);
       final c = controller({'connect 127.0.0.1:51234': 'connected to 127.0.0.1:51234', 'get-state': 'device', 'ro.serialno': 'ABC123'});
       addTearDown(c.dispose);
       c.attach();
@@ -409,7 +409,7 @@ void main() {
     test('a different device behind the bridge is disconnected', () async {
       usb = null;
       prefs[WirelessScrcpyController.keyArmedSerialNo] = 'ABC123';
-      bridge.current = const rb.AdbBridgeState(supported: true, enabled: true, armedPort: 50001);
+      bridge.current = const rb.AdbBridgeState(supported: true, enabled: true, armedPort: 50001, ready: false);
       final c = controller({'connect': 'connected to 127.0.0.1:51234', 'get-state': 'device', 'ro.serialno': 'OTHER9'});
       addTearDown(c.dispose);
       c.attach();
@@ -434,7 +434,7 @@ void main() {
 }
 
 class FakeBridge implements AdbBridgeApi {
-  rb.AdbBridgeState current = const rb.AdbBridgeState(supported: true, enabled: false);
+  rb.AdbBridgeState current = const rb.AdbBridgeState(supported: true, enabled: false, ready: false);
   final List<int> armedPorts = [];
   final List<String?> serials = [];
   bool stopped = false;
@@ -445,15 +445,15 @@ class FakeBridge implements AdbBridgeApi {
   Stream<rb.AdbBridgeState> watch() => const Stream.empty();
   @override
   Future<rb.AdbBridgeState> setEnabled(bool enabled) async =>
-      current = rb.AdbBridgeState(supported: true, enabled: enabled, armedPort: current.armedPort);
+      current = rb.AdbBridgeState(supported: true, enabled: enabled, armedPort: current.armedPort, ready: false);
   @override
   Future<rb.AdbBridgeState> arm(int port) async {
     armedPorts.add(port);
-    return current = rb.AdbBridgeState(supported: true, enabled: true, armedPort: port);
+    return current = rb.AdbBridgeState(supported: true, enabled: true, armedPort: port, ready: false);
   }
 
   @override
-  Future<rb.AdbBridgeState> disarm() async => current = rb.AdbBridgeState(supported: true, enabled: current.enabled);
+  Future<rb.AdbBridgeState> disarm() async => current = rb.AdbBridgeState(supported: true, enabled: current.enabled, ready: false);
   @override
   Future<int> start() async => 51234;
   @override

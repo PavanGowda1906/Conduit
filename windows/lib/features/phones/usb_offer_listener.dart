@@ -1,6 +1,7 @@
-// Zero-click USB pairing: when a phone on USB offers to pair, a modal panel shows its security code (SAS) and
-// waits for the user. Nothing is ever accepted without a click on Pair; the offer ends on Decline, Escape, or when
-// it expires. Mount once around the shell content: UsbOfferListener(child: ...).
+// Pairing over USB: when a phone with Conduit is plugged in while none is paired, a modal panel asks first (with
+// the warning about the old computer), then pairs, then shows the security code (SAS). Nothing is saved or
+// connected before "Codes match"; Cancel, Escape and time running out end it on both sides. Mount once around the
+// shell content: UsbOfferListener(child: ...).
 
 import 'dart:async';
 
@@ -28,8 +29,12 @@ class UsbOfferListener extends StatefulWidget {
 
 class UsbOfferListenerState extends State<UsbOfferListener> {
   late final ConduitEnv _env = context.envRead;
-  StreamSubscription<UsbPairOffer>? _sub;
+  final List<StreamSubscription<Object?>> _subs = [];
   final List<(UsbPairOffer, DateTime)> _queue = [];
+
+  /// The attempt for the offer on screen, once the user clicked Continue.
+  PairingSession? _session;
+  DateTime? _deadline;
   bool _busy = false;
   ConduitFailure? _failure;
 
@@ -39,56 +44,107 @@ class UsbOfferListenerState extends State<UsbOfferListener> {
   @override
   void initState() {
     super.initState();
-    _sub = _env.api.usbPairOffers.listen((o) {
-      if (!mounted || _queue.any((q) => q.$1.offerId == o.offerId)) return;
-      setState(() => _queue.add((o, pairingDeadline(o.expiresAt))));
-    });
+    _subs
+      ..add(_env.api.usbPairOffers.listen((o) {
+        if (!mounted || _queue.any((q) => q.$1.offerId == o.offerId)) return;
+        setState(() => _queue.add((o, pairingDeadline(o.expiresAt))));
+      }))
+      ..add(_env.api.pairing.listen((s) {
+        // Known before startUsbPairing returns, so Cancel also works while the phone is still answering.
+        if (!mounted || s.method != PairingMethod.usbZeroClick || current == null) return;
+        if (s.id != _session?.id && !(_session == null && _busy)) return;
+        setState(() => _show(s));
+        // The host's clock ran out first. While a step runs, its result says what happened.
+        if (s.stage == PairingStage.expired && !_busy) _expired();
+      }));
   }
 
   @override
   void dispose() {
-    _sub?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    final s = _session;
+    if (s != null && !s.isFinished) unawaited(_env.api.cancelPairing(s.id).catchError((Object _) {}));
     super.dispose();
+  }
+
+  void _show(PairingSession s) {
+    if (s.expiresAt != _session?.expiresAt) _deadline = pairingDeadline(s.expiresAt);
+    _session = s;
   }
 
   void _next() => setState(() {
         if (_queue.isNotEmpty) _queue.removeAt(0);
+        _session = null;
+        _deadline = null;
         _failure = null;
         _busy = false;
       });
 
-  Future<void> _accept() async {
+  /// Continue, and later Codes match.
+  Future<void> _step(Future<PairingSession> Function() run) async {
     final o = current;
     if (o == null || _busy) return;
     setState(() {
       _busy = true;
       _failure = null;
     });
+    ConduitFailure? failure;
+    PairingSession? s;
     try {
-      await _env.api.acceptUsbPair(o.offerId);
-      _env.messages.success('Paired with ${o.deviceLabel ?? 'the phone'}');
-      if (mounted) _next();
+      s = await run();
     } on ConduitFailure catch (f) {
-      if (!mounted) return;
-      if (f.code == FailureCode.pairingTimeout || f.code == FailureCode.notFound) return _expired();
-      setState(() {
-        _failure = f;
-        _busy = false;
-      });
+      failure = f;
+    }
+    // Cancelled meanwhile: the panel is gone or shows something else.
+    if (!mounted || current != o) return;
+    setState(() {
+      _busy = false;
+      if (s != null) _show(s);
+      _failure = failure;
+    });
+    final stage = _session?.stage;
+    if (stage == PairingStage.paired) {
+      _env.messages.success('Paired with ${_session?.phoneLabel ?? o.deviceLabel ?? 'the phone'}');
+      _next();
+    } else if (stage == PairingStage.expired || failure?.code == FailureCode.notFound || failure?.code == FailureCode.pairingTimeout) {
+      _expired();
     }
   }
 
-  Future<void> _decline() async {
+  Future<void> _continue() async => _step(() => _env.api.startUsbPairing(current!.offerId));
+
+  Future<void> _confirm() async {
+    final s = _session;
+    if (s != null) await _step(() => _env.api.confirmPairing(s.id));
+  }
+
+  bool get _saving => _busy && _session?.stage == PairingStage.confirmSas;
+
+  Future<void> _cancel() async {
     final o = current;
-    if (o == null) return;
+    final s = _session;
+    if (o == null || _saving) return;
+    final started = s != null || _busy;
     _next();
-    await _env.messages.run(() => _env.api.declineUsbPair(o.offerId), done: 'Pairing declined');
+    if (s == null) {
+      await _env.messages.run(() => _env.api.declineUsbPair(o.offerId), done: started ? null : 'Nothing was paired');
+    } else if (!s.isFinished) {
+      await _env.messages.run(() => _env.api.cancelPairing(s.id));
+    }
+    if (started) _env.messages.show(const AppMessage('Pairing cancelled', hint: unpairHint), duration: const Duration(seconds: 12));
   }
 
   void _expired() {
-    if (current == null) return;
+    if (current == null || _saving) return;
+    final s = _session;
     _next();
-    _env.messages.show(const AppMessage('The USB pairing offer expired. Unplug and plug the phone in again to get a new one.', tone: MessageTone.warning));
+    if (s != null && !s.isFinished) unawaited(_env.api.cancelPairing(s.id).catchError((Object _) {}));
+    _env.messages.show(
+      AppMessage('USB pairing ran out of time. Unplug the phone and plug it in again to start over.', tone: MessageTone.warning, hint: s == null ? null : unpairHint),
+      duration: Duration(seconds: s == null ? 6 : 12),
+    );
   }
 
   @override
@@ -99,12 +155,26 @@ class UsbOfferListenerState extends State<UsbOfferListener> {
       if (o != null)
         Positioned.fill(
           child: CallbackShortcuts(
-            bindings: {const SingleActivator(LogicalKeyboardKey.escape): _decline},
+            bindings: {const SingleActivator(LogicalKeyboardKey.escape): _cancel},
             child: FocusScope(
               autofocus: true,
               child: Stack(children: [
                 const ModalBarrier(dismissible: false, color: Color(0x66000000)),
-                Center(child: _OfferPanel(key: ValueKey(o.offerId), offer: o, deadline: _queue.first.$2, busy: _busy, failure: _failure, onAccept: _accept, onDecline: _decline, onExpired: _expired)),
+                Center(
+                  child: _OfferPanel(
+                    key: ValueKey(o.offerId),
+                    offer: o,
+                    session: _session,
+                    deadline: _deadline ?? _queue.first.$2,
+                    busy: _busy,
+                    saving: _saving,
+                    failure: _failure?.code ?? (_session?.stage == PairingStage.failed ? _session?.failure ?? FailureCode.pairingFailed : null),
+                    onContinue: _continue,
+                    onConfirm: _confirm,
+                    onCancel: _cancel,
+                    onExpired: _expired,
+                  ),
+                ),
               ]),
             ),
           ),
@@ -114,26 +184,44 @@ class UsbOfferListenerState extends State<UsbOfferListener> {
 }
 
 class _OfferPanel extends StatelessWidget {
-  const _OfferPanel({super.key, required this.offer, required this.deadline, required this.busy, required this.failure, required this.onAccept, required this.onDecline, required this.onExpired});
+  const _OfferPanel({
+    super.key,
+    required this.offer,
+    required this.session,
+    required this.deadline,
+    required this.busy,
+    required this.saving,
+    required this.failure,
+    required this.onContinue,
+    required this.onConfirm,
+    required this.onCancel,
+    required this.onExpired,
+  });
 
   final UsbPairOffer offer;
+  final PairingSession? session;
   final DateTime deadline;
   final bool busy;
-  final ConduitFailure? failure;
-  final VoidCallback onAccept;
-  final VoidCallback onDecline;
+  final bool saving;
+  final FailureCode? failure;
+  final VoidCallback onContinue;
+  final VoidCallback onConfirm;
+  final VoidCallback onCancel;
   final VoidCallback onExpired;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final name = offer.deviceLabel ?? 'A phone';
+    final name = session?.phoneLabel ?? offer.deviceLabel ?? 'A phone';
+    final sas = session?.stage == PairingStage.confirmSas ? session?.sas : null;
     final f = failure;
+    // A failed attempt is over: only Close is left.
+    final over = session?.isFinished ?? false;
     return Semantics(
       scopesRoute: true,
       namesRoute: true,
       explicitChildNodes: true,
-      label: 'USB pairing offer',
+      label: 'USB pairing',
       child: Container(
         key: const Key('usb-offer-panel'),
         width: 440,
@@ -142,23 +230,31 @@ class _OfferPanel extends StatelessWidget {
         // Opaque in both looks: the panel sits over content, and the code must read clearly.
         decoration: ShapeDecoration(color: p.surfaceContainerHigh, shape: lookShape(28)),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const PanelHeader(icon: 'usb', title: 'Pair the phone on USB?'),
+          PanelHeader(icon: 'usb', title: sas == null ? 'Pair the phone on USB?' : 'Check the security code'),
           const SizedBox(height: 12),
-          Text('$name is plugged in and asks to pair with this PC.', style: PixelType.bodyMedium.copyWith(color: p.onSurface)),
-          const SizedBox(height: 16),
-          Text('Security code', style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant)),
-          SasCode(offer.sas),
-          const SizedBox(height: 8),
-          Text('Pair only if the phone shows exactly the same code. If it does not, decline: another device may be trying to pair.',
-              style: PixelType.bodyMedium.copyWith(color: p.onSurfaceVariant)),
-          if (f != null) ...[const SizedBox(height: 12), PixelBanner(message: '${failureTitle(f.code)}. ${failureHint(f.code)}', tone: BannerTone.error)],
+          if (sas == null) ...[
+            Text('$name is plugged in and has Conduit. Nothing was sent to it yet.', style: PixelType.bodyMedium.copyWith(color: p.onSurface)),
+            const SizedBox(height: 12),
+            const PixelBanner(message: replaceWarning),
+          ] else ...[
+            SasCode(sas),
+            const SizedBox(height: 8),
+            Text('Open Conduit on the phone to see its code. Click Codes match only if both are the same. If they are not, cancel: another device may be '
+                'trying to pair. Until then nothing is saved or connected.', style: PixelType.bodyMedium.copyWith(color: p.onSurfaceVariant)),
+          ],
+          if (f != null) ...[const SizedBox(height: 12), PixelBanner(message: '${failureTitle(f)}. ${pairingHint(f)}', tone: BannerTone.error)],
           const SizedBox(height: 20),
           Row(children: [
-            ExpiryCountdown(deadline: deadline, onExpired: onExpired),
+            if (!over) ExpiryCountdown(key: ValueKey(deadline), deadline: deadline, onExpired: onExpired),
             const Spacer(),
-            PixelPillButton('Decline', role: PillRole.surface, onPressed: onDecline),
-            const SizedBox(width: 8),
-            PixelPillButton(busy ? 'Pairing…' : 'Codes match, pair', icon: 'link', role: PillRole.primary, enabled: !busy, onPressed: onAccept),
+            PixelPillButton(over ? 'Close' : 'Cancel', role: PillRole.surface, enabled: !saving, onPressed: onCancel),
+            if (!over) ...[
+              const SizedBox(width: 8),
+              if (sas == null)
+                PixelPillButton(busy ? 'Waiting for the phone…' : 'Continue', icon: 'link', role: PillRole.primary, enabled: !busy, onPressed: onContinue)
+              else
+                PixelPillButton(busy ? 'Saving…' : 'Codes match', icon: 'check', role: PillRole.primary, enabled: !busy, onPressed: onConfirm),
+            ],
           ]),
         ]),
       ),

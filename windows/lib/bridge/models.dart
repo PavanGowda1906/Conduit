@@ -79,6 +79,15 @@ enum FailureCode {
   hostUnavailable,
   notSupported,
   internal,
+
+  /// Works only while the phone is on the USB cable (X1 2027-01-02).
+  usbRequired,
+
+  /// Not enough free space, on the phone or on this PC (X1 2027-01-02).
+  storageFull,
+
+  /// The connection fails without a reason, as with a phone that was unpaired there: it only hangs up (X1 2027-01-02).
+  connectionFailed,
 }
 
 /// The only error type that crosses the bridge. [message] is short, safe user-facing English; [detail] is
@@ -128,6 +137,8 @@ class HostCapabilities extends ContractValue {
     this.bleAvailable = false,
     this.bleAdapterName,
     this.systemToastAvailable = false,
+    this.smtcAvailable = false,
+    this.remotePcAudioAvailable = false,
     this.msixPackaged = false,
     this.supportLevel = SupportLevel.primary,
   });
@@ -144,6 +155,12 @@ class HostCapabilities extends ContractValue {
   final bool bleAvailable;
   final String? bleAdapterName;
   final bool systemToastAvailable;
+
+  /// Windows' media controls (volume flyout, media keys) can show what the phone plays (A4, add-only).
+  final bool smtcAvailable;
+
+  /// Remote PC can send this PC's sound (A7, add-only). The phone's app has no way to take it yet.
+  final bool remotePcAudioAvailable;
   final bool msixPackaged;
   final SupportLevel supportLevel;
 
@@ -151,7 +168,7 @@ class HostCapabilities extends ContractValue {
   List<Object?> get props => [
         platform, windowsMajor, windowsBuild, isWindows11, windowsHelloAvailable, cloudFilesAvailable, //
         virtualCameraSupported, mediaFoundationAvailable, nativeMirrorAvailable, bleAvailable, bleAdapterName,
-        systemToastAvailable, msixPackaged, supportLevel,
+        systemToastAvailable, smtcAvailable, remotePcAudioAvailable, msixPackaged, supportLevel,
       ];
 }
 
@@ -382,7 +399,21 @@ class PairingSession extends ContractValue {
   List<Object?> get props => [id, method, stage, sas, code, qrPayload, qrPng, expiresAt, phoneLabel, failure];
 }
 
-/// Zero-click USB pairing offer. Only for a phone that passes the paired-phone rules; never auto-accepted.
+/// What a pasted pairing link points at. The link itself (a secret) stays with the caller. X1 2027-01-02.
+class PairingLinkInfo extends ContractValue {
+  const PairingLinkInfo({required this.phoneLabel, required this.overUsb});
+
+  /// The name in the link: what the phone says, not proof of which phone it is.
+  final String phoneLabel;
+
+  /// The link works through the USB cable only.
+  final bool overUsb;
+
+  @override
+  List<Object?> get props => [phoneLabel, overUsb];
+}
+
+/// USB pairing offer; never auto-accepted. [sas] is empty: the codes exist only after `startUsbPairing`.
 class UsbPairOffer extends ContractValue {
   const UsbPairOffer({required this.offerId, this.deviceLabel, required this.sas, required this.expiresAt});
 
@@ -490,14 +521,20 @@ enum CallPhase { idle, ringing, active }
 
 /// Call state with no caller identity, by design.
 class CallState extends ContractValue {
-  const CallState({required this.phase, required this.since, required this.sequence});
+  const CallState({required this.phase, required this.since, required this.sequence, this.shared = true, this.canControl = true});
 
   final CallPhase phase;
   final DateTime since;
   final int sequence;
 
+  /// False while "Calls" is off in Conduit on the phone: a call is an ordinary alert then (X1 2027-01-02).
+  final bool shared;
+
+  /// Whether the phone lets this PC answer and end the call (X1 2027-01-02).
+  final bool canControl;
+
   @override
-  List<Object?> get props => [phase, since, sequence];
+  List<Object?> get props => [phase, since, sequence, shared, canControl];
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -1587,12 +1624,19 @@ class MirrorSettings extends ContractValue {
 }
 
 class ShellSettings extends ContractValue {
-  const ShellSettings({this.startMinimized = false, this.startOnLogin = false, this.closeToTray = true, this.hotkeys = const []});
+  const ShellSettings({this.startMinimized = false, this.startOnLogin = false, this.closeToTray = true, this.hotkeys = const [], this.mediaControls = false, this.jumpList = true, this.taskbarBadge = true});
 
   final bool startMinimized;
   final bool startOnLogin;
   final bool closeToTray;
   final List<HotkeyBinding> hotkeys;
+
+  /// What the phone plays shows in Windows' media controls (A4, add-only). Off by default: other programs can read it there.
+  final bool mediaControls;
+
+  /// Tasks on the taskbar button's menu, and the badge on it (A9, add-only).
+  final bool jumpList;
+  final bool taskbarBadge;
 
   ShellSettings apply(ShellSettingsPatch? p) => p == null
       ? this
@@ -1601,10 +1645,13 @@ class ShellSettings extends ContractValue {
           startOnLogin: p.startOnLogin ?? startOnLogin,
           closeToTray: p.closeToTray ?? closeToTray,
           hotkeys: p.hotkeys ?? hotkeys,
+          mediaControls: p.mediaControls ?? mediaControls,
+          jumpList: p.jumpList ?? jumpList,
+          taskbarBadge: p.taskbarBadge ?? taskbarBadge,
         );
 
   @override
-  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys];
+  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys, mediaControls, jumpList, taskbarBadge];
 }
 
 class AppearanceSettings extends ContractValue {
@@ -1779,15 +1826,18 @@ class MirrorSettingsPatch extends ContractValue {
 }
 
 class ShellSettingsPatch extends ContractValue {
-  const ShellSettingsPatch({this.startMinimized, this.startOnLogin, this.closeToTray, this.hotkeys});
+  const ShellSettingsPatch({this.startMinimized, this.startOnLogin, this.closeToTray, this.hotkeys, this.mediaControls, this.jumpList, this.taskbarBadge});
 
   final bool? startMinimized;
   final bool? startOnLogin;
   final bool? closeToTray;
   final List<HotkeyBinding>? hotkeys;
+  final bool? mediaControls;
+  final bool? jumpList;
+  final bool? taskbarBadge;
 
   @override
-  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys];
+  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys, mediaControls, jumpList, taskbarBadge];
 }
 
 class AppearanceSettingsPatch extends ContractValue {

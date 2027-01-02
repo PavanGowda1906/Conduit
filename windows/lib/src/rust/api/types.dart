@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 // These functions have error during generation (see debug logs or enable `stop_on_error: true` for more details): `new`, `platform`
 
 /// Thrown into Dart as an exception. `message` never carries phone content.
@@ -62,34 +62,48 @@ enum ErrorKind {
 
   /// A host-platform failure (runtime, credential store, clipboard...).
   platform,
+
+  /// Not enough free space, on the phone or on this PC.
+  storageFull,
+  adbMissing,
+
+  /// Works through the cable only, and the paired phone is not on it (or has not allowed adb).
+  needsUsb,
+
+  /// The user ended it, or something newer took its place.
+  cancelled,
+
+  /// The phone's user turned Conduit off or disconnected this PC.
+  phoneRefused,
+  phoneBusy,
+
+  /// The Conduit app on the phone is too old for this.
+  oldPhoneApp,
+
+  /// The phone accepted the pairing, but this PC could not save it.
+  notSavedHere,
 }
 
-/// Result of a successful pairing, for the confirmation screen.
-class PairOutcome {
+/// A finished pairing that waits for the user: nothing is saved or connected until
+/// `confirm_pairing`. Carries no key.
+class HeldPairing {
   final String deviceName;
 
   /// Short code both screens show; the user compares them.
   final String sasCode;
-  final String peerShort;
 
-  const PairOutcome({
-    required this.deviceName,
-    required this.sasCode,
-    required this.peerShort,
-  });
+  const HeldPairing({required this.deviceName, required this.sasCode});
 
   @override
-  int get hashCode =>
-      deviceName.hashCode ^ sasCode.hashCode ^ peerShort.hashCode;
+  int get hashCode => deviceName.hashCode ^ sasCode.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is PairOutcome &&
+      other is HeldPairing &&
           runtimeType == other.runtimeType &&
           deviceName == other.deviceName &&
-          sasCode == other.sasCode &&
-          peerShort == other.peerShort;
+          sasCode == other.sasCode;
 }
 
 /// The saved pairing (no secrets).
@@ -204,6 +218,27 @@ class Route {
 /// How the tunnel reaches the phone (mirrors `conduit_ffi::ActiveRoute`).
 enum RouteKind { disconnected, usb, wifi }
 
+/// A saved phone (no secrets). `id` is the public name of the pairing.
+class SavedPhone {
+  final String id;
+  final String name;
+  final bool inUse;
+
+  const SavedPhone({required this.id, required this.name, required this.inUse});
+
+  @override
+  int get hashCode => id.hashCode ^ name.hashCode ^ inUse.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SavedPhone &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          inUse == other.inUse;
+}
+
 /// Tunnel state (mirrors `conduit_ffi::ConnState`).
 enum TunnelState {
   disconnected,
@@ -213,6 +248,25 @@ enum TunnelState {
   handshaking,
   active,
   reconnecting,
+}
+
+/// A phone on USB that can be paired over the cable. The serial stays in Rust.
+class UsbOffer {
+  final String id;
+  final String model;
+
+  const UsbOffer({required this.id, required this.model});
+
+  @override
+  int get hashCode => id.hashCode ^ model.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UsbOffer &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          model == other.model;
 }
 
 /// A phone on USB (`adb devices -l`), for the pairing phone picker.

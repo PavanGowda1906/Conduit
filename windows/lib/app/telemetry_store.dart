@@ -49,6 +49,8 @@ class TelemetryStore extends ChangeNotifier {
         call = e.call;
       case dev.TelemetryKind.ring:
         isRingingPhone = e.isRinging;
+      case dev.TelemetryKind.player:
+        return; // Shown by the new UI only.
       case dev.TelemetryKind.theme:
         phoneTheme = e.theme;
       case dev.TelemetryKind.offline:

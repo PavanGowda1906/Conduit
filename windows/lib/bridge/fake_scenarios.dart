@@ -95,6 +95,8 @@ const windows11Capabilities = HostCapabilities(
   bleAvailable: true,
   bleAdapterName: 'Bluetooth LE adapter',
   systemToastAvailable: true,
+  smtcAvailable: true,
+  remotePcAudioAvailable: true,
 );
 
 const windows10Capabilities = HostCapabilities(
@@ -125,11 +127,12 @@ const fakeScenarioNames = [
 const errorScanFailures = {
   'connect': FailureCode.adbNotFound,
   'probeNow': FailureCode.hostUnavailable,
+  'disconnect': FailureCode.connectionFailed,
   'ping': FailureCode.timeout,
   'setActivePhone': FailureCode.notPaired,
   'submitPairingCode': FailureCode.pairingFailed,
   'startQrPairing': FailureCode.pairingTimeout,
-  'acceptUsbPair': FailureCode.adbUnauthorized,
+  'startUsbPairing': FailureCode.adbUnauthorized,
   'sendTextToPhone': FailureCode.phoneOffline,
   'copyClipboardToPhone': FailureCode.phoneBusy,
   'listDirectory': FailureCode.permissionDenied,
@@ -138,6 +141,8 @@ const errorScanFailures = {
   'installApk': FailureCode.invalidArgument,
   'cancelTransfer': FailureCode.cancelled,
   'startPcMode': FailureCode.unsupported,
+  'launchApp': FailureCode.usbRequired,
+  'enqueueDownload': FailureCode.storageFull,
   'startRemotePc': FailureCode.notSupported,
   'runDiagnostics': FailureCode.internal,
 };

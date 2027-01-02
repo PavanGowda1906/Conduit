@@ -1,6 +1,6 @@
 // Settings > General: start with Windows, start minimized, close to tray (AppSettings.shell, which the shell
 // hands to the host through ShellConfig), clipboard sync, keep this PC awake while mirroring, and the Windows
-// media controls (SMTC) toggle, which stays off with its reason until the media integration lands.
+// media controls (SMTC) toggle, which is off by default: other programs on the PC can read what shows there.
 
 import 'package:flutter/widgets.dart' hide ClipboardStatus;
 
@@ -12,8 +12,7 @@ import '../settings_widgets.dart';
 class GeneralSection extends StatelessWidget {
   const GeneralSection({super.key});
 
-  /// The contract has no SMTC capability yet (HostCapabilities.smtcAvailable is requested).
-  static const smtcReason = 'Arrives with the Windows media integration.';
+  static const smtcReason = 'The Windows media controls are not available to Conduit on this PC.';
 
   @override
   Widget build(BuildContext context) {
@@ -70,11 +69,11 @@ class GeneralSection extends StatelessWidget {
             ),
             SettingsSwitchRow(
               title: 'Phone media in Windows media controls',
-              subtitle: 'Shows what the phone plays in the Windows volume flyout and media keys.',
-              value: false,
-              enabled: false,
+              subtitle: 'Shows what the phone plays in the Windows volume flyout and media keys. Other programs on this PC can read it there.',
+              value: sh.mediaControls && env.capabilities.smtcAvailable,
+              enabled: env.capabilities.smtcAvailable,
               disabledReason: smtcReason,
-              onChanged: (_) {},
+              onChanged: (v) => shell(ShellSettingsPatch(mediaControls: v)),
             ),
           ]),
           const SizedBox(height: 16),
