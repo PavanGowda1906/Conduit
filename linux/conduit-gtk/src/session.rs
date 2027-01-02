@@ -148,6 +148,7 @@ pub fn start(ctx: &Ctx) {
     watch_links(ctx);
     crate::behind_router::start(ctx);
     crate::auto_pair::start(ctx);
+    crate::phone_app_update::start(ctx);
     crate::by_bluetooth::start(ctx);
     let c = ctx.clone();
     glib::timeout_add_seconds_local(30, move || {

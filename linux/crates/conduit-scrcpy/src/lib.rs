@@ -53,6 +53,7 @@ pub mod double_tap;
 pub mod encoder;
 pub mod error;
 pub mod first_steps;
+pub mod phone_app_update;
 pub mod phone_maker;
 pub mod front;
 pub mod guard;

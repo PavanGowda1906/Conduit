@@ -1,0 +1,170 @@
+diff --git a/app/meson.build b/app/meson.build
+--- a/app/meson.build
++++ b/app/meson.build
+@@ -150,6 +150,10 @@
+     dependency('libswresample', static: static),
+     dependency('sdl3', version: '>= 3.2.0', static: static),
+ ]
++
++if host_machine.system() == 'darwin'
++    dependencies += meson.get_compiler('c').find_library('objc')
++endif
+ 
+ if v4l2_support
+     dependencies += dependency('libavdevice', static: static)
+diff --git a/app/src/input_manager.c b/app/src/input_manager.c
+--- a/app/src/input_manager.c
++++ b/app/src/input_manager.c
+@@ -3,11 +3,16 @@
+ #include <assert.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <SDL3/SDL.h>
++#ifdef __APPLE__
++# include <objc/message.h>
++# include <objc/runtime.h>
++#endif
+ 
+ #include "android/input.h"
+ #include "android/keycodes.h"
+@@ -18,6 +23,102 @@
+ #include "true_mouse.h"
+ #include "util/log.h"
+ #include "util/sdl.h"
++
++// Conduit: on a Mac, SDL makes a tenth of a wheel's notch of every point that
++// two fingers move on a trackpad, and Android scrolls a page by 64 dp for a
++// notch: several times as far as the fingers went, in big steps. Marked here,
++// while the event of macOS is at hand, and counted in trackpad_notches().
++#define SC_FROM_TRACKPAD 0x636f6e64
++#define SC_TRACKPAD_POINTS_PER_TICK 10
++#define SC_ANDROID_DP_PER_NOTCH 64
++
++#ifdef __APPLE__
++static bool
++mark_trackpad(void *userdata, SDL_Event *event) {
++    (void) userdata;
++    if (event->type == SDL_EVENT_MOUSE_WHEEL) {
++        id (*get)(id, SEL) = (id (*)(id, SEL)) objc_msgSend;
++        long (*kind)(id, SEL) = (long (*)(id, SEL)) objc_msgSend;
++        bool (*is)(id, SEL) = (bool (*)(id, SEL)) objc_msgSend;
++        id app = get((id) objc_getClass("NSApplication"),
++                     sel_registerName("sharedApplication"));
++        id now = app ? get(app, sel_registerName("currentEvent")) : NULL;
++        // Only a scroll event (22) knows the answer
++        if (now && kind(now, sel_registerName("type")) == 22
++                && is(now, sel_registerName("hasPreciseScrollingDeltas"))) {
++            event->wheel.reserved = SC_FROM_TRACKPAD;
++        }
++    }
++    return true;
++}
++#endif
++
++// What the window shows is that wide or high, whichever is less, in dp and in
++// the phone's pixels. The app writes both into the file named by
++// CONDUIT_PAGE_DP as soon as it knows them; until then it is a usual phone.
++static struct {
++    float dp;
++    float px; // 0: as many as the picture has
++    float rest_h, rest_v; // less than a pixel each
++    Uint64 last;
++} page = {.dp = 400};
++
++static void
++page_read(void) {
++    const char *path = getenv("CONDUIT_PAGE_DP");
++    int fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
++    if (fd == -1) {
++        return;
++    }
++    char text[32] = {0};
++    ssize_t r = read(fd, text, sizeof(text) - 1);
++    close(fd);
++    char *end = text;
++    long dp = r > 0 ? strtol(text, &end, 10) : 0;
++    long px = strtol(end, NULL, 10);
++    if (dp >= 100 && dp <= 4000 && px >= 100 && px <= 16384) {
++        page.dp = dp;
++        page.px = px;
++    }
++}
++
++// Apps drop what is less than a pixel, each time: it is kept for the next one.
++static float
++whole_pixels(float px, float *rest) {
++    px += *rest;
++    float whole = truncf(px);
++    *rest = px - whole;
++    // A little more than that, or it is one less after the way there
++    return whole + (whole > 0 ? .25f : whole < 0 ? -.25f : 0);
++}
++
++// From points that the fingers moved to notches that move the page as far.
++static void
++trackpad_notches(struct sc_input_manager *im, float *h, float *v) {
++    Uint64 now = SDL_GetTicks();
++    if (!page.last || now - page.last > 500) {
++        page_read();
++        page.rest_h = 0;
++        page.rest_v = 0;
++    }
++    page.last = now;
++
++    struct sc_size frame = im->screen->frame_size;
++    struct sc_point a = sc_screen_convert_window_to_frame_coords(im->screen, 0, 0);
++    struct sc_point b =
++        sc_screen_convert_window_to_frame_coords(im->screen, 1000, 0);
++    // The picture may be turned: only one of them is not 0
++    float per_point = (abs(b.x - a.x) + abs(b.y - a.y)) / 1000.f;
++    float side = MIN(frame.width, frame.height);
++    if (!side || !per_point) {
++        return;
++    }
++    float px = page.px ? page.px : side;
++    float unit = SC_TRACKPAD_POINTS_PER_TICK * per_point * px / side;
++    float notch = SC_ANDROID_DP_PER_NOTCH * px / page.dp;
++    *h = whole_pixels(*h * unit, &page.rest_h) / notch;
++    *v = whole_pixels(*v * unit, &page.rest_v) / notch;
++}
+ 
+ void
+ sc_input_manager_init(struct sc_input_manager *im,
+@@ -52,6 +153,11 @@
+     im->key_repeat = 0;
+ 
+     im->next_sequence = 1; // 0 is reserved for SC_SEQUENCE_INVALID
++
++#ifdef __APPLE__
++    // Not SDL_SetEventFilter(): that drops the events that wait already
++    SDL_AddEventWatch(mark_trackpad, NULL);
++#endif
+ 
+     im->disconnected = false;
+ }
+@@ -1319,10 +1425,18 @@
+     uint32_t buttons = SDL_GetMouseState(&mouse_x, &mouse_y);
+     (void) buttons; // Actual buttons are tracked manually to ignore shortcuts
+ 
++    float h = event->x;
++    float v = event->y;
++    if (event->reserved == SC_FROM_TRACKPAD) {
++        trackpad_notches(im, &h, &v);
++        if (!h && !v) {
++            return;
++        }
++    }
+     struct sc_mouse_scroll_event evt = {
+         .position = sc_input_manager_get_position(im, mouse_x, mouse_y),
+-        .hscroll = event->x,
+-        .vscroll = event->y,
++        .hscroll = h,
++        .vscroll = v,
+         .buttons_state = im->mouse_buttons_state,
+     };
+ 

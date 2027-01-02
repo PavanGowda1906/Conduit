@@ -68,6 +68,7 @@ final class AppEnvironment: ObservableObject {
     let autoConnect: AutoConnectController
     /// The guide on Home until a phone is paired.
     let firstSteps: FirstStepsController
+    let phoneAppUpdate: PhoneAppUpdateController
     /// Menu bar shortcuts to the Workspace (section, Focus Search, shortcut recording).
     let commands = WorkspaceCommands()
 
@@ -146,6 +147,7 @@ final class AppEnvironment: ObservableObject {
         self.activity = activity
         self.autoConnect = autoConnect
         firstSteps = FirstStepsController(autoConnect: autoConnect, pairing: pairing)
+        phoneAppUpdate = PhoneAppUpdateController(tunnel: tunnel, pairing: pairing, autoConnect: autoConnect)
         macNowPlaying = MacNowPlaying(telemetry: telemetry, art: nowPlayingArt)
         FloatingToastController.appIcon = { [weak appCatalog] in appCatalog?.icon(of: $0) }
         FloatingToastController.fetchAppIcon = { [weak appCatalog] in await appCatalog?.fetchIcon(of: $0) }

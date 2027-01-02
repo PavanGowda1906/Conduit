@@ -209,13 +209,18 @@ final class PairingController: ObservableObject {
         alert.addButton(withTitle: "Same Phone")
         alert.addButton(withTitle: "Another Phone")
         guard await Dialogs.ask(alert) == .alertFirstButtonReturn else { return false }
-        // One of them may have been unpaired while the question was open.
+        return await takeOver(old.peerId, by: peerId)
+    }
+
+    /// The two are one phone, and the newer pairing is the one it knows. True when it is the phone in use.
+    private func takeOver(_ old: String, by peerId: String) async -> Bool {
+        // One of them may have been unpaired meanwhile.
         let now = SessionSecretStore.roster
-        guard now.phone(old.peerId) != nil, now.phone(peerId) != nil else { return false }
-        let tookOver = old.peerId == pairedPeerId
+        guard now.phone(old) != nil, now.phone(peerId) != nil else { return false }
+        let tookOver = old == pairedPeerId
         let result: Result<PairedPhone?, Error> = await Task.detached(priority: .userInitiated) {
             Result {
-                try SessionSecretStore.merge(old: old.peerId, into: peerId)
+                try SessionSecretStore.merge(old: old, into: peerId)
                 return tookOver ? try SessionSecretStore.activate(peerId) : nil
             }
         }.value
@@ -348,7 +353,7 @@ final class PairingController: ObservableObject {
     /// the phone in use, reconnect as after any pairing; any other phone is only added, so
     /// plugging one in never takes the Mac away from the phone in use. Failures are returned, not
     /// shown: the caller retries quietly.
-    func autoPairOverUsb(serial: String) async -> Result<(name: String, nowInUse: Bool), Error> {
+    func autoPairOverUsb(serial: String, replacing old: String? = nil) async -> Result<(name: String, nowInUse: Bool), Error> {
         guard !isBusy else { return .failure(PairingControllerError.alreadyInProgress) }
         guard let adbPath = TunnelModel.locateADB() else { return .failure(PairingControllerError.noAdb) }
         isPairing = true
@@ -383,7 +388,12 @@ final class PairingController: ObservableObject {
             }
             tunnel.updateUsbRule()
             onChange?()
-            let tookOver = nowInUse ? false : await askWhetherSame(creds.peerId)
+            let tookOver: Bool
+            if let old, !nowInUse {
+                tookOver = await takeOver(old, by: creds.peerId)
+            } else {
+                tookOver = nowInUse ? false : await askWhetherSame(creds.peerId)
+            }
             return .success((creds.deviceName, nowInUse || tookOver))
         case .failure(let error):
             onChange?()

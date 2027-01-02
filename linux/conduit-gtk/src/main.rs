@@ -11,6 +11,7 @@
 
 mod app;
 mod auto_pair;
+mod phone_app_update;
 mod behind_router;
 mod by_bluetooth;
 mod client;

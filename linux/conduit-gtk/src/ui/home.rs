@@ -33,6 +33,7 @@ use conduit_ffi::{ConnState, NotificationItem, StorageInfo, WirelessStreamKind};
 use conduit_scrcpy::config::CameraFacing;
 use conduit_scrcpy::continue_here;
 use conduit_scrcpy::dial::OwnCall;
+use conduit_scrcpy::phone_app_update::Action;
 use conduit_scrcpy::quick::PhoneQuickActions;
 use conduit_scrcpy::system::SystemToggle;
 use face::{Face, Step};
@@ -232,7 +233,12 @@ pub enum Fix {
     Permissions,
     /// Settings, scrolled to Screen over Wi-Fi.
     Wireless,
+    /// The phone app is older than this one.
+    PhoneApp(Action),
 }
+
+/// The mark of the line about the phone app.
+const PHONE_APP: &str = sym::UPLOAD;
 
 /// One thing that needs the user. Shown only while it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1285,10 +1291,15 @@ impl Home {
 
     fn render_notices(self: &Rc<Self>) {
         let live = !self.demo && self.live();
+        let update = crate::phone_app_update::line(&self.ctx).filter(|_| !self.demo);
+        let busy = update.as_ref().is_some_and(|u| u.1);
         let mut next = Vec::new();
+        if let Some((l, _)) = update {
+            next.push(Notice { symbol: PHONE_APP, text: l.text, action: l.button.map(|(word, a)| (word, Fix::PhoneApp(a))) });
+        }
         if live {
             // Notification access has its own line under Recent alerts.
-            next = self.ctx.state.with(|d| notices(d, false));
+            next.extend(self.ctx.state.with(|d| notices(d, false)));
             next.extend(self.f.phone_sound.problem().map(|text| Notice { symbol: sym::INFO, text, action: None }));
             // One tile says it by itself; for all of them the sentence stands above.
             if let Some(need) = self.adb_need().filter(|_| self.more_slide.reveals_child()) {
@@ -1297,7 +1308,8 @@ impl Home {
                 next.extend(text.map(|text| Notice { symbol: sym::USB, text, action }));
             }
         } else if self.shown_face.get() == Some(Face::Connected) && !self.demo {
-            return;
+            // A short loss: all of it stays as it was, but the phone app's update causes one and goes on.
+            next.extend(self.shown_notices.borrow().iter().filter(|n| n.symbol != PHONE_APP).cloned());
         }
         if *self.shown_notices.borrow() == next {
             return;
@@ -1312,12 +1324,16 @@ impl Home {
         for n in &next {
             let row = pixel::banner(n.symbol, &n.text);
             row.add_css_class("px-note");
+            if busy && n.symbol == PHONE_APP {
+                row.append(&gtk::Spinner::builder().spinning(true).valign(gtk::Align::Center).build());
+            }
             if let Some((title, fix)) = n.action {
                 let b = PillButton::new("", title, Role::Tonal).button;
                 let weak = Rc::downgrade(self);
                 b.connect_clicked(move |_| {
                     let Some(h) = weak.upgrade() else { return };
                     match fix {
+                        Fix::PhoneApp(what) => crate::phone_app_update::run(what),
                         Fix::Permissions => crate::ui::settings::show_category(&h.ctx, "permissions"),
                         Fix::Wireless => crate::ui::settings::show_category(&h.ctx, "wireless"),
                     }

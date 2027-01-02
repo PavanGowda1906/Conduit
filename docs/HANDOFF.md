@@ -2193,6 +2193,25 @@ The user's wish: "no one remembers the whole number". "Call a number" on the Mac
 - **Seen on the same day, not changed:** with the Mac on the phone's USB tethering and USB debugging missing, there is no way in: the phone closes connections from its tethering interface within 5 ms, before the handshake (F-08, `USB_TETHER_PREFIXES`);
   the Mac's log says "ConnectionReset" or "closed by peer". That was the outage from 12:07 to 12:34. No `tcpip` request of Conduit's came before the USB resets at 12:33 and 12:35: the phone did them. Whether a paired computer may connect that way is the user's decision.
 
+### 10.7zf Updating the phone app from the computer (2027-01-02)
+
+- **Why:** both apps bring the phone app of their own release, but only the guide for a new phone ever installed it. Whoever updated the computer kept the old phone app, and nothing said so.
+- **What:** Home says that the phone's Conduit is older and offers **Update** (cable, or Screen over Wi-Fi). Only between releases (`yyyy.mm.dd[.N]`): a build made at home (`0.1.0`) gets no offer. Rules and words: Mac `Helpers/PhoneAppUpdate.swift`,
+  Linux `conduit-scrcpy/src/phone_app_update.rs`; the work: `PhoneAppUpdateController.swift`, `conduit-gtk/src/phone_app_update.rs`.
+- **Once, from 2026.12.27 or older:** that app has another signing key, so Android refuses the update. Home then says what is lost and offers **Replace** (cable only): uninstall, install, pair again over the same cable as the same phone, with no
+  question whether it is the same. After a failed try "Try again" goes on with the serial it remembered, because without the app the phone doesn't count as plugged in.
+- **Checked** with Android 16 simulated and the real release files (v2026.12.27, and the trial build with the permanent key): Mac 9 s, Linux 5 s, Linux in both looks; an update with the same key 3 to 4 s; an install the phone refuses, then again.
+  Not tried: over Wi-Fi, and on a real phone. Not covered: Conduit quits between the two steps; then unpair the phone, and the guide installs it.
+
+### 10.7zg Trackpad scrolling in the Mirror, and "Wi-Fi" on a network cable (2027-01-02)
+
+- **The bug:** scrolling in the Mirror was jerky on the Mac. SDL makes 0.1 notch of every point on a trackpad, and Android scrolls 64 dp per notch: a page went 5 to 6 times as far as the fingers, in steps of 16 px. The line was fine (3 ms, no loss).
+- **The fix:** `scripts/scrcpy-trackpad.patch`. The client asks macOS whether a scroll is a trackpad's, turns points into the phone's pixels for this window, sends whole pixels and keeps the rest (apps drop fractions). A wheel is as before. The app
+  tells it the page's size (`Helpers/TrackpadPage.swift`, file in `CONDUIT_PAGE_DP`): `wm size` and `wm density` for the phone's own screen, scrcpy's display report for PC Mode and app windows.
+- **Measured** on a plain page (simulated phone, window 369 points wide): 20 points moved it 340 px before, 58 px now; 100 points 292 px, 200 points 585 px. That is 1:1. Linux had its own scale already (40 points per notch).
+- **The name:** the Mirror's numbers and PC Mode's Quick Settings said "Wi-Fi" although the Mac used its Ethernet adapter: "Ethernet" was kept for a phone that feeds the router by cable itself. They now name what this Mac uses, as Home does
+  (`bridgeLeavesByCable`). The picture's settings still follow `bridgeIsWired`, because a phone on Wi-Fi is the slower half.
+
 ## 11. Probes and tooling reference
 
 **`scripts/probes/perf-baseline.sh`** (not read-only: it sends key events, launches the app and resets `gfxinfo`; results in `scripts/probes/results/perf-<timestamp>/`)

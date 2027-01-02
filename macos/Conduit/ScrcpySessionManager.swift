@@ -275,6 +275,8 @@ final class ScrcpySessionManager {
         var mouse: (gate: String, serial: String)?
         /// Where its client looks for what the phone shows (`PhoneFront`).
         var front: String?
+        /// What `TrackpadPage` says about it.
+        var page: URL?
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -305,6 +307,8 @@ final class ScrcpySessionManager {
     private lazy var spacing = LaunchSpacing(gap: scrcpyExecutable?.hasServerFilePerSession == true ? 0 : 2)
     /// The bridge runs over network cables on both ends (see `ScrcpyRouteTuning.Route.cable`).
     var bridgeIsWired: () -> Bool = { false }
+    /// The bridge leaves this Mac by network cable, whatever the phone is on: only a name for it.
+    var bridgeLeavesByCable: () -> Bool = { false }
     /// The phone's sound has, or is about to get, a stream of its own: windows then open without it.
     var soundHasItsOwnStream: () -> Bool = { false }
     /// Called once per launch when scrcpy reports its virtual display (`--new-display` sessions).
@@ -331,6 +335,8 @@ final class ScrcpySessionManager {
         var keepsHomeClicks: Bool = false
         /// True when it also has `scrcpy-hand-over.patch`.
         var reportsDrops: Bool = false
+        /// True when it also has `scrcpy-trackpad.patch`.
+        var followsTrackpad: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
@@ -360,7 +366,8 @@ final class ScrcpySessionManager {
                                     switchesGameMode: has(ScrcpyNotice.gameModeMarker),
                                     sendsTrueMouse: has(TrueMouseCommand.variable),
                                     keepsHomeClicks: has(PhoneFront.variable),
-                                    reportsDrops: has(HandOver.variable))
+                                    reportsDrops: has(HandOver.variable),
+                                    followsTrackpad: has(TrackpadPage.variable))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -632,6 +639,12 @@ final class ScrcpySessionManager {
             env[PhoneFront.variable] = path
         }
         if key != .camera, key != .sound, scrcpyExecutable?.reportsDrops == true { env[HandOver.variable] = handOverMark.path }
+        var page: URL?
+        if key != .camera, key != .sound, scrcpyExecutable?.followsTrackpad == true {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("conduit-page-\(UUID().uuidString)")
+            page = file
+            env[TrackpadPage.variable] = file.path
+        }
         let proc: ScrcpyProcess
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, linesAtOnce: config.reportsFrames, onDisplay: { [weak self] p, info in
@@ -664,7 +677,8 @@ final class ScrcpySessionManager {
                         }
                     }
                 }
-            }, onExit: { [weak self] p in
+            }, onExit: { [weak self, page] p in
+                if let page { try? FileManager.default.removeItem(at: page) }
                 Task { @MainActor in self?.exited(key, p) }
             })
         } catch {
@@ -683,7 +697,7 @@ final class ScrcpySessionManager {
                                 avoidsOpus: config.avoidsOpus,
                                 input: config.input, quarterTurns: config.quarterTurns,
                                 hasPluggedInKeyboard: args.contains("--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)"),
-                                mouse: mouse, front: front)
+                                mouse: mouse, front: front, page: page)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {
@@ -698,7 +712,10 @@ final class ScrcpySessionManager {
             if recording { finalizeInBackground(proc) } else { proc.process.terminate() }
         } else if key != .sound {
             onStarted?(key, config.input)
-            if case .screen(let o) = config.mode, !o.flexDisplay { offerMouse(key, display: 0) }
+            if case .screen(let o) = config.mode, !o.flexDisplay {
+                offerMouse(key, display: 0)
+                measurePhone(key, serial: config.serial)
+            }
             let pid = proc.pid
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -966,7 +983,23 @@ final class ScrcpySessionManager {
         guard let s = sessions[key], s.process === proc, !s.stopping else { return }
         displayHandlers.removeValue(forKey: key)?(info)
         offerMouse(key, display: info.displayId)
+        if let page = s.page { Self.tell(TrackpadPage.text(width: info.width, height: info.height, dpi: info.dpi), page) }
         onChange?()
+    }
+
+    /// The phone's own screen: asked beside the start, so that it never takes time from one.
+    private func measurePhone(_ key: ScrcpySessionKey, serial: String?) {
+        guard let page = sessions[key]?.page, let adbPath, let serial, ScrcpyCommandBuilder.isValidSerial(serial) else { return }
+        let exit = sessions[key]?.process.exit
+        Task {
+            let said = await ProcessRunner.run(adbPath, ["-s", serial] + TrackpadPage.ask, options: .init(timeout: 10, outputLimit: 4096))
+            guard let said, exit?.exitStatus == nil else { return }
+            Self.tell(TrackpadPage.text(answer: said.outputString), page)
+        }
+    }
+
+    private static func tell(_ text: String?, _ page: URL) {
+        if let text { try? Data(text.utf8).write(to: page, options: .atomic) }
     }
 
     private func offerMouse(_ key: ScrcpySessionKey, display: Int) {

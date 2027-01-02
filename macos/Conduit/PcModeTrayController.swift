@@ -477,14 +477,15 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         }
     }
 
-    /// How the PC Mode session reaches the phone: `USB`, or `Wi-Fi` through the encrypted bridge.
+    /// How the PC Mode session reaches the phone: by its cable, or through the encrypted bridge over this Mac's network.
     private func sessionRouteName() -> String? {
+        let bridge = environment.scrcpy.bridgeLeavesByCable() ? "Ethernet" : "Wi-Fi"
         if let serial = environment.pcMode.sessionSerial {
-            return WirelessScrcpy.isBridgeSerial(serial) ? "Wi-Fi" : "Cable"
+            return WirelessScrcpy.isBridgeSerial(serial) ? bridge : "Cable"
         }
         switch environment.streamRoute {
         case .usbScrcpy: return "Cable"
-        case .bridgeScrcpy: return "Wi-Fi"
+        case .bridgeScrcpy: return bridge
         default: return nil
         }
     }

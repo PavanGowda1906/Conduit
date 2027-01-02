@@ -39,6 +39,11 @@
 # An eleventh patch (scrcpy-home-click.patch) keeps the second of two quick clicks on the phone's home screen
 # from the phone, where many launchers lock it as soon as that lands, and wakes a sleeping phone with a click.
 #
+# A twelfth patch (scrcpy-hand-over.patch) tells the app about ⌘V and drops instead of handling them itself.
+#
+# A thirteenth patch (scrcpy-trackpad.patch) makes a page follow two fingers on a trackpad: as wheel notches it went
+# several times as far, in big steps.
+#
 # Supply chain (F-30): the source is pinned to a commit, checked after every clone and on
 # reuse, and the scrcpy-server jar must match a pinned SHA-256 (the upstream release asset for
 # the same version). A Homebrew jar is used only when its hash matches; otherwise the release
@@ -77,6 +82,7 @@ PATCHES=(
   "$ROOT/scripts/scrcpy-record-start.patch"
   "$ROOT/scripts/scrcpy-home-click.patch"
   "$ROOT/scripts/scrcpy-hand-over.patch"
+  "$ROOT/scripts/scrcpy-trackpad.patch"
 )
 # Label only; the commit below is what is built. Peeled commit of the annotated tag, from
 # `git ls-remote https://github.com/Genymobile/scrcpy 'refs/tags/v5.0.1^{}'`.

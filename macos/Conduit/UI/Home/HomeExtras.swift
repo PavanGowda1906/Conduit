@@ -116,24 +116,26 @@ struct MoreQuickControls: View {
     }
 }
 
-/// Something is off that Conduit needs.
+/// Something is off that Conduit needs, or it is busy putting that right.
 struct HomeNoticeRow: View {
     @Environment(\.pixelPalette) private var palette
-    let notice: HomeNotice
-    let explain: (SettingsPart) -> Void
+    let icon: String
+    let text: String
+    let button: String?
+    var isBusy = false
+    let action: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            PixelIcon(notice.icon, size: 18)
+            PixelIcon(icon, size: 18)
                 .foregroundStyle(palette.accent)
-            Text(notice.text)
+            Text(text)
                 .font(PixelTypography.bodyMedium)
                 .foregroundStyle(palette.onSurface)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if let part = notice.explained {
-                PixelPillButton("How to fix", role: .surface, height: 32) { explain(part) }
-            }
+            if isBusy { ProgressView().controlSize(.small) }
+            if let button { PixelPillButton(button, role: .surface, height: 32, action: action) }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

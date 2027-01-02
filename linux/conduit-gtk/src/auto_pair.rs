@@ -313,6 +313,26 @@ pub fn will_unpair(ctx: &Ctx, peer: &str) {
     }
 }
 
+/// The app on the phone in use was replaced (`phone_app_update`), its pairing with it. `true` once it is paired. A phone that just got it may need a second try.
+pub async fn pair_replaced(serial: &str, old: &str) -> bool {
+    let Some(me) = running() else { return false };
+    let in_use = || me.ctx.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone()));
+    for wait in [0, 3, 8] {
+        glib::timeout_future(Duration::from_secs(wait)).await;
+        // It may have been noticed and paired by itself meanwhile.
+        if !me.busy.get() && in_use().as_deref() == Some(old) {
+            me.pair(Trigger::KeyRejected, serial.to_owned());
+        }
+        while me.busy.get() {
+            glib::timeout_future(Duration::from_millis(100)).await;
+        }
+        if in_use().is_some_and(|now| now != old) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The line under the switch.
 pub fn status() -> String {
     let said = running().and_then(|me| me.summary.borrow().clone());

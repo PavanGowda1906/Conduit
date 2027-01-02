@@ -229,6 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             self.lanDiscovery.connectionChanged(active: active)
             self.pairing.tunnelDidChange()
             self.autoConnect.evaluate()
+            self.environment.phoneAppUpdate.look()
             self.storeDidChange()
         }
         // Typed session edges from the snapshot (R-02 / R-04), after `onChange` for the same
@@ -355,6 +356,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         scrcpy.bridgeIsWired = { [weak self] in
             guard let self else { return false }
             return self.lanDiscovery.isWiredToPhone(over: self.wirelessScrcpy.bridgeInterface)
+        }
+        scrcpy.bridgeLeavesByCable = { [weak self] in
+            LanEndpointHelpers.routeMedium(interface: self?.wirelessScrcpy.bridgeInterface,
+                                           wifiInterfaceNames: LanHostInspector.cachedWifiInterfaceNames()) == .ethernet
         }
         wirelessScrcpy.activityProbe = { [weak self] in self?.scrcpy.hasActiveSessions ?? false }
         wirelessScrcpy.cleanupStaleEntry()

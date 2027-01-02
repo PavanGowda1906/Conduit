@@ -47,6 +47,8 @@ final class AutoConnectController: ObservableObject {
     private var attemptTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var pinTask: Task<Void, Never>?
+    /// The phone whose app is being put on anew, and the pairing that went with the old one.
+    private var replaced: (serial: String, peerId: String)?
     private var toast: HandoffToastPanel?
 
     init(tunnel: TunnelModel, pairing: PairingController, defaults: UserDefaults = .standard) {
@@ -133,9 +135,14 @@ final class AutoConnectController: ObservableObject {
         }
         Self.log.info("usb auto-pair: \(String(describing: trigger), privacy: .public)")
         pairingProblem = nil
+        attempt(serial)
+    }
+
+    private func attempt(_ serial: String) {
+        let old = replaced?.serial == serial ? replaced?.peerId : nil
         attemptTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.pairing.autoPairOverUsb(serial: serial)
+            let result = await self.pairing.autoPairOverUsb(serial: serial, replacing: old)
             self.attemptTask = nil
             switch result {
             case .success(let (name, nowInUse)):
@@ -154,6 +161,26 @@ final class AutoConnectController: ObservableObject {
             }
             self.evaluate()
         }
+    }
+
+    /// The app on the phone in use is about to be replaced (`PhoneAppUpdateController`): however that phone is paired next,
+    /// it is the same one.
+    func willReplace(serial: String, peerId: String) { replaced = (serial, peerId) }
+
+    /// The new app is on the phone. True once it is paired. A phone that just got it may need a second try.
+    func pairReplaced(serial: String) async -> Bool {
+        guard let old = replaced?.peerId else { return false }
+        for wait in [0, 3, 8] {
+            try? await Task.sleep(for: .seconds(wait))
+            // It may have been noticed and paired by itself meanwhile.
+            if attemptTask == nil, pairing.pairedPeerId == old { attempt(serial) }
+            await attemptTask?.value
+            if let now = pairing.pairedPeerId, now != old {
+                replaced = nil
+                return true
+            }
+        }
+        return false
     }
 
     /// The phone did not pair. If it only waits for its PIN, Conduit pairs it as soon as that was typed.

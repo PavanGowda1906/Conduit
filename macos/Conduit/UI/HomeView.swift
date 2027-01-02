@@ -38,7 +38,19 @@ struct HomeView: View {
                                        alertsBlocked: env.notifications.accessIsOff,
                                        allFilesAccess: env.notifications.permissions?.allFilesAccess,
                                        screen: env.screenNeed)) { notice in
-                    HomeNoticeRow(notice: notice) { env.commands.showSettings($0) }
+                    HomeNoticeRow(icon: notice.icon, text: notice.text, button: notice.explained == nil ? nil : "How to fix") {
+                        notice.explained.map { env.commands.showSettings($0) }
+                    }
+                }
+
+                Observing(env.phoneAppUpdate) { update in
+                    // Away it only says what is under way or went wrong.
+                    if page == .connected || update.state != .offer,
+                       let line = update.state.line(canReach: env.adbReachable, onCable: env.tunnel.usbAdbAttached) {
+                        HomeNoticeRow(icon: "arrow_upward", text: line.text, button: line.button, isBusy: line.isBusy) {
+                            line.action.map(update.run)
+                        }
+                    }
                 }
 
                 Observing(env.firstSteps.ready) { ready in

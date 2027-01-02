@@ -290,7 +290,7 @@ fn pair(work: &Work) -> Row {
 }
 
 /// The phone or its owner said no: [`Kind`] tells what to do about it.
-fn was_refused(output: &str) -> bool {
+pub(crate) fn was_refused(output: &str) -> bool {
     output.contains("INSTALL_FAILED_USER_RESTRICTED") || output.contains("INSTALL_FAILED_ABORTED")
 }
 
