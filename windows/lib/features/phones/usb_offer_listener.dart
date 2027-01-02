@@ -239,7 +239,7 @@ class _OfferPanel extends StatelessWidget {
           ] else ...[
             SasCode(sas),
             const SizedBox(height: 8),
-            Text('$name shows a security code too. Click Codes match only if both are the same. If they are not, cancel: another device may be '
+            Text('Open Conduit on the phone to see its code. Click Codes match only if both are the same. If they are not, cancel: another device may be '
                 'trying to pair. Until then nothing is saved or connected.', style: PixelType.bodyMedium.copyWith(color: p.onSurfaceVariant)),
           ],
           if (f != null) ...[const SizedBox(height: 12), PixelBanner(message: '${failureTitle(f)}. ${pairingHint(f)}', tone: BannerTone.error)],

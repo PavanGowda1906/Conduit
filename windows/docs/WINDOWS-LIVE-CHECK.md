@@ -8,7 +8,7 @@ or phone content. Pairing comes first: its steps are in `PORTING-STATUS.md`, sec
 Tried on 2027-01-02: Windows 11, realme RMX3867, Android 16, over the cable.
 
 - [x] Text both ways: Send text, Copy clipboard to phone, and a copy on the phone; Win+V does not list the phone's text.
-- [x] The PC shows "Text received from your phone", the phone "Text received from your computer"; never the text itself.
+- [x] The PC shows "Text received from your phone", the phone "Text received from your computer"; never the text itself. On the phone it is off by default since then (Settings > Clipboard).
 - [ ] Pictures both ways, with their notices.
 - [ ] Over Wi-Fi.
 
