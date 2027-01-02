@@ -50,8 +50,21 @@ pub struct PhoneEntry {
     /// When a session with it was last open (Unix ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen_ms: Option<i64>,
+    /// Its setup card on Home, until the user closes that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupCard>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// How far this computer is with setting up a phone it was just paired with.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupCard {
+    /// adb has not reached it yet.
+    Waits,
+    /// What needs no question was allowed, once: what the user takes away later stays away.
+    Allowed,
 }
 
 impl PhoneEntry {
@@ -79,6 +92,8 @@ pub struct Settings {
     pub hide_sensitive_apps: bool,
     pub screenshot_popups: bool,
     pub auto_copy_screenshots: bool,
+    /// Every new photo and screenshot of the phone also goes into Pictures/Conduit.
+    pub save_new_pictures: bool,
     /// Mirror quality preset name (`conduit-scrcpy` interprets it).
     pub mirror_preset: String,
     pub mirror_bit_rate_mbps: u32,
@@ -135,6 +150,7 @@ impl Default for Settings {
             hide_sensitive_apps: true,
             screenshot_popups: true,
             auto_copy_screenshots: true,
+            save_new_pictures: false,
             mirror_preset: "balanced".to_owned(),
             mirror_bit_rate_mbps: 8,
             mirror_fps: 60,
@@ -349,7 +365,7 @@ mod tests {
         assert!(s.floating_alerts);
         assert!(s.hide_sensitive_apps);
         assert!(s.screenshot_popups && s.auto_copy_screenshots);
-        assert!(!s.clipboard_autosync && !s.autostart);
+        assert!(!s.clipboard_autosync && !s.autostart && !s.save_new_pictures);
         assert_eq!(s.transport_mode, TransportModeSetting::Auto);
         // An empty object is all defaults.
         assert_eq!(Settings::from_json(b"{}").unwrap(), s);

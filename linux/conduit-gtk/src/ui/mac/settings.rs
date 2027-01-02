@@ -119,10 +119,10 @@ impl Group {
             return Group::ALL.into_iter().find(|g| g.title() == e.place);
         }
         Some(match id {
-            "hero" | "idle_disarm" | "phone_setup" => Group::Connection,
+            "hero" | "idle_disarm" | "phone_setup" | "link_facts" => Group::Connection,
             "font" => Group::Look,
             "keyboard" => Group::Shortcuts,
-            "alerts" => Group::Notifications,
+            "alerts" | "test_alert" => Group::Notifications,
             "mirroring" | "mirror" | "game_controllers" => Group::Mirror,
             "pcmode" => Group::PcMode,
             "startup" => Group::General,
@@ -158,17 +158,19 @@ const INDEX: &[Entry] = &[
     entry(CONNECTION, "find_phone_behind_router", "Find phone behind a router", "tether ethernet network extender hop"),
     entry(CONNECTION, "connection", "Connection mode", "usb cable wi-fi wifi wireless automatic transport route"),
     entry(CONNECTION, "link_facts", "Link and encryption", "keys pairing keyring latency address wi-fi wifi android version model"),
-    entry(CONNECTION, "wireless", "Wireless scrcpy", "adb arm disarm bridge wi-fi wifi"),
+    entry(CONNECTION, "wireless", "Screen over Wi-Fi", "wireless scrcpy adb arm disarm bridge wi-fi wifi"),
     entry(CONNECTION, "permissions", "Phone permissions", "notification access all files restricted settings grant"),
-    entry(CONNECTION, "remote", "Control this computer from the phone", "remote touchpad keyboard mouse input allow"),
+    entry(CONNECTION, "remote", "Let this phone control this computer", "remote touchpad keyboard mouse input allow"),
     entry(CONNECTION, "firewall", "Firewall", "ufw firewalld port blocked pairing"),
+    entry(MIRROR, "mirror_when_app_opens", "Turn on Mirror when app opens", "automatic start launch login by itself screen phone"),
+    entry(MIRROR, "broken_screen", "This phone's screen is broken", "cracked dead dark black touch display damaged mirror opens by itself"),
     entry(MIRROR, "mirror_quality", "Mirror quality", "preset resolution sharp data saver balanced picture"),
     entry(MIRROR, "mirror_fps", "Frame rate", "fps hz smooth 120 60"),
     entry(MIRROR, "mirror_bit_rate", "Bit rate", "mbit bandwidth"),
     entry(MIRROR, "mirror_view", "Show the mirror in", "scrcpy window app"),
     entry(MIRROR, "stream_meter", "Show stream numbers", "meter latency delay lag statistics"),
     entry(MIRROR, "stay_awake", "Stay awake", "sleep screen timeout"),
-    entry(MIRROR, "turn_screen_off", "Turn phone screen off", "dark display"),
+    entry(MIRROR, "turn_screen_off", "Turn the phone's screen off", "dark display"),
     entry(MIRROR, "camera_view", "Show the camera in", "scrcpy window app"),
     entry(MIRROR, "webcam", "Webcam device", "v4l2loopback video call camera"),
     entry(PC_MODE, "pc_resolution", "Resolution", "desktop display size match screen 4k 1080p"),
@@ -180,11 +182,14 @@ const INDEX: &[Entry] = &[
     entry(PC_MODE, "pc_right_click", "Right click", "mouse context menu back"),
     entry(NOTIFICATIONS, "floating_alerts", "Floating alerts", "notifications desktop toast popup"),
     entry(NOTIFICATIONS, "calls", "Call alerts", "incoming answer decline ringing"),
+    entry(NOTIFICATIONS, "call_sound", "Record calls, talk through this computer", "recording calls voice hands-free folder where saved turn off disable"),
+    entry(NOTIFICATIONS, "call_devices", "Sound of calls on this computer", "microphone speaker headphones headset input output device choose"),
     entry(NOTIFICATIONS, "hide_sensitive_apps", "Hide sensitive apps", "bank wallet authenticator privacy redact"),
     entry(NOTIFICATIONS, "screenshot_popups", "Screenshot popups", "preview picture"),
     entry(NOTIFICATIONS, "muted_apps", "Muted apps", "silence quiet block"),
     entry(CLIPBOARD, "clipboard_autosync", "Clipboard auto-sync", "copy paste"),
-    entry(CLIPBOARD, "auto_copy_screenshots", "Auto-copy screenshots", "clipboard picture image"),
+    entry(CLIPBOARD, "auto_copy_screenshots", "Auto-copy photos and screenshots", "clipboard picture image"),
+    entry(CLIPBOARD, "save_new_pictures", "Save new photos and screenshots by itself", "backup folder pictures camera keep"),
     entry(FILES, "mount", "Phone in your file manager", "mount fuse folder browse unmount"),
     entry(SHORTCUTS, "keyboard", "Keyboard shortcuts", "keys bindings hotkey global hyprland"),
     entry(GENERAL, "start_hidden", "Start in the background", "tray hidden"),
@@ -532,8 +537,8 @@ mod tests {
             assert!(Group::of(id).is_some(), "{id}");
         }
         // The interface font is gone (the new look has one); Idle Auto-Disarm is on the Mirror page only, and
-        // that look has no "Set up your phone" and no "Game Controllers".
-        for e in OLD.iter().filter(|e| !["font", "idle_disarm", "phone_setup", "game_controllers"].contains(&e.id)) {
+        // that look has no "Set up your phone", no "Game Controllers", no "Details" and no "Test alert".
+        for e in OLD.iter().filter(|e| !["font", "idle_disarm", "phone_setup", "game_controllers", "link_facts", "test_alert"].contains(&e.id)) {
             assert!(INDEX.iter().any(|n| n.id == e.id), "{} is missing", e.id);
         }
         assert_eq!(Group::of("nothing"), None);

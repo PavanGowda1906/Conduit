@@ -49,7 +49,8 @@ import Testing
             fake = """
             cd '\(dir.path)'
             settings() { [ "$3" = vivo_dblclick_to_off_screen ] || return; if [ "$1" = put ]; then \(put); else cat setting; fi; }
-            getprop() { if [ "$1" = ro.serialno ]; then echo \(serialNo); else cat "$1" 2>/dev/null; fi; }
+            getprop() { case "$1" in ro.serialno) echo \(serialNo);; ro.build.version.sdk) echo 36;; *) cat "$1" 2>/dev/null;; esac; }
+            cmd() { echo 'Activity #0:'; echo '  com.android.launcher3/com.bbk.launcher2.Launcher'; echo '  com.android.settings/.FallbackHome'; }
             setprop() { echo "$2" > "$1"; }
             sleep() { : > slept; }
             dumpsys() { \(dumpsys)
@@ -354,6 +355,8 @@ import Testing
         // In the mirror: both ways, only on the home screen (a double-click in an app is the app's).
         #expect(GlassEvent.mirrorDoubleClick.response(panelOff: false) == .ifHome(turnOff: true))
         #expect(GlassEvent.mirrorDoubleClick.response(panelOff: true) == .ifHome(turnOff: false))
+        #expect(GlassEvent.homeLockUndone.response(panelOff: false) == .darken)
+        #expect(GlassEvent.homeLockUndone.response(panelOff: true) == .light)
     }
 
     @Test func scrcpyLines() {
@@ -362,6 +365,7 @@ import Testing
         #expect(ScrcpyNotice.parse(line: "[server] INFO: Device display turned off") == .panel(on: false))
         #expect(ScrcpyNotice.parse(line: "[server] INFO: Device display turned on") == .panel(on: true))
         #expect(ScrcpyNotice.parse(line: "INFO: Texture: 716x1600") == nil)
+        #expect(ScrcpyNotice.parse(line: "INFO: Conduit: woke the phone") == .wokePhone)
         #expect(ScrcpyNotice.parse(line: "INFO: Conduit: game mode on") == .gameMode(on: true))
         #expect(ScrcpyNotice.parse(line: "INFO: Conduit: game mode off") == .gameMode(on: false))
         #expect(ScrcpyNotice.parse(line: "WARN: Game mode request ignored") == nil)

@@ -247,6 +247,8 @@ pub struct NotificationItem {
     /// The phone files it as silent (LOW importance or below, never a conversation): it never
     /// toasts and the Mac lists it with ongoing rows, not with alerts.
     pub is_silent: bool,
+    /// The phone's own alert for a call that rings or goes on ([`caller_name`]).
+    pub is_call: bool,
     pub is_sensitive: bool,
     pub redacted: bool,
     pub title: String,
@@ -259,6 +261,7 @@ impl NotificationItem {
     fn from_record(r: NotificationRecord, hide_sensitive_apps: bool) -> Self {
         let p = notifications::present(&r, hide_sensitive_apps);
         Self {
+            is_call: notifications::is_call(&r),
             key: r.key,
             package: r.package,
             app_label: r.app_label,
@@ -362,6 +365,17 @@ pub fn extract_otp(title: String, text: String) -> Option<String> {
     notifications::extract_otp(&title, &text)
 }
 
+/// The name or number of the call the phone has now, read from its own alert among `alerts`. `None` when there is
+/// no such alert, when its app is hidden, or when it doesn't say.
+#[uniffi::export]
+pub fn caller_name(alerts: Vec<NotificationItem>) -> Option<String> {
+    let call = alerts.iter().filter(|a| a.is_call).max_by_key(|a| a.post_time_ms)?;
+    if call.redacted {
+        return None;
+    }
+    notifications::caller(&call.title, &call.app_label)
+}
+
 fn check_key(key: &str) -> Result<(), ConduitError> {
     if key.is_empty() || key.len() > MAX_KEY_LEN {
         return Err(ConduitError::InvalidArgument { reason: "notification key".into() });
@@ -437,6 +451,49 @@ impl From<&conduit_transport::UsbPresence> for UsbPhonePresence {
             P::Present(s) => Self { state: UsbPhoneState::Present, serial: Some(s.clone()) },
         }
     }
+}
+
+/// What the cable shows a computer that has no phone yet (`UsbPhoneWatcher::subscribe_new_phone`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum NewUsbPhone {
+    /// adb is missing or restarting.
+    Unknown,
+    /// Nothing that speaks adb: nothing plugged in, a cable that only charges, or USB debugging is off.
+    Nothing,
+    /// The phone asks its user whether to allow USB debugging.
+    AsksForPermission,
+    /// adb sees something on USB that this computer keeps from it: Linux without the udev rules.
+    NoAccess,
+    /// It has not said yet whether it has the companion.
+    Checking,
+    /// The only Android phone on USB, without the companion.
+    NeedsApp { serial: String, model: String },
+    /// More than one phone: nothing is done to any of them.
+    Several,
+    /// A phone with the companion is there.
+    Ready,
+}
+
+impl From<&conduit_transport::NewPhone> for NewUsbPhone {
+    fn from(p: &conduit_transport::NewPhone) -> Self {
+        use conduit_transport::NewPhone as N;
+        match p {
+            N::Unknown => Self::Unknown,
+            N::Nothing => Self::Nothing,
+            N::AsksForPermission => Self::AsksForPermission,
+            N::NoAccess => Self::NoAccess,
+            N::Checking => Self::Checking,
+            N::NeedsApp { serial, model } => Self::NeedsApp { serial: serial.clone(), model: model.clone() },
+            N::Several => Self::Several,
+            N::Ready => Self::Ready,
+        }
+    }
+}
+
+/// Receives what a new phone needs on subscribe, then every change.
+#[uniffi::export(with_foreign)]
+pub trait NewUsbPhoneListener: Send + Sync {
+    fn on_new_usb_phone(&self, phone: NewUsbPhone);
 }
 
 /// Receives the current USB presence on subscribe, then every change.
@@ -680,6 +737,21 @@ impl ConduitClient {
     pub async fn dismiss_notification(&self, key: String) -> Result<(), ConduitError> {
         check_key(&key)?;
         Ok(self.handle.notif_dismiss(&key).await?)
+    }
+
+    /// Opens on the phone what the alert is about, as a tap on it there. `Conflict`: it opens nothing.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn open_notification(&self, key: String) -> Result<(), ConduitError> {
+        check_key(&key)?;
+        Ok(self.handle.notif_open(&key).await?)
+    }
+
+    /// The alert's own picture as PNG, such as the sender's; none for many. Private like its text: for the
+    /// screen only, never for one that is hidden.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn notification_picture(&self, key: String) -> Result<Vec<u8>, ConduitError> {
+        check_key(&key)?;
+        Ok(self.handle.notif_picture(&key).await?)
     }
 
     #[uniffi::method(async_runtime = "tokio")]
@@ -1073,10 +1145,24 @@ mod tests {
             is_media: false,
             is_silent: false,
             is_alerting: false,
+            is_call: false,
             title: "Bank".into(),
             text: "Your OTP is 7731".into(),
             actions: vec![],
         }
+    }
+
+    #[test]
+    fn a_caller_comes_from_the_newest_call_alert_and_never_from_a_hidden_one() {
+        let alert = |is_call, at, title: &str| {
+            let r = NotificationRecord { is_call, post_time_ms: at, title: title.into(), ..record("org.example.calls") };
+            NotificationItem::from_record(r, true)
+        };
+        let list = vec![alert(true, 1, "Ana"), alert(true, 2, "Ben"), alert(false, 3, "A chat")];
+        assert_eq!(caller_name(list).as_deref(), Some("Ben"));
+        assert_eq!(caller_name(vec![alert(false, 3, "A chat")]), None);
+        let hidden = NotificationRecord { is_call: true, is_sensitive: true, ..record("org.example.calls") };
+        assert_eq!(caller_name(vec![NotificationItem::from_record(hidden, true)]), None);
     }
 
     #[test]

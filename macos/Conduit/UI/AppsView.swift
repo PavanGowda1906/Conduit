@@ -4,19 +4,17 @@ import ConduitScrcpy
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// PixelOS Apps catalog: search pill with Install APK beside it, filter chips (All / User Apps /
-/// System Apps / Running), order menu, Refresh pill, cached 96×96 icon grid, Open in Window, Open on
-/// Phone, a More menu (landscape window, PC Mode, pin, App Info, Details…, Uninstall…), and active
-/// Stop pill.
+/// The phone's apps: search, what to list and in which order, and a card per app that opens it in a
+/// window or on the phone. The rest is in the card's More menu.
 struct AppsView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "All"
-        case user = "User Apps"
-        case system = "System Apps"
-        case running = "Running"
+        case user = "Your apps"
+        case system = "System"
+        case running = "In a window"
 
         var id: String { rawValue }
     }
@@ -35,7 +33,7 @@ struct AppsView: View {
     @State private var filterCache = Memoized<AppFilterKey, [AppInfo]>()
     @State private var filter: Filter = .all
     @State private var actionError: String?
-    /// Progress or result of App Info / Uninstall / Install (no app content, just names).
+    /// Progress or result of app info, uninstall and install (no app content, just names).
     @State private var actionNotice: String?
     @State private var pendingUninstall: AppInfo?
     @State private var details: AppDetailsTarget?
@@ -112,7 +110,7 @@ struct AppsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             headerBar
-            searchAndFilterRow
+            if !isAway { searchAndFilterRow }
 
             if let error = actionError ?? env.appWindows.lastError ?? env.appCatalog.lastError {
                 errorBanner(error)
@@ -138,7 +136,7 @@ struct AppsView: View {
             Button("Uninstall", role: .destructive) { uninstall(app) }
             Button("Cancel", role: .cancel) { pendingUninstall = nil }
         } message: { app in
-            Text("This removes \(app.label) (\(app.package)) and its data from the phone. This can't be undone.")
+            Text("This removes \(app.label) and its data from the phone. It can't be undone.")
         }
         .sheet(item: $details, onDismiss: {
             afterDetails?()
@@ -181,6 +179,9 @@ struct AppsView: View {
 
     // MARK: - Header & Controls
 
+    /// Nothing to show; what was read before stays, also without the phone.
+    private var isAway: Bool { env.tunnel.state != .active && env.appCatalog.apps.isEmpty }
+
     @ViewBuilder
     private var headerBar: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -188,22 +189,29 @@ struct AppsView: View {
                 Text("Apps")
                     .font(PixelTypography.headlineMedium)
                     .foregroundStyle(palette.onSurface)
+                    .accessibilityAddTraits(.isHeader)
 
-                HStack(spacing: 6) {
-                    Text("\(env.appCatalog.apps.count) installed")
-                        .font(PixelTypography.numeric(13, weight: .medium))
+                if isAway {
+                    Text("What is on your phone")
+                        .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
-                        .pixelNumericTransition(value: env.appCatalog.apps.count)
-                    Text("·")
-                        .foregroundStyle(palette.outline)
-                    Text("\(runningCount) running")
-                        .font(PixelTypography.numeric(13, weight: .medium))
-                        .foregroundStyle(runningCount > 0 ? palette.primary : palette.onSurfaceVariant)
-                        .pixelNumericTransition(value: runningCount)
-                    if let sizesLine {
-                        Text("· \(sizesLine)")
+                } else {
+                    HStack(spacing: 6) {
+                        Text("\(env.appCatalog.apps.count) installed")
                             .font(PixelTypography.numeric(13, weight: .medium))
                             .foregroundStyle(palette.onSurfaceVariant)
+                            .pixelNumericTransition(value: env.appCatalog.apps.count)
+                        Text("·")
+                            .foregroundStyle(palette.outline)
+                        Text("\(runningCount) in a window")
+                            .font(PixelTypography.numeric(13, weight: .medium))
+                            .foregroundStyle(runningCount > 0 ? palette.primary : palette.onSurfaceVariant)
+                            .pixelNumericTransition(value: runningCount)
+                        if let sizesLine {
+                            Text("· \(sizesLine)")
+                                .font(PixelTypography.numeric(13, weight: .medium))
+                                .foregroundStyle(palette.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -214,13 +222,13 @@ struct AppsView: View {
                 ProgressView().controlSize(.small)
             }
 
-            sortMenu
-
-            PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 38) {
-                actionError = nil
-                env.appCatalog.refresh(device: env.tunnel.deviceModel)
+            // Installing goes over adb, which works without Conduit's own connection.
+            if isAway, env.adbReachable { installButton }
+            if !isAway {
+                sortMenu
+                PixelPillButton("Refresh", icon: "refresh", role: .tonal, height: 36, action: refresh)
+                    .disabled(env.tunnel.state != .active || env.appCatalog.isLoading)
             }
-            .disabled(env.tunnel.state != .active || env.appCatalog.isLoading)
         }
     }
 
@@ -258,7 +266,7 @@ struct AppsView: View {
             }
             .foregroundStyle(palette.onSurface)
             .padding(.horizontal, 12)
-            .frame(height: 38)
+            .frame(height: 36)
             .pixelSurface(palette.surfaceContainer, in: Capsule(), isControl: true)
         }
         .menuStyle(.button)
@@ -268,6 +276,14 @@ struct AppsView: View {
         .accessibilityLabel("Order: \(current.title)")
     }
 
+    private var installButton: some View {
+        PixelPillButton(installingName == nil ? "Install an app file" : "Installing…", icon: "upload_file", role: .tonal, height: 44) {
+            chooseApkAndInstall()
+        }
+        .disabled(installingName != nil)
+        .help("Installs or updates an app on the phone from an .apk file on this Mac")
+    }
+
     @ViewBuilder
     private var searchAndFilterRow: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -275,12 +291,7 @@ struct AppsView: View {
                 searchField
                     .frame(maxWidth: .infinity)
 
-                PixelPillButton(installingName == nil ? "Install APK" : "Installing…", icon: "upload_file",
-                                role: .primary, height: 44) {
-                    chooseApkAndInstall()
-                }
-                .disabled(installingName != nil)
-                .help("Install or update an .apk on the phone (needs USB or Wireless scrcpy)")
+                installButton
             }
 
             PixelGlideScope("apps.filter") {
@@ -302,7 +313,7 @@ struct AppsView: View {
                 PixelIcon("search", size: 19)
                     .foregroundStyle(palette.onSurfaceVariant)
 
-                TextField("Search installed apps or packages…", text: $searchText)
+                TextField("Search apps…", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurface)
@@ -312,8 +323,12 @@ struct AppsView: View {
                     Button { searchText = "" } label: {
                         PixelIcon("close", size: 16)
                             .foregroundStyle(palette.onSurfaceVariant)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
                     }
                     .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
+                    .help("Clear search")
+                    .accessibilityLabel("Clear search")
                 }
 
                 if let keys = shortcuts.combo(for: .focusSearch) {
@@ -387,34 +402,24 @@ struct AppsView: View {
 
     @ViewBuilder
     private var content: some View {
-        if env.tunnel.state != .active && env.appCatalog.apps.isEmpty {
-            PixelEmptyState(
-                icon: "link_off",
-                title: "Phone Not Connected",
-                message: "Connect your phone to load installed apps."
-            )
-            .padding(.bottom, PixelLayout.floatingNavClearance)
+        if isAway {
+            PhoneAwayPage(icon: "apps", what: "Its apps")
+                .padding(.bottom, PixelLayout.floatingNavClearance)
         } else if env.appCatalog.isLoading && env.appCatalog.apps.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
-                Text("Loading phone apps…")
+                Text("Loading the phone's apps…")
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.bottom, PixelLayout.floatingNavClearance)
         } else if filteredApps.isEmpty {
-            PixelEmptyState(
-                icon: "apps",
-                title: !searchText.isEmpty ? "No Matching Apps" : filter == .running ? "No App Windows Open" : "No Apps Found",
-                message: !searchText.isEmpty ? "Try a different search term."
-                    : filter == .running ? "Open an app from the list in its own window, and it shows up here."
-                    : "Tap Refresh to load phone apps."
-            )
-            .padding(.bottom, PixelLayout.floatingNavClearance)
+            noApps
+                .padding(.bottom, PixelLayout.floatingNavClearance)
         } else {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 320), spacing: 14)], spacing: 14) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 264), spacing: 14)], spacing: 14) {
                     ForEach(filteredApps, id: \.package) { app in
                         appCard(app)
                     }
@@ -425,98 +430,97 @@ struct AppsView: View {
     }
 
     @ViewBuilder
+    private var noApps: some View {
+        if !searchText.isEmpty {
+            PixelEmptyState(icon: "search", title: "Nothing found", message: "No app here has this name.", button: "Clear search") { searchText = "" }
+        } else if filter == .running {
+            PixelEmptyState(icon: "desktop_windows", title: "No app is open here",
+                            message: "Open one in its own window, and it shows up here.", button: "Show your apps") { filter = .user }
+        } else {
+            PixelEmptyState(icon: "apps", title: "No apps yet", message: "The phone hasn't listed its apps.",
+                            button: env.tunnel.state == .active ? "Refresh" : nil, action: refresh)
+        }
+    }
+
+    private func refresh() {
+        actionError = nil
+        env.appCatalog.refresh(device: env.tunnel.deviceModel)
+    }
+
+    @ViewBuilder
     private func appCard(_ app: AppInfo) -> some View {
         let windowPhase = env.appWindows.phase(app.package)
-        let running = windowPhase != .closed
         let validPkg = AndroidName.isValidPackage(app.package)
 
-        PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainer) {
+        PixelCard(radius: 24, padding: 18, surfaceColor: palette.surfaceContainerHigh) {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(spacing: 12) {
                     if let icon = env.appCatalog.icons[app.package] {
                         Image(nsImage: icon)
                             .resizable()
                             .interpolation(.high)
-                            .frame(width: 52, height: 52)
+                            .frame(width: 48, height: 48)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     } else {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(palette.surfaceContainerLowest)
-                            .frame(width: 52, height: 52)
+                            .frame(width: 48, height: 48)
                             .overlay {
                                 PixelIcon("apps", size: 24, isFilled: true)
                                     .foregroundStyle(palette.onSurfaceVariant)
                             }
                     }
 
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(app.label)
+                                .font(PixelTypography.titleMedium)
+                                .foregroundStyle(palette.onSurface)
+                                .lineLimit(1)
+                                .help(app.label)
+                            if env.appLibrary.isPinned(app.package) {
+                                PixelIcon("push_pin", size: 14, isFilled: true)
+                                    .foregroundStyle(palette.primary)
+                                    .accessibilityHidden(false)
+                                    .accessibilityLabel("Pinned")
+                            }
+                        }
+                        if windowPhase == .open {
+                            Text("In a window")
+                                .font(PixelTypography.labelMedium)
+                                .foregroundStyle(palette.primary)
+                        } else if let line = cardLine(app) ?? (app.isSystem ? "System app" : nil) {
+                            Text(line)
+                                .font(PixelTypography.labelMedium)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                                .lineLimit(1)
+                        }
+                    }
+
                     Spacer(minLength: 0)
 
-                    HStack(spacing: 6) {
-                        if running {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(palette.primaryContainer)
-                                    .frame(width: 7, height: 7)
-                                Text("Running")
-                                    .font(PixelTypography.labelSmall)
-                                    .foregroundStyle(palette.primary)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(palette.surfaceContainerLowest, in: Capsule())
-                        }
-                        if app.isSystem {
-                            Text("System")
-                                .font(PixelTypography.labelSmall)
-                                .foregroundStyle(palette.onSurfaceVariant)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(palette.surfaceContainerHighest, in: Capsule())
-                        }
-                        moreMenu(app)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 5) {
-                        Text(app.label)
-                            .font(PixelTypography.titleMedium)
-                            .foregroundStyle(palette.onSurface)
-                            .lineLimit(1)
-                        if env.appLibrary.isPinned(app.package) {
-                            PixelIcon("push_pin", size: 14, isFilled: true)
-                                .foregroundStyle(palette.primary)
-                                .accessibilityLabel("Pinned")
-                        }
-                    }
-                    Text(cardLine(app))
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                        .lineLimit(1)
+                    moreMenu(app)
                 }
 
                 HStack(spacing: 8) {
                     switch windowPhase {
                     case .open:
-                        PixelPillButton("Stop", icon: "close", role: .destructive, height: 34, fillWidth: true) {
+                        PixelPillButton("Close window", icon: "close", role: .surface, height: 34, fillWidth: true) {
                             env.appWindows.stop(package: app.package)
                         }
                     case .opening:
-                        PixelPillButton("Opening…", icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) {}
+                        PixelPillButton("Opening…", role: .surface, height: 34, fillWidth: true) {}
                             .disabled(true)
                     case .closed:
-                        // Whole words also on a narrow card.
-                        ViewThatFits(in: .horizontal) {
-                            openInWindowButton("Open in Window", app)
-                            openInWindowButton("Window", app)
-                        }
-                        .help("Open in Window")
-                        .disabled(!env.scrcpy.isAvailable || !validPkg)
+                        PixelPillButton("Open here", role: .surface, height: 34, fillWidth: true) { openInWindow(app) }
+                            .disabled(!env.scrcpy.isAvailable || !validPkg)
                     }
 
-                    PixelPillButton("Phone", icon: "smartphone", role: .surface, height: 34) {
+                    PixelPillButton("On phone", role: .surface, height: 34) {
                         openOnPhone(app)
                     }
+                    .help("Opens it on the phone's own screen")
+                    .accessibilityLabel("Open on phone")
                     .disabled(!PhoneAppLauncher.isValidPackage(app.package))
                 }
             }
@@ -524,15 +528,9 @@ struct AppsView: View {
         .contextMenu { appActions(app) }
     }
 
-    private func openInWindowButton(_ title: String, _ app: AppInfo) -> some View {
-        PixelPillButton(title, icon: "desktop_windows", role: .primary, height: 34, fillWidth: true) { openInWindow(app) }
-            .accessibilityLabel("Open in Window")
-    }
-
-    private func cardLine(_ app: AppInfo) -> String {
-        AppDetailsText.cardLine(package: app.package, version: app.versionName, lastUpdateMs: app.lastUpdateMs,
-                                sort: env.appLibrary.sort, total: env.appLibrary.sizes[app.package]?.total,
-                                now: Int64(Date().timeIntervalSince1970 * 1000))
+    private func cardLine(_ app: AppInfo) -> String? {
+        AppDetailsText.cardLine(lastUpdateMs: app.lastUpdateMs, sort: env.appLibrary.sort,
+                                total: env.appLibrary.sizes[app.package]?.total, now: Int64(Date().timeIntervalSince1970 * 1000))
     }
 
     /// Shared by the card's More button and its right-click menu.
@@ -541,7 +539,7 @@ struct AppsView: View {
         let busy = busyPackages.contains(app.package)
         let validPkg = AndroidName.isValidPackage(app.package)
         if !env.appWindows.isOpen(app.package) {
-            Button { open(app, .landscape) } label: { Label("Open in Landscape Window", systemImage: "rotate.right") }
+            Button { open(app, .landscape) } label: { Label("Open in a wide window", systemImage: "rotate.right") }
                 .disabled(!env.scrcpy.isAvailable || !validPkg)
         }
         if env.canOpenInPcMode {
@@ -550,7 +548,7 @@ struct AppsView: View {
         }
         Button { togglePin(app) } label: {
             env.appLibrary.isPinned(app.package)
-                ? Label("Unpin", systemImage: "pin.slash") : Label("Pin to Top", systemImage: "pin")
+                ? Label("Unpin", systemImage: "pin.slash") : Label("Pin to top", systemImage: "pin")
         }
         .disabled(!validPkg)
         Divider()
@@ -558,7 +556,7 @@ struct AppsView: View {
             Label("Details…", systemImage: "list.bullet.rectangle")
         }
         .disabled(!validPkg)
-        Button { openAppInfo(app) } label: { Label("App Info", systemImage: "info.circle") }
+        Button { openAppInfo(app) } label: { Label("App info on the phone", systemImage: "info.circle") }
             .disabled(busy || !AndroidName.isValidPackage(app.package))
         Divider()
         Button(role: .destructive) { pendingUninstall = app } label: {
@@ -568,7 +566,7 @@ struct AppsView: View {
     }
 
     private func uninstallTitle(_ app: AppInfo) -> String {
-        if app.package == PhoneAppCommands.companionPackage { return "Uninstall (Conduit companion)" }
+        if app.package == PhoneAppCommands.companionPackage { return "Uninstall (Conduit itself)" }
         return app.isSystem ? "Uninstall (system app)" : "Uninstall…"
     }
 
@@ -581,7 +579,7 @@ struct AppsView: View {
             PixelIcon("more_vert", size: 18)
                 .foregroundStyle(palette.onSurface)
                 .frame(width: 30, height: 30)
-                .background(palette.surfaceContainerHigh, in: Circle())
+                .background(palette.surfaceContainerLow, in: Circle())
                 .contentShape(Circle())
         }
         // Not `.borderlessButton`: that one flattens the label and cuts off the icon font.
@@ -589,7 +587,7 @@ struct AppsView: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Pin, Details, App Info, Uninstall")
+        .help("Pin, details, app info, uninstall")
         .accessibilityLabel("More actions for \(app.label)")
     }
 
@@ -617,10 +615,10 @@ struct AppsView: View {
         env.appWindows.open(package: app.package, label: app.label, landscape: landscape)
     }
 
-    /// App Info / Uninstall / Install go through adb to the paired phone (USB or Wireless scrcpy).
+    /// These go through adb to the paired phone (the cable, or Screen over Wi-Fi).
     private func adbReady() -> Bool {
         if !env.adbReachable && AdbTarget.shared.streamingSerial == nil {
-            actionError = "This needs the phone on USB or Wireless scrcpy (arm it in Settings)."
+            actionError = PhoneAppActions.ActionError.noPhone.localizedDescription
             return false
         }
         return true
@@ -635,7 +633,7 @@ struct AppsView: View {
             defer { busyPackages.remove(pkg) }
             do {
                 try await PhoneAppActions.openAppInfo(package: pkg)
-                actionNotice = "Opened App info for \(app.label) on the phone."
+                actionNotice = "The phone shows its page about \(app.label)."
             } catch {
                 actionError = error.localizedDescription
             }
@@ -669,7 +667,7 @@ struct AppsView: View {
         actionError = nil
         guard adbReady() else { return }
         let panel = NSOpenPanel()
-        panel.title = "Install APK on Phone"
+        panel.title = "Install an app file on the phone"
         panel.prompt = "Install"
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -699,7 +697,7 @@ struct AppsView: View {
     private func openOnPhone(_ app: AppInfo) {
         actionError = nil
         if env.tunnel.isWifiRoute && !env.adbReachable {
-            actionError = "Opening apps on the phone needs USB or Wireless scrcpy (arm it in Settings)."
+            actionError = PhoneAppActions.ActionError.noPhone.localizedDescription
             return
         }
         let pkg = app.package

@@ -1,4 +1,4 @@
-//! Send to Phone: a link, a file or a drop in one sheet, with how it went (the Mac app's `SendToPhoneSheet.swift`).
+//! Send to phone: a link, a file or a drop in one sheet, with how it went (the Mac app's `SendToPhoneSheet.swift`).
 //! Several files at once and the link that is on the clipboard already are Linux's own.
 
 use crate::design::icon::sym;
@@ -32,7 +32,7 @@ struct Sheet {
 pub fn present(ctx: &Ctx) {
     let handoff = Rc::clone(&crate::features::start(ctx).handoff);
     let dialog = adw::Dialog::new();
-    dialog.set_title("Send to Phone");
+    dialog.set_title("Send to phone");
     dialog.set_content_width(WIDTH);
     dialog.add_css_class("cg-phones-dialog");
 
@@ -41,7 +41,7 @@ pub fn present(ctx: &Ctx) {
     badge.add_css_class("px-lit");
     head.append(&badge);
     let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let title = text("Send to Phone", &["cg-section-title", "cg-ink"]);
+    let title = text("Send to phone", &["cg-section-title", "cg-ink"]);
     title.set_accessible_role(gtk::AccessibleRole::Heading);
     words.append(&title);
     let about = text("Links open from a notification. Files land in Download/Conduit.", &["cg-body", "cg-ink-muted"]);
@@ -167,7 +167,7 @@ impl Sheet {
 
     fn choose_files(&self) {
         let dialog = gtk::FileDialog::new();
-        dialog.set_title("Send to Phone");
+        dialog.set_title("Send to phone");
         dialog.set_accept_label(Some("Send"));
         let window = self.ctx.front_window();
         let handoff = Rc::clone(&self.handoff);

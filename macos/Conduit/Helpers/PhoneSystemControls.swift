@@ -51,7 +51,7 @@ public enum PhoneSystemToggle: String, Sendable, CaseIterable {
     public var title: String {
         switch self {
         case .wifi: return "Wi-Fi"
-        case .mobileData: return "Mobile Data"
+        case .mobileData: return "Mobile data"
         case .bluetooth: return "Bluetooth"
         case .airplane: return "Airplane"
         case .doNotDisturb: return "Do Not Disturb"
@@ -174,26 +174,46 @@ public struct PhoneSystemState: Equatable, Sendable {
 
 public enum PhoneSystemCommand {
     /// One round trip: the six global settings, then location (`location_mode` is stale on
-    /// Android 16; `cmd location` is the real state).
+    /// Android 16; `cmd location` is the real state. Android 11 has that command, but it only sets).
     public static let read: [String] = [
         "settings list global | grep -E '^(wifi_on|mobile_data|bluetooth_on|airplane_mode_on|mode_ringer|zen_mode)=';"
-            + " echo location=$(cmd location is-location-enabled)",
+            + " echo location=$(\(sdk) if [ $s -ge 31 ]; then cmd location is-location-enabled;"
+            + " elif [ $s -ge 29 ]; then case $(settings get secure location_mode) in (0) echo false;; (*) echo true;; esac;"
+            + " else case $(settings get secure location_providers_allowed) in (*gps*|*network*) echo true;; (*) echo false;; esac; fi)",
     ]
+
+    /// Commands differ between Android versions, and the phone knows its own best.
+    private static let sdk = "s=$(getprop ro.build.version.sdk); s=${s:-30};"
 
     public static func set(_ toggle: PhoneSystemToggle, on: Bool) -> [String] {
         switch toggle {
-        case .wifi: return ["cmd", "wifi", "set-wifi-enabled", on ? "enabled" : "disabled"]
+        // The shell may not use `cmd wifi` before Android 11.
+        case .wifi:
+            return ["\(sdk) if [ $s -ge 30 ]; then cmd wifi set-wifi-enabled \(on ? "enabled" : "disabled");"
+                + " else svc wifi \(on ? "enable" : "disable"); fi"]
         case .mobileData: return ["svc", "data", on ? "enable" : "disable"]
-        case .bluetooth: return ["cmd", "bluetooth_manager", on ? "enable" : "disable"]
+        // Android 12 has only `svc`, which says nothing; 11 refuses it to the shell. So this looks whether it changed.
+        case .bluetooth:
+            let verb = on ? "enable" : "disable"
+            return ["\(sdk) if [ $s -ge 33 ]; then cmd bluetooth_manager \(verb); exit; fi; svc bluetooth \(verb) >/dev/null 2>&1; i=0;"
+                + " while [ $((i+=1)) -le 8 ]; do [ \"$(settings get global bluetooth_on)\" \(on ? "!=" : "=") 0 ] && exit 0; sleep 0.3; done;"
+                + " echo 'No shell command implementation.'"]
         case .airplane: return ["cmd", "connectivity", "airplane-mode", on ? "enable" : "disable"]
         // Priority only (zen 1), like the phone's own DND tile; `on` would be total silence.
         case .doNotDisturb: return ["cmd", "notification", "set_dnd", on ? "priority" : "off"]
-        case .location: return ["cmd", "location", "set-location-enabled", on ? "true" : "false"]
+        case .location:
+            let one = on ? "+" : "-"
+            return ["\(sdk) if [ $s -ge 30 ]; then cmd location set-location-enabled \(on);"
+                + " elif [ $s = 29 ]; then settings put secure location_mode \(on ? 3 : 0);"
+                + " else settings put secure location_providers_allowed \(one)gps;"
+                + " settings put secure location_providers_allowed \(one)network; fi"]
         }
     }
 
+    /// Android 13 and 14 take the command, say nothing and do nothing. Then this answers as 12 does by itself.
     public static func setRinger(_ mode: PhoneRingerMode) -> [String] {
-        ["cmd", "audio", "set-ringer-mode", mode.shellName]
+        ["\(sdk) cmd audio set-ringer-mode \(mode.shellName); [ $s -ge 35 ] && exit 0; i=0; while [ $((i+=1)) -le 6 ]; do"
+            + " [ \"$(settings get global mode_ringer)\" = \(mode.rawValue) ] && exit 0; sleep 0.2; done; echo 'No shell command implementation.'"]
     }
 }
 

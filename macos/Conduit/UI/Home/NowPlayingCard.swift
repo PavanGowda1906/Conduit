@@ -102,7 +102,7 @@ struct NowPlayingCard: View {
             if picture == nil { PixelGlassBacking(shape: RoundedRectangle(cornerRadius: 28, style: .continuous)) }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Now Playing")
+        .accessibilityLabel("Now playing")
     }
 
     private static let sidePadding: CGFloat = 24
@@ -112,8 +112,7 @@ struct NowPlayingCard: View {
 
     private func chips(_ media: MediaInfo, _ state: PlayerState?, _ ink: Ink) -> some View {
         let volume = state.flatMap { $0.volumeMax > 0 ? $0 : nil }
-        return
-        HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 PixelIcon("music_note", size: 15, isFilled: true)
                 Text(sourceLabel(media.package))
@@ -178,7 +177,7 @@ struct NowPlayingCard: View {
                         PixelIcon(media.isPlaying ? "pause" : "play_arrow", size: 30, isFilled: true)
                             .foregroundStyle(palette.onPrimaryContainer)
                             .id(media.isPlaying)
-                            .transition(.scale(scale: 0.6).combined(with: .opacity))
+                            .transition(PixelMotion.pop(0.6))
                     }
             }
             .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.94, haptic: true))
@@ -375,42 +374,5 @@ private struct TextFade: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-    }
-}
-
-/// Nothing playing: one slim row, so the controls below move up.
-struct NothingPlayingRow: View {
-    @Environment(\.pixelPalette) private var palette
-    let message: String
-    /// Set when Conduit cannot see media on the phone until the user allows something.
-    let fix: (title: String, action: () -> Void)?
-    let sound: PhoneSoundController
-    let phoneName: String
-
-    var body: some View {
-        HStack(spacing: 14) {
-            PixelIcon("music_note", size: 20)
-                .foregroundStyle(palette.onSurfaceVariant)
-                .frame(width: 40, height: 40)
-                .background(palette.surfaceContainerLow, in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Nothing playing")
-                    .font(PixelTypography.labelLarge)
-                    .foregroundStyle(palette.onSurface)
-                Text(message)
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 0)
-            if let fix {
-                PixelPillButton(fix.title, role: .surface, height: 32, action: fix.action)
-                    .fixedSize()
-            }
-            SoundOutputButton(sound: sound, phoneName: phoneName, ink: NowPlayingCard.Ink(picture: nil, palette: palette))
-        }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, minHeight: HomeArrangement.slimPlayerHeight, alignment: .leading)
-        .pixelSurface(palette.surfaceContainerHigh, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }

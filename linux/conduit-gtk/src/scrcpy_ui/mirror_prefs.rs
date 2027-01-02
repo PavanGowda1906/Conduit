@@ -13,7 +13,7 @@ type Extra = Map<String, Value>;
 pub const MAX_SIZES: [(Option<u32>, &str); 5] =
     [(None, "Native"), (Some(1920), "1920 px"), (Some(1280), "1280 px"), (Some(1024), "1024 px"), (Some(800), "800 px")];
 
-pub const AUTO_FPS: &str = "Auto FPS";
+pub const AUTO_FPS: &str = "Auto fps";
 
 pub const ROTATIONS: [(RotationLock, &str); 6] = [
     (RotationLock::Unlocked, "Unlocked"),

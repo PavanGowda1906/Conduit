@@ -7,7 +7,6 @@ use crate::design::widgets::set_accessible_label;
 use crate::features::mount::MountStatus;
 use crate::session;
 use crate::state::{Changes, PairingActivity, StateData};
-use crate::ui::mac::welcome;
 use crate::ui::settings::{self as shared, Capability, Health, SettingRow, StatusChip};
 use crate::ui::{pairing, Ctx, Section as Goto};
 use gtk::prelude::*;
@@ -149,8 +148,9 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     let state = note("");
     paired.append(&state);
     phones.add(&paired);
-    let first = welcome::build(ctx);
+    let first = crate::ui::first_steps::build(ctx);
     phones.add(&first);
+    phones.add(&crate::ui::phone_ready::build(ctx, 0));
 
     // ---- How ----
     let how = part(col, "connection", "Connection");
@@ -223,8 +223,8 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     shared::permission_rows(ctx, &list.root, &meta, &p.link);
     p.add(&list.root);
     p.add(&note(
-        "As the phone reports them. On Android 15 and 16 allow restricted settings first: Settings \u{203a} Apps \u{203a} Conduit \
-         \u{203a} \u{22ee} \u{203a} Allow restricted settings. Fix over USB runs one adb command on the paired phone only.",
+        "As the phone reports them. Android may call Notification access a restricted setting: Conduit \u{203a} Setup on \
+         the phone says how to allow it. Fix by cable runs one adb command on the paired phone only.",
     ));
 
     // ---- Control ----
@@ -239,11 +239,11 @@ fn connection(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
     ));
 
     // ---- Wireless scrcpy ----
-    let p = part(col, "wireless", "Wireless scrcpy");
+    let p = part(col, "wireless", "Screen over Wi-Fi");
     let list = shared::switch_list();
     let error = mac::wrapped(crate::design::widgets::text("", &["ms-bad"]));
-    let arm = mac::button("Arm via USB", None, mac::Kind::Normal);
-    let disarm = mac::button("Disarm", None, mac::Kind::Normal);
+    let arm = mac::button("Turn on", None, mac::Kind::Normal);
+    let disarm = mac::button("Pause", None, mac::Kind::Normal);
     shared::wireless_rows(ctx, &list, error.clone(), arm.clone(), disarm.clone());
     p.add(&list);
     let foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -310,6 +310,8 @@ fn mirror(ctx: &Ctx, col: &gtk::Box, room: &Rc<Room>) {
 
     let p = part(col, "", "While you mirror");
     let list = shared::switch_list();
+    list.append(&shared::mirror_part::when_app_opens_row(ctx));
+    list.append(&shared::mirror_part::broken_screen_row(ctx));
     list.append(&shared::stay_awake_row(ctx, s.stay_awake));
     list.append(&shared::screen_off_row(ctx, s.turn_screen_off));
     p.add(&list);
@@ -359,6 +361,7 @@ fn notifications(ctx: &Ctx, col: &gtk::Box) {
     let calls = crate::features::calls::call_alerts_row(ctx);
     calls.set_widget_name("calls");
     list.append(&calls);
+    shared::call_sound_rows(ctx, &list);
     list.append(&shared::screenshot_row(ctx, s.screenshot_popups));
     needs(ctx, &list, &["Notifications"]);
     p.add(&list);
@@ -402,6 +405,7 @@ fn clipboard(ctx: &Ctx, col: &gtk::Box) {
     let list = shared::switch_list();
     list.append(&shared::autosync_row(ctx, s.clipboard_autosync));
     list.append(&shared::copy_screenshots_row(ctx, s.auto_copy_screenshots));
+    list.append(&shared::save_pictures_row(ctx, s.save_new_pictures));
     p.add(&list);
     p.add(&note("What you copy goes only to your paired phone, encrypted, and is never written to logs or disk."));
     let p = part(col, "", "Needed on this computer");
@@ -417,7 +421,7 @@ fn files(ctx: &Ctx, col: &gtk::Box) {
     p.link.connect_clicked(move |_| c.navigate(Goto::Files));
     let list = List::new();
     let row = SettingRow::new(None, "Phone in your file manager", "");
-    let button = mac::button("Mount", None, mac::Kind::Normal);
+    let button = mac::button("Show in Files", None, mac::Kind::Normal);
     row.set_trailing(&button);
     list.root.append(&row.row);
     needs(ctx, &list.root, &["Files mount"]);
@@ -473,16 +477,16 @@ fn files(ctx: &Ctx, col: &gtk::Box) {
 /// The mount's button, the line that explains it, and whether the button works.
 fn mount_view(s: &MountStatus, at: Option<&str>, error: Option<&str>, live: bool, fuse: bool) -> (&'static str, String, bool) {
     let label = match s {
-        MountStatus::Unmounted => "Mount",
-        MountStatus::Mounting => "Mounting…",
-        MountStatus::Mounted(_) => "Unmount",
-        MountStatus::Unmounting => "Unmounting…",
+        MountStatus::Unmounted => "Show in Files",
+        MountStatus::Mounting => "Opening…",
+        MountStatus::Mounted(_) => "Hide from Files",
+        MountStatus::Unmounting => "Hiding…",
     };
     let says = match (s, at) {
-        (MountStatus::Mounted(_), Some(at)) => format!("Mounted at {at}"),
-        _ if error.is_some() => format!("Mount failed: {}", error.unwrap_or_default()),
-        _ if !fuse => "Install fuse3 to mount the phone.".to_owned(),
-        _ if !live => "Mounting needs a connected phone.".to_owned(),
+        (MountStatus::Mounted(_), Some(at)) => format!("In the folder {at}"),
+        _ if error.is_some() => format!("Not shown: {}", error.unwrap_or_default()),
+        _ if !fuse => "Install the package fuse3 first.".to_owned(),
+        _ if !live => "Connect the phone first.".to_owned(),
         _ => "Use the phone's storage from any app on this computer.".to_owned(),
     };
     let on = match s {
@@ -581,10 +585,10 @@ mod tests {
     fn the_mount_says_why_it_cannot() {
         let v = |s: &MountStatus, live, fuse| mount_view(s, None, None, live, fuse);
         assert!(v(&MountStatus::Unmounted, true, true).2);
-        assert_eq!(v(&MountStatus::Unmounted, false, true), ("Mount", "Mounting needs a connected phone.".into(), false));
+        assert_eq!(v(&MountStatus::Unmounted, false, true), ("Show in Files", "Connect the phone first.".into(), false));
         assert!(v(&MountStatus::Unmounted, true, false).1.contains("fuse3"));
         let on = MountStatus::Mounted("/run/x".into());
-        assert_eq!(mount_view(&on, Some("/run/x"), None, false, true), ("Unmount", "Mounted at /run/x".into(), true));
+        assert_eq!(mount_view(&on, Some("/run/x"), None, false, true), ("Hide from Files", "In the folder /run/x".into(), true));
         assert!(mount_view(&MountStatus::Unmounted, None, Some("busy"), true, true).1.contains("busy"));
     }
 }

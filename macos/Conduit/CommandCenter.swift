@@ -52,6 +52,11 @@ final class CommandCenter {
         case .ring: env.telemetry.toggleRing()
         case .sendToPhone: env.commands.sheet = .sendToPhone
         case .recentClips: env.commands.sheet = .recentClips
+        case .callNumber: env.commands.sheet = .callNumber
+        case .call(let number):
+            // Only filled in: Return in a search must not place a call.
+            env.callStarter.text = number.shown
+            env.commands.sheet = .callNumber
         case .whatsNew: env.commands.sheet = .whatsNew
         case .quit: hooks.quit()
         }

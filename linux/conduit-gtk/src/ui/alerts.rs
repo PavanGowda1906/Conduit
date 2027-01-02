@@ -1,9 +1,8 @@
 //! Alerts: the phone's notification centre, laid out as in the Mac app (`AlertsView.swift`).
 //!
-//! Top to bottom: the head with the count, the chips (Floating Alerts, Hide Sensitive, Test Alert,
-//! the phone's Do Not Disturb when an adb route exists), honest banners (a stale feed, the last
-//! action error), the list with its actions and inline reply, "Ongoing & silent" and "Earlier this
-//! session" (memory only) as closed parts under it, and over its end the count and Clear all.
+//! Top to bottom: the head with the count, search, Clear all and the menu; honest banners (a stale
+//! feed, the last action error); the list with its actions and inline reply; "Ongoing & silent" and
+//! "Earlier this session" (memory only) as closed parts under it.
 //! What the Mac app does not have stays small: search and the app filter open from the head's
 //! round button, Ctrl+F or by typing; its menu groups the list by app; a row's menu mutes or
 //! clears its app.
@@ -68,13 +67,9 @@ pub fn apps_of(items: &[NotificationItem]) -> Vec<(String, String)> {
     out
 }
 
-/// The header's second line.
-pub fn summary_line(alerting: usize, quiet: usize, live: bool) -> String {
-    let mut s = notifications::count_text(alerting, quiet);
-    if !live {
-        s.push_str(" · not live");
-    }
-    s
+/// The header's second line: what the number beside the title does not say.
+pub fn summary_line(quiet: usize) -> String {
+    if quiet == 0 { String::new() } else { format!("{quiet} more ongoing or silent") }
 }
 
 /// `4 min`, or `left 2 min ago` for an alert that is no longer on the phone.
@@ -157,24 +152,6 @@ fn wrapped(s: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
-/// Icon and word of a chip.
-fn chip_child(symbol: &str, text: &str) -> (gtk::Box, gtk::Widget) {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let ic = icon::icon(symbol, 16, false);
-    row.append(&ic);
-    row.append(&gtk::Label::new(Some(text)));
-    (row, ic)
-}
-
-/// A chip that switches something; its icon is a check mark while on.
-fn chip(symbol: &'static str, text: &str) -> gtk::ToggleButton {
-    let (row, ic) = chip_child(symbol, text);
-    let b = gtk::ToggleButton::builder().child(&row).build();
-    b.add_css_class("cg-chip");
-    b.connect_toggled(move |b| icon::set_symbol(&ic, if b.is_active() { sym::CHECK } else { symbol }));
-    b
-}
-
 /// A round "more" button; the menu is only made when it opens.
 fn menu_button(name: &str, menu: gio::Menu) -> gtk::MenuButton {
     let b = gtk::MenuButton::new();
@@ -194,7 +171,7 @@ fn menu_button(name: &str, menu: gio::Menu) -> gtk::MenuButton {
 fn muted_menu(apps: &[(String, String)]) -> gio::Menu {
     let menu = gio::Menu::new();
     for (package, name) in apps {
-        let i = gio::MenuItem::new(Some(&format!("Show Floating Alerts from {name}")), None);
+        let i = gio::MenuItem::new(Some(&format!("Show banners from {name} again")), None);
         i.set_action_and_target_value(Some("alerts.mute-app"), Some(&package.to_variant()));
         menu.append_item(&i);
     }
@@ -348,15 +325,15 @@ impl LinkWatch {
 pub(crate) fn offline_copy(d: &StateData, link: Link, what: &str) -> (String, String, NextStep) {
     if matches!(link, Link::Unpaired | Link::Starting) {
         return (
-            "No phone paired".to_owned(),
-            format!("Pair it once with a QR code and its {what} show up here. Nothing leaves your own devices."),
+            "No phone yet".to_owned(),
+            format!("Set up your phone once, and its {what} show up here."),
             NextStep::Pair,
         );
     }
     let name = d.phone_name();
     let trying = d.client_alive && d.session.state != ConnState::Disconnected;
     let why = d.problem_text().unwrap_or_else(|| {
-        format!("Plug it in over USB, or keep it on the same Wi-Fi. Its {what} show up here by themselves.")
+        format!("Plug in the cable, or bring the phone onto the same Wi-Fi. Its {what} show up here by themselves.")
     });
     let title = match (trying, d.problem_label()) {
         (true, Some(label)) => format!("{name} · {}", label.to_lowercase()),
@@ -369,7 +346,8 @@ pub(crate) fn offline_copy(d: &StateData, link: Link, what: &str) -> (String, St
 /// Runs the step an offline view offers.
 pub(crate) fn run_step(ctx: &Ctx) {
     match ctx.state.with(|d| d.next_step()) {
-        NextStep::Pair => pairing::present_qr(ctx),
+        // Home's guide, which also brings the app onto the phone.
+        NextStep::Pair => ctx.navigate(Section::Home),
         NextStep::PairAgain => {
             if let Some(p) = ctx.state.with(|d| d.paired_summary().map(|p| p.peer_id.clone())) {
                 pairing::present_again(ctx, &p);
@@ -384,7 +362,7 @@ pub(crate) fn run_step(ctx: &Ctx) {
 /// The label of that step's button (`None`: no button).
 pub(crate) fn step_label(d: &StateData) -> Option<&'static str> {
     match d.next_step() {
-        NextStep::Pair => Some("Pair a phone"),
+        NextStep::Pair => Some("Set up your phone"),
         NextStep::PairAgain => Some("Pair again"),
         NextStep::Connect => Some(d.connect_label()),
         NextStep::TryNow => Some("Try now"),
@@ -400,70 +378,47 @@ pub(crate) struct OfflineView {
     what: &'static str,
     /// The words on screen.
     said: RefCell<(String, String)>,
-    actions: gtk::Box,
-    pair: gtk::Button,
-    code: gtk::Button,
-    connect: PillButton,
-    settings: gtk::Button,
+    step: PillButton,
 }
 
 impl OfflineView {
     /// `what` completes "its … show up here".
     pub(crate) fn new(ctx: &Ctx, symbol: &str, what: &'static str) -> OfflineView {
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        actions.set_halign(gtk::Align::Center);
-        actions.set_margin_top(6);
-        let pair = PillButton::new("qr_code_2", "Pair via QR", Role::Primary).button;
-        let code = PillButton::new(sym::KEYBOARD, "Pair via code", Role::Tonal).button;
-        let connect = PillButton::new(sym::LINK, "Connect", Role::Primary);
-        let settings = PillButton::new("", "Connection settings", Role::Tonal).button;
+        let step = PillButton::new("", "", Role::Primary);
+        step.button.set_halign(gtk::Align::Center);
         let c = ctx.clone();
-        pair.connect_clicked(move |_| pairing::present_qr(&c));
-        let c = ctx.clone();
-        code.connect_clicked(move |_| pairing::present_code(&c));
-        let c = ctx.clone();
-        connect.button.connect_clicked(move |_| run_step(&c));
-        let c = ctx.clone();
-        settings.connect_clicked(move |_| crate::ui::settings::show_category(&c, "connection"));
-        for b in [&pair, &code, &connect.button, &settings] {
-            actions.append(b);
-        }
+        step.button.connect_clicked(move |_| run_step(&c));
         OfflineView {
             root: gtk::Box::new(gtk::Orientation::Vertical, 0),
             ctx: ctx.clone(),
             symbol: symbol.to_owned(),
             what,
             said: RefCell::default(),
-            actions,
-            pair,
-            code,
-            connect,
-            settings,
+            step,
         }
     }
 
     pub(crate) fn update(&self, link: Link) {
         self.root.set_opacity(if link == Link::Starting { 0.0 } else { 1.0 });
-        let (title, body, step) = self.ctx.state.with(|d| offline_copy(d, link, self.what));
+        let (title, body, label) = self.ctx.state.with(|d| {
+            let (title, body, _) = offline_copy(d, link, self.what);
+            (title, body, step_label(d))
+        });
         let said = (title, body);
         if *self.said.borrow() != said {
             if let Some(old) = self.root.first_child().and_downcast::<gtk::Box>() {
-                old.remove(&self.actions);
+                old.remove(&self.step.button);
                 self.root.remove(&old);
             }
             let view = pixel::empty(&self.symbol, &said.0, &said.1);
-            view.append(&self.actions);
+            view.append(&self.step.button);
             self.root.append(&view);
             self.said.replace(said);
         }
-        let label = self.ctx.state.with(step_label).filter(|_| step != NextStep::Pair);
-        self.pair.set_visible(step == NextStep::Pair);
-        self.code.set_visible(step == NextStep::Pair);
-        self.connect.button.set_visible(label.is_some());
+        self.step.button.set_visible(label.is_some());
         if let Some(text) = label {
-            self.connect.set(sym::LINK, text, Role::Primary);
+            self.step.set("", text, Role::Primary);
         }
-        self.settings.set_visible(step != NextStep::Pair);
     }
 }
 
@@ -540,7 +495,7 @@ struct Row {
     age: gtk::Label,
     place: Place,
     sig: u64,
-    /// Buttons that change their words ("Copied", "Cancel Reply"); their clicks hold them weakly.
+    /// Buttons that change their words ("Copied", "Cancel reply"); their clicks hold them weakly.
     _pills: Vec<Rc<PillButton>>,
 }
 
@@ -617,20 +572,16 @@ struct Page {
     pending: Cell<bool>,
     syncing: Cell<bool>,
     narrow: Cell<bool>,
-    dnd: Cell<Option<bool>>,
     notice_sig: Cell<u64>,
     rows: RefCell<HashMap<String, Row>>,
     blocks: RefCell<HashMap<String, gtk::Box>>,
     filter_apps: RefCell<Vec<(String, String)>>,
     by_app: gio::SimpleAction,
-    /// The part of the page's menu with "Muted Apps", and what that lists.
+    /// The part of the page's menu with "Apps without banners", and what that lists.
     view_menu: gio::Menu,
     muted_names: RefCell<Vec<(String, String)>>,
     // Widgets.
     head: PageHead,
-    floating: gtk::ToggleButton,
-    sensitive: gtk::ToggleButton,
-    phone_dnd: gtk::ToggleButton,
     find: gtk::SearchBar,
     search: gtk::SearchEntry,
     filter: gtk::DropDown,
@@ -645,9 +596,7 @@ struct Page {
     list: gtk::Box,
     quiet: Fold,
     earlier: Fold,
-    dot: gtk::Box,
-    count: gtk::Label,
-    clear_all: PillButton,
+    clear_all: gtk::Button,
 }
 
 pub fn build(ctx: &Ctx) -> gtk::Widget {
@@ -670,34 +619,14 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     menu.append_section(None, &view);
     let rest = gio::Menu::new();
     rest.append(Some("Forget session history"), Some("alerts.forget"));
-    rest.append(Some("Notification settings…"), Some("alerts.settings"));
+    rest.append(Some("Alert settings…"), Some("alerts.settings"));
     menu.append_section(None, &rest);
+    let clear_all = PillButton::new("", "Clear all", Role::Surface).button;
+    clear_all.set_tooltip_text(Some("Also clears them on the phone. Ongoing ones stay"));
+    head.actions.append(&clear_all);
     let more = menu_button("More", menu);
     more.add_css_class("nf-head-more");
     head.actions.append(&more);
-
-    let chips = crate::design::widgets::controls::chip_box();
-    chips.add_css_class("px-tiles");
-    chips.set_halign(gtk::Align::Start);
-    let floating = chip("flip_to_front", "Floating Alerts");
-    floating.set_tooltip_text(Some("Show phone notifications as banners on this computer"));
-    let sensitive = chip("visibility_off", "Hide Sensitive");
-    sensitive.set_tooltip_text(Some("Hide content from banking, wallet, authenticator, and password-manager apps."));
-    let test = gtk::Button::builder().child(&chip_child("notifications_active", "Test Alert").0).build();
-    test.add_css_class("cg-chip");
-    test.set_tooltip_text(Some("Show a sample alert on this computer (nothing is sent to the phone)"));
-    let phone_dnd = chip("do_not_disturb_on", "Phone DND");
-    phone_dnd.set_tooltip_text(Some("The phone's Do Not Disturb (changes the phone itself, over adb)"));
-    for w in [floating.upcast_ref::<gtk::Widget>(), sensitive.upcast_ref(), test.upcast_ref(), phone_dnd.upcast_ref()] {
-        w.set_halign(gtk::Align::Start);
-        chips.append(w);
-        if let Some(c) = w.parent() {
-            c.set_focusable(false);
-            // The box keeps a place for a hidden chip otherwise.
-            w.bind_property("visible", &c, "visible").sync_create().build();
-        }
-    }
-    phone_dnd.set_visible(false);
 
     // Search: opened by its button, Ctrl+F or by typing.
     let search = gtk::SearchEntry::new();
@@ -719,9 +648,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     find.add_css_class("nf-find");
     find.set_child(Some(&line));
     find.connect_entry(&search);
-    let tools = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    tools.append(&chips);
-    tools.append(&find);
 
     let notices = gtk::Box::new(gtk::Orientation::Vertical, 10);
 
@@ -739,7 +665,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     set_accessible_label(&forget, "Forget the session history", false);
     earlier.bar.append(&forget);
     let feed = gtk::Box::new(gtk::Orientation::Vertical, 16);
-    feed.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM + 84);
+    feed.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM);
     for w in [&access, offline.root.upcast_ref(), empty.upcast_ref(), calm.upcast_ref(), list.upcast_ref(), quiet.root.upcast_ref(), earlier.root.upcast_ref()] {
         feed.append(w);
     }
@@ -751,49 +677,21 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 16);
     body.set_margin_top(12);
     body.append(&head.root);
-    body.append(&tools);
+    body.append(&find);
     body.append(&notices);
     body.append(&scroll);
 
-    // Over the end of the list, above the navigation pill.
-    let sum = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    sum.add_css_class("nf-sum");
-    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    dot.add_css_class("cg-dot");
-    dot.set_valign(gtk::Align::Center);
-    sum.append(&dot);
-    let count = label("", &["cg-label", "cg-numeric", "cg-ink-muted"]);
-    sum.append(&count);
-    sum.set_halign(gtk::Align::Start);
-    let clear_all = PillButton::new("clear_all", "Clear all", Role::Tonal);
-    clear_all.button.add_css_class("nf-clear");
-    clear_all.button.set_tooltip_text(Some("Dismiss every notification on the phone (ongoing ones stay)"));
-    clear_all.button.set_halign(gtk::Align::End);
-    let over = gtk::Overlay::new();
-    over.set_child(Some(&body));
-    for (w, up) in [(sum.upcast_ref::<gtk::Widget>(), 2), (clear_all.button.upcast_ref(), 0)] {
-        w.set_valign(gtk::Align::End);
-        w.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM + 4 + up);
-        over.add_overlay(w);
-    }
-
     let bin = adw::BreakpointBin::new();
     bin.set_size_request(360, 300);
-    bin.set_child(Some(&over));
+    bin.set_child(Some(&body));
     let bp = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
         640.0,
         adw::LengthUnit::Px,
     ));
-    for (w, sides) in [
-        (body.upcast_ref::<gtk::Widget>(), &["margin-start", "margin-end"][..]),
-        (sum.upcast_ref(), &["margin-start"]),
-        (clear_all.button.upcast_ref(), &["margin-end"]),
-    ] {
-        for side in sides {
-            w.set_property(side, 28i32);
-            bp.add_setter(w, side, Some(&16i32.to_value()));
-        }
+    for side in ["margin-start", "margin-end"] {
+        body.set_property(side, 28i32);
+        bp.add_setter(&body, side, Some(&16i32.to_value()));
     }
     bin.add_breakpoint(bp);
     find.set_key_capture_widget(Some(&bin));
@@ -816,7 +714,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         pending: Cell::new(false),
         syncing: Cell::new(false),
         narrow: Cell::new(false),
-        dnd: Cell::new(None),
         notice_sig: Cell::new(0),
         rows: RefCell::new(HashMap::new()),
         blocks: RefCell::new(HashMap::new()),
@@ -825,9 +722,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         view_menu: view,
         muted_names: RefCell::default(),
         head,
-        floating,
-        sensitive,
-        phone_dnd,
         find,
         search,
         filter,
@@ -841,11 +735,9 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         list,
         quiet,
         earlier,
-        dot,
-        count,
         clear_all,
     });
-    page.wire(&bin, &find_btn, &test, &forget);
+    page.wire(&bin, &find_btn, &forget);
     page.follow(&bin);
     page.render();
     if demo {
@@ -860,7 +752,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 
 impl Page {
     /// What the controls do.
-    fn wire(self: &Rc<Self>, bin: &adw::BreakpointBin, find_btn: &gtk::Button, test: &gtk::Button, forget: &gtk::Button) {
+    fn wire(self: &Rc<Self>, bin: &adw::BreakpointBin, find_btn: &gtk::Button, forget: &gtk::Button) {
         let group = gio::SimpleActionGroup::new();
         let action = |name: &str, f: fn(&Rc<Page>, Option<&str>)| {
             let takes = name.ends_with("-app").then_some(glib::VariantTy::STRING);
@@ -874,7 +766,7 @@ impl Page {
             group.add_action(&a);
         };
         action("forget", |p, _| p.forget());
-        action("settings", |p, _| p.ctx.navigate(Section::Settings));
+        action("settings", |p, _| crate::ui::settings::show_category(&p.ctx, "alerts"));
         action("mute-app", |p, pkg| {
             if let Some(pkg) = pkg {
                 p.store.set_muted(pkg, !p.store.muted().iter().any(|m| m == pkg));
@@ -912,9 +804,8 @@ impl Page {
                 }
             });
         };
-        click(test, |p| p.store.show_test_alert());
         click(forget, |p| p.forget());
-        click(&self.clear_all.button, |p| p.store.clear_all());
+        click(&self.clear_all, |p| p.store.clear_all_undoable());
         click(find_btn, |p| p.find.set_search_mode(!p.find.is_search_mode()));
         click(&self.quiet.head, |p| {
             p.quiet.open.set(!p.quiet.open.get());
@@ -947,26 +838,6 @@ impl Page {
             p.app_filter.replace(pkg);
             p.render();
         });
-
-        let toggle = |b: &gtk::ToggleButton, f: fn(&Rc<Page>, bool)| {
-            let weak = Rc::downgrade(self);
-            b.connect_toggled(move |b| {
-                if let Some(p) = weak.upgrade().filter(|p| !p.syncing.get()) {
-                    f(&p, b.is_active());
-                }
-            });
-        };
-        toggle(&self.floating, |p, on| p.ctx.update_settings(move |s| s.floating_alerts = on));
-        toggle(&self.sensitive, |p, on| {
-            // The store covers what is listed and tells the client.
-            p.ctx.update_settings(move |s| s.hide_sensitive_apps = on);
-            p.ctx.toast(if on {
-                "Alerts of sensitive apps are hidden"
-            } else {
-                "Alerts of sensitive apps are shown"
-            });
-        });
-        toggle(&self.phone_dnd, |p, on| p.toggle_phone_dnd(on));
 
         let weak = Rc::downgrade(self);
         crate::ui::page_keys::on_search(Section::Alerts, move || {
@@ -1042,7 +913,6 @@ impl Page {
         let weak = Rc::downgrade(self);
         bin.connect_map(move |_| {
             if let Some(p) = weak.upgrade() {
-                p.read_phone_dnd();
                 p.schedule();
             }
         });
@@ -1051,7 +921,6 @@ impl Page {
         self.ctx.hub.subscribe(move |ev| {
             if let (HubEvent::PhoneChanged, Some(p)) = (ev, weak.upgrade()) {
                 p.drafts.borrow_mut().clear();
-                p.dnd.set(None);
                 p.show_everything();
                 p.render();
             }
@@ -1122,7 +991,6 @@ impl Page {
         let known = !alerting.is_empty() || !quiet.is_empty() || !history.is_empty();
         // The last known alerts stay readable, and say so.
         let offline = !live && !known;
-        self.render_chips();
         let present: Vec<NotificationItem> =
             alerting.iter().chain(&quiet).cloned().chain(history.iter().map(|e| e.item.clone())).collect();
         self.render_filter(&present);
@@ -1130,22 +998,20 @@ impl Page {
         let access = self.render_notices(link);
 
         let n = alerting.len();
-        self.head.set_count(&n.to_string());
-        self.head.subtitle.set_text(&match link {
+        self.head.set_count(&if n > 0 { n.to_string() } else { String::new() });
+        let summary = match link {
             _ if self.demo => "Sample data, not real alerts.".to_owned(),
-            Link::Starting => String::new(),
-            _ if offline => "Connect your phone to receive live notifications.".to_owned(),
+            // A banner tells the time of the last ones.
+            _ if !live => String::new(),
             // "Waiting for the phone", or why its listener is silent.
             Link::Live if self.store.listener_bound() != Some(true) => self.store.status_line(),
-            _ => summary_line(n, quiet.len(), live),
-        });
-        pixel::toggle_class(&self.dot, "cg-route-usb", live);
-        pixel::toggle_class(&self.dot, "cg-offline", !live);
-        self.count.set_text(&notifications::count_text(n, 0));
+            _ => summary_line(quiet.len()),
+        };
+        self.head.subtitle.set_visible(!summary.is_empty());
+        self.head.subtitle.set_text(&summary);
         // Silent ones count too, as on the Mac; ongoing ones stay.
         let clearable = live && alerting.iter().chain(&quiet).any(|i| !i.is_ongoing);
-        self.clear_all.set("clear_all", "Clear all", if clearable { Role::Primary } else { Role::Tonal });
-        self.clear_all.button.set_sensitive(clearable);
+        self.clear_all.set_visible(clearable);
 
         self.offline.update(link);
         self.offline.root.set_visible(offline);
@@ -1199,22 +1065,6 @@ impl Page {
         self.blocks.borrow_mut().retain(|_, b| b.parent().is_some());
     }
 
-    fn render_chips(&self) {
-        let (floating, hide) = {
-            let s = self.ctx.settings.borrow();
-            (s.floating_alerts, s.hide_sensitive_apps)
-        };
-        self.syncing.set(true);
-        self.floating.set_active(floating);
-        self.sensitive.set_active(hide);
-        // Only once the phone said what it is: a switch that guesses would lie.
-        self.phone_dnd.set_visible(self.dnd.get().is_some() && home::adb_available(&self.ctx));
-        if let Some(on) = self.dnd.get().filter(|_| self.phone_dnd.is_sensitive()) {
-            self.phone_dnd.set_active(on);
-        }
-        self.syncing.set(false);
-    }
-
     /// The app filter, which follows the apps present.
     fn render_filter(&self, items: &[NotificationItem]) {
         let mut apps = apps_of(items);
@@ -1241,7 +1091,7 @@ impl Page {
         self.syncing.set(false);
     }
 
-    /// "Muted Apps" in the page's menu: the way back for an app that has no alert just now.
+    /// "Apps without banners" in the page's menu: the way back for an app that has no alert just now.
     fn render_muted(&self, items: &[NotificationItem]) {
         let shown = apps_of(items);
         let muted = self.store.muted();
@@ -1261,7 +1111,7 @@ impl Page {
             self.view_menu.remove(1);
         }
         if !names.is_empty() {
-            self.view_menu.append_submenu(Some("Muted Apps"), &muted_menu(&names));
+            self.view_menu.append_submenu(Some("Apps without banners"), &muted_menu(&names));
         }
         self.muted_names.replace(names);
     }
@@ -1321,10 +1171,13 @@ impl Page {
         if !show {
             return;
         }
-        let (symbol, title, text) = if filtered {
-            (sym::SEARCH, "No Matches", "Nothing here matches this search or app.".to_owned())
+        type Act = fn(&Rc<Page>);
+        let (symbol, title, text, act): (_, _, _, Option<(&str, Act)>) = if filtered {
+            (sym::SEARCH, "Nothing found", "No alert matches this search or app.".to_owned(), Some(("Show everything", |p| p.show_everything())))
+        } else if self.store.listener_bound() == Some(true) {
+            (sym::ALERTS_OFF, "No alerts", "New ones show up here at once.".to_owned(), Some(("Show a test alert", |p| p.store.show_test_alert())))
         } else {
-            (sym::ALERTS_OFF, "No Active Notifications", self.store.status_line())
+            (sym::ALERTS_OFF, "No alerts", self.store.status_line(), None)
         };
         let sig = (title.to_owned(), text.clone());
         if self.empty_sig.replace(sig.clone()) == sig {
@@ -1334,13 +1187,13 @@ impl Page {
             self.empty.remove(&c);
         }
         let view = pixel::empty(symbol, title, &text);
-        if filtered {
-            let b = PillButton::new("", "Show everything", Role::Tonal).button;
+        if let Some((label, f)) = act {
+            let b = PillButton::new("", label, Role::Tonal).button;
             b.set_halign(gtk::Align::Center);
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(p) = weak.upgrade() {
-                    p.show_everything();
+                    f(&p);
                 }
             });
             view.append(&b);
@@ -1447,9 +1300,37 @@ impl Page {
         }
         let pills = self.add_actions(&col, item, code, look);
         root.append(&col);
+        if look.live && look.place != Place::Earlier && self.opens(item) {
+            root.set_cursor_from_name(Some("pointer"));
+            let click = gtk::GestureClick::new();
+            let (weak, key, pkg) = (Rc::downgrade(self), item.key.clone(), item.package.clone());
+            click.connect_released(move |g, n, x, y| {
+                // A button that can't be pressed now lets the click through.
+                let on = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::INSENSITIVE));
+                let on_button = on.is_some_and(|w| w.is::<gtk::Button>() || w.ancestor(gtk::Button::static_type()).is_some());
+                if let Some(p) = weak.upgrade().filter(|_| n == 1 && !on_button) {
+                    p.open(&key, &pkg);
+                }
+            });
+            root.add_controller(click);
+        }
         root.set_accessible_role(gtk::AccessibleRole::Group);
         set_accessible_label(&root, &format!("{app}, {title}"), false);
         Row { root, age, place: look.place, sig, _pills: pills }
+    }
+
+    /// Whether its app is on the phone: a test alert has none.
+    fn opens(&self, item: &NotificationItem) -> bool {
+        self.demo || !notifications::is_local_key(&item.key)
+    }
+
+    /// Opens on the phone's own screen what the alert is about.
+    fn open(&self, key: &str, package: &str) {
+        if self.demo {
+            return self.ctx.toast("Sample alert: nothing to open");
+        }
+        let ctx = self.ctx.clone();
+        crate::features::open_alert(&self.ctx.hub, &self.f, key.to_owned(), package.to_owned(), move |why| ctx.toast(&why));
     }
 
     /// What can be done about the alert's app: banners on this computer, clear them all.
@@ -1473,7 +1354,7 @@ impl Page {
         Some(b)
     }
 
-    /// The reply line and the buttons: what the alert offers, then Open on Phone and Dismiss at the
+    /// The reply line and the buttons: what the alert offers, then Open on the phone and Dismiss at the
     /// end (all in one wrapping line in a narrow window).
     fn add_actions(
         self: &Rc<Self>,
@@ -1537,16 +1418,15 @@ impl Page {
                     add(&b);
                 }
             }
-            if self.demo || !notifications::is_local_key(&item.key) {
-                let open = PillButton::new("open_in_new", if look.narrow { "Open" } else { "Open on Phone" }, Role::Surface).button;
-                set_accessible_label(&open, "Open the app on the phone", true);
+            if self.opens(item) {
+                let open = PillButton::new("open_in_new", if look.narrow { "Open" } else { "Open on the phone" }, Role::Surface).button;
+                set_accessible_label(&open, "Open this on the phone", true);
                 open.set_sensitive(look.live);
-                let (f, ctx, demo, pkg) = (Rc::clone(&self.f), self.ctx.clone(), self.demo, item.package.clone());
+                let (weak, key, pkg) = (Rc::downgrade(self), item.key.clone(), item.package.clone());
                 open.connect_clicked(move |_| {
-                    if demo {
-                        return ctx.toast("Sample alert: nothing to open");
+                    if let Some(p) = weak.upgrade() {
+                        p.open(&key, &pkg);
                     }
-                    f.app_windows.open_on_phone(&pkg);
                 });
                 ends.push(open);
             }
@@ -1593,7 +1473,7 @@ impl Page {
     /// The reply line, opened by the button it returns.
     fn add_reply(self: &Rc<Self>, col: &gtk::Box, item: &NotificationItem, live: bool) -> Rc<PillButton> {
         fn show(b: &PillButton, open: bool) {
-            let (words, role) = if open { ("Cancel Reply", Role::Primary) } else { ("Reply", Role::Surface) };
+            let (words, role) = if open { ("Cancel reply", Role::Primary) } else { ("Reply", Role::Surface) };
             b.set("reply", words, role);
         }
         let open = self.reply_open.borrow().contains(&item.key);
@@ -1726,76 +1606,6 @@ impl Page {
         send.connect_clicked(move |_| submit());
         (rev, entry)
     }
-
-    // MARK: Phone Do Not Disturb (adb)
-
-    fn read_phone_dnd(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        read_dnd(&self.ctx, move |on| {
-            if let Some(p) = weak.upgrade() {
-                p.dnd.set(on);
-                p.schedule();
-            }
-        });
-    }
-
-    fn toggle_phone_dnd(self: &Rc<Self>, want: bool) {
-        let show = |p: &Page, on: bool| {
-            p.syncing.set(true);
-            p.phone_dnd.set_active(on);
-            p.syncing.set(false);
-        };
-        let weak = Rc::downgrade(self);
-        self.phone_dnd.set_sensitive(false);
-        let asked = toggle_dnd(&self.ctx, move |state| {
-            let Some(p) = weak.upgrade() else { return };
-            p.phone_dnd.set_sensitive(true);
-            p.dnd.set(state);
-            if let Some(on) = state {
-                show(&p, on);
-            }
-        });
-        if !asked {
-            self.phone_dnd.set_sensitive(true);
-            show(self, !want);
-        }
-    }
-}
-
-/// The phone's Do Not Disturb, `None` when it did not say. `done` never runs without adb.
-pub(crate) fn read_dnd(ctx: &Ctx, done: impl FnOnce(Option<bool>) + 'static) {
-    let Some((_, q, serial)) = home::adb_target(ctx, false) else { return };
-    ctx.hub.spawn(async move { q.system_state(&serial).await }, move |r| {
-        if let Ok(s) = r {
-            done(s.do_not_disturb);
-        }
-    });
-}
-
-/// Switches the phone's Do Not Disturb and says how it went; `done` gets what the phone has now.
-/// `false`: there is no way to ask the phone (the user was told).
-pub(crate) fn toggle_dnd(ctx: &Ctx, done: impl FnOnce(Option<bool>) + 'static) -> bool {
-    let Some((s, q, serial)) = home::adb_target(ctx, true) else {
-        ctx.toast("Phone Do Not Disturb needs USB or the wireless adb bridge (Mirror over Wi-Fi)");
-        return false;
-    };
-    let link = s.pcmode.link_context(&serial);
-    let c = ctx.clone();
-    ctx.hub.spawn(
-        async move {
-            let r = q.toggle_system(&serial, SystemToggle::DoNotDisturb, link).await;
-            let state = q.system_state(&serial).await.ok().and_then(|s| s.do_not_disturb);
-            (r, state)
-        },
-        move |(r, state)| {
-            match r {
-                Ok(m) => c.toast(&m.title),
-                Err(e) => c.toast(&format!("Do Not Disturb not changed: {}", crate::scrcpy_ui::tasks::error_text(&e))),
-            }
-            done(state);
-        },
-    );
-    true
 }
 
 /// An app name for the filter button, which must not push the search field away.
@@ -1821,21 +1631,57 @@ pub(crate) fn notice(symbol: &str, line: &str, error: bool, trailing: Option<&gt
     b
 }
 
-/// How notification access is turned on, including Android 15/16 Restricted Settings.
+/// How notification access is turned on, including Restricted Settings (Android 13 and later).
 pub(crate) const ACCESS_STEPS: [(&str, &str); 4] = [
     (
         "1",
-        "On the phone open Settings › Apps › Special app access › Notification access (on vivo / OriginOS: search Settings for “Notification access”).",
+        "On the phone, open Conduit › Setup › Notification access and tap Open: that leads to the right page on every phone.",
     ),
     ("2", "Turn on Conduit and confirm."),
     (
         "3",
-        "Switch greyed out? On Android 15 and 16 it is a Restricted Setting: open Settings › Apps › Conduit, tap ⋮ › Allow restricted settings, confirm, then repeat step 1.",
+        "Switch greyed out? Then Android calls it a restricted setting: go back to Conduit › Setup, tap App info, then ⋮ › Allow restricted settings, confirm, and repeat step 1.",
     ),
     ("4", "This card disappears as soon as the phone reports access is on."),
 ];
 
-/// Notification access is off: the exact steps, including Android 15/16 Restricted Settings.
+/// The phone's Do Not Disturb, `None` when it did not say. `done` never runs without adb.
+pub(crate) fn read_dnd(ctx: &Ctx, done: impl FnOnce(Option<bool>) + 'static) {
+    let Some((_, q, serial)) = home::adb_target(ctx, false) else { return };
+    ctx.hub.spawn(async move { q.system_state(&serial).await }, move |r| {
+        if let Ok(s) = r {
+            done(s.do_not_disturb);
+        }
+    });
+}
+
+/// Switches the phone's Do Not Disturb and says how it went; `done` gets what the phone has now.
+/// `false`: there is no way to ask the phone (the user was told).
+pub(crate) fn toggle_dnd(ctx: &Ctx, done: impl FnOnce(Option<bool>) + 'static) -> bool {
+    let Some((s, q, serial)) = home::adb_target(ctx, true) else {
+        ctx.toast("Do Not Disturb needs the cable or Screen over Wi-Fi");
+        return false;
+    };
+    let link = s.pcmode.link_context(&serial);
+    let c = ctx.clone();
+    ctx.hub.spawn(
+        async move {
+            let r = q.toggle_system(&serial, SystemToggle::DoNotDisturb, link).await;
+            let state = q.system_state(&serial).await.ok().and_then(|s| s.do_not_disturb);
+            (r, state)
+        },
+        move |(r, state)| {
+            match r {
+                Ok(m) => c.toast(&m.title),
+                Err(e) => c.toast(&format!("Do Not Disturb not changed: {}", crate::scrcpy_ui::tasks::error_text(&e))),
+            }
+            done(state);
+        },
+    );
+    true
+}
+
+/// Notification access is off: the exact steps, including Restricted Settings (Android 13 and later).
 fn access_card() -> gtk::Widget {
     let b = gtk::Box::new(gtk::Orientation::Vertical, 12);
     b.add_css_class("px-card");
@@ -1931,16 +1777,14 @@ button.px-icon.nf-send:hover { background-color: @cg_accent_hover; }
 menubutton.nf-more > button { min-width: 36px; min-height: 36px; padding: 0; border: none; border-radius: 999px; background-image: none; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; }
 menubutton.nf-more > button:hover, menubutton.nf-more > button:checked { background-color: @cg_raised; }
 menubutton.nf-row-more > button { min-width: 26px; min-height: 26px; background-color: transparent; box-shadow: none; color: @cg_ink_muted; }
-.nf-sum { min-height: 40px; padding: 0 16px; border-radius: 999px; background-color: @cg_solid_high; box-shadow: inset 0 0 0 1px @cg_rim_soft, 0 4px 14px -4px @cg_shadow; }
-button.px-btn.nf-clear { min-height: 44px; box-shadow: 0 4px 14px -4px @cg_shadow; }
-button.px-btn.px-tonal.nf-clear { background-color: @cg_solid_high; }
 .nf-access { padding: 20px; }
 .nf-step { min-width: 28px; min-height: 28px; margin: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 600; background-color: @cg_tile; color: @cg_accent_ink; }
 searchbar.nf-find > revealer > box { padding: 0; border: none; background: none; box-shadow: none; }
 .nf-filter > button { min-height: 40px; padding: 0 16px; border: none; border-radius: 999px; background-image: none; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; font-size: 14px; }
 .nf-search { min-height: 40px; padding: 0 16px; border: none; border-radius: 999px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; color: @cg_ink; font-size: 14px; }
+.nf-search > text > placeholder { color: @cg_ink_muted; opacity: 1; }
 .nf-search:focus-within { box-shadow: inset 0 0 0 2px @cg_lens_accent; outline: none; }
-menubutton.nf-more > button:focus-visible, .nf-filter > button:focus-visible, .nf-row button.px-btn:focus-visible, button.nf-clear:focus-visible {
+menubutton.nf-more > button:focus-visible, .nf-filter > button:focus-visible, .nf-row button.px-btn:focus-visible {
   outline: 2px solid @cg_lens_accent; outline-offset: 2px;
 }
 .nf-avatar { border-radius: 999px; font-weight: 700; font-size: 14px; color: white; }
@@ -1983,6 +1827,7 @@ mod tests {
             post_time_ms: 0,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: title.into(),
@@ -2047,16 +1892,15 @@ mod tests {
         let m = muted_menu(&[("com.example.chat".into(), "Chat".into()), ("com.example.mail".into(), "Mail".into())]);
         assert_eq!(m.n_items(), 2);
         let text = |i, name| m.item_attribute_value(i, name, None).and_then(|v| v.str().map(str::to_owned));
-        assert_eq!(text(1, "label").as_deref(), Some("Show Floating Alerts from Mail"));
+        assert_eq!(text(1, "label").as_deref(), Some("Show banners from Mail again"));
         assert_eq!(text(1, "action").as_deref(), Some("alerts.mute-app"));
         assert_eq!(text(1, "target").as_deref(), Some("com.example.mail"));
     }
 
     #[test]
     fn summary_wording() {
-        assert_eq!(summary_line(0, 0, true), "No alerts");
-        assert_eq!(summary_line(5, 2, true), "5 alerts · 2 ongoing or silent");
-        assert_eq!(summary_line(2, 0, false), "2 alerts · not live");
+        assert_eq!(summary_line(0), "");
+        assert_eq!(summary_line(2), "2 more ongoing or silent");
     }
 
     #[test]

@@ -184,8 +184,8 @@ pub trait Env {
 
     // The phone's own panel, for `panel.rs`.
 
-    /// The glass is dark on Conduit's account, or no longer. Kept across a crash.
-    fn remember_dark(&self, _dark: bool) {}
+    /// This phone's glass is dark on Conduit's account, or no longer. Kept across a crash.
+    fn remember_dark(&self, _phone: &Serial, _dark: bool) {}
     /// The phone, when an earlier view left it dark and it is in reach.
     fn left_dark(&self) -> Option<Serial> {
         None
@@ -950,7 +950,7 @@ impl Controller {
                     return;
                 }
                 let why = self.env.external_error(false);
-                self.finish(why.or_else(|| (!seen).then(|| "The scrcpy window did not open.".to_owned())));
+                self.finish(why.or_else(|| (!seen).then(|| "The window did not open.".to_owned())));
             }
         }
     }
@@ -1340,7 +1340,7 @@ impl Controller {
             return Err("The last recording is just being saved. Try again in a moment.".into());
         }
         if self.env.external_running() || (!self.screen_running() && self.env.prefers_external() && self.env.blocker().is_none()) {
-            return Err("Conduit records the phone in its own window, not in scrcpy's.".into());
+            return Err("The separate window can't record. Conduit's own can.".into());
         }
         if self.mode() == StageMode::Camera && self.recording().is_some() {
             return Err("The camera is being recorded. Stop that first.".into());
@@ -1577,7 +1577,7 @@ impl Controller {
                     return Phase::Starting;
                 }
                 let why = i.external_why.as_ref().map(|w| format!("{w} ")).unwrap_or_default();
-                Phase::Elsewhere(format!("{why}The phone is open in a scrcpy window."))
+                Phase::Elsewhere(format!("{why}The phone is open in a separate window."))
             }
         }
     }

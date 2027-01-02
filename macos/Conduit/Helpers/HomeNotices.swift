@@ -9,6 +9,8 @@ public enum HomeStep: Equatable, Sendable {
         case endsOnThePhone
         /// macOS's Local Network switch, which has its own button.
         case blockedByMacos
+        /// It doesn't answer, or no address of it is known.
+        case notThere
         case keyRefused
         case other
     }
@@ -21,32 +23,44 @@ public enum HomeStep: Equatable, Sendable {
         if trouble == .keyRefused, pairedPhones < 2 { return .pairAgain }
         if isStopped { return .connect }
         switch trouble {
-        case .none, .endsOnThePhone, .blockedByMacos: return .wait
-        case .keyRefused, .other: return .tryNow
+        case .endsOnThePhone, .blockedByMacos: return .wait
+        case .none, .notThere, .keyRefused, .other: return .tryNow
         }
     }
 
-    /// The button in the notice; Pair and Connect are in Home's header already.
+    /// The button on `AwayCard`; the guide has its own ways to pair.
     public var button: String? {
         switch self {
+        case .connect: return "Connect"
         case .pairAgain: return "Pair again"
         case .tryNow: return "Try now"
-        case .wait, .pair, .connect: return nil
+        case .wait, .pair: return nil
         }
     }
 }
 
 /// What keeps Conduit from doing its work: the cable, or what the connected phone doesn't let it do.
-public enum HomeNotice: String, Identifiable, Sendable {
+public enum HomeNotice: Equatable, Identifiable, Sendable {
     case severalPhones, alertsOff, filesOff
-    public var id: String { rawValue }
+    /// The phone's screen, PC Mode and the camera wait for the same thing (`ScreenNeed.sentence`).
+    case screen(String, SettingsPart?)
+
+    public var id: String {
+        switch self {
+        case .severalPhones: return "severalPhones"
+        case .alertsOff: return "alertsOff"
+        case .filesOff: return "filesOff"
+        case .screen: return "screen"
+        }
+    }
 
     public var text: String {
         switch self {
         // The core does not say how many there are.
         case .severalPhones: return "More than one phone is plugged in: unplug the others or use Wi-Fi."
-        case .alertsOff: return "Notification access is off on the phone, so alerts and codes don't arrive."
+        case .alertsOff: return "Notification access is off on the phone, so alerts, codes and music don't show up here."
         case .filesOff: return "All files access is off on the phone, so its storage can't be opened here."
+        case .screen(let sentence, _): return sentence
         }
     }
 
@@ -55,16 +69,25 @@ public enum HomeNotice: String, Identifiable, Sendable {
         case .severalPhones: return "usb"
         case .alertsOff: return "notifications_off"
         case .filesOff: return "folder"
+        case .screen: return "smartphone"
         }
     }
 
-    /// Something on the phone that Settings explains.
-    public var isPermission: Bool { self != .severalPhones }
+    /// Where Settings says how to fix it.
+    public var explained: SettingsPart? {
+        switch self {
+        case .severalPhones: return nil
+        case .alertsOff, .filesOff: return .permissions
+        case .screen(_, let part): return part
+        }
+    }
 
-    /// `allFilesAccess`: nil before the phone reported it.
-    public static func all(isConnected: Bool, cable: UsbCableState, alertsBlocked: Bool, allFilesAccess: Bool?) -> [HomeNotice] {
+    /// `allFilesAccess`: nil before the phone reported it. `screen`: nil when it can be opened.
+    public static func all(isConnected: Bool, cable: UsbCableState, alertsBlocked: Bool, allFilesAccess: Bool?,
+                           screen: ScreenNeed? = nil) -> [HomeNotice] {
         let several: [HomeNotice] = cable == .several ? [.severalPhones] : []
         guard isConnected else { return several }
         return several + (alertsBlocked ? [.alertsOff] : []) + (allFilesAccess == false ? [.filesOff] : [])
+            + (screen.flatMap { need in need.sentence.map { [.screen($0, need.explained)] } } ?? [])
     }
 }

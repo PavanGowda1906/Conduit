@@ -109,4 +109,15 @@ class NotificationFilterTest {
         assertNull(NotificationFilter.guarded<String> { throw IllegalStateException("bad parcel") })
         assertEquals("ok", NotificationFilter.guarded { "ok" })
     }
+
+    @Test
+    fun onlyThePhonesOwnRunningCallIsItsCall() {
+        val call = NotificationFilter.CATEGORY_CALL
+        assertTrue(NotificationFilter.isPhoneCall(call, isOngoing = true, fillsScreen = true, isPhoneApp = true))
+        assertTrue(NotificationFilter.isPhoneCall(call, isOngoing = false, fillsScreen = true, isPhoneApp = true))
+        assertFalse("a missed call", NotificationFilter.isPhoneCall(call, isOngoing = false, fillsScreen = false, isPhoneApp = true))
+        assertFalse("a chat app's call", NotificationFilter.isPhoneCall(call, isOngoing = true, fillsScreen = true, isPhoneApp = false))
+        assertFalse(NotificationFilter.isPhoneCall("missed_call", isOngoing = true, fillsScreen = false, isPhoneApp = true))
+        assertFalse(NotificationFilter.isPhoneCall(null, isOngoing = true, fillsScreen = true, isPhoneApp = true))
+    }
 }

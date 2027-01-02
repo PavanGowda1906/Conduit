@@ -3,8 +3,67 @@ import Foundation
 // Copying whole batches between this Mac and the phone (the Linux app's `phonefs/copy.rs`). The
 // phone is behind `PhoneFileStore`, so the rules run in `swift test` against one in memory.
 
+/// Whose fault it is that a file did not get through.
+public enum CopyFault: Equatable, Sendable {
+    /// The link broke, or the phone did not answer in time.
+    case link
+    /// There is no space left.
+    case full
+    /// This file's own; the next one may be fine.
+    case file
+}
+
+public enum LinkState: Equatable, Sendable {
+    case up
+    case away
+    /// Another phone is in use now, or this one was unpaired: it will not come back.
+    case gone
+}
+
+/// The link a batch runs over.
+public protocol CopyLink: Sendable {
+    var linkWaits: LinkWaits { get }
+    func linkState() async -> LinkState
+    func fault(_ error: Error) -> CopyFault
+    /// A sentence for the user.
+    func explain(_ error: Error) -> String
+    /// The link broke the copy of this file, and it is tried again: until `settled` its row in the list of transfers
+    /// waits instead of having failed.
+    func waits(_ file: CopiedFile)
+    func settled(_ file: CopiedFile, arrived: Bool)
+}
+
+extension CopyLink {
+    public var linkWaits: LinkWaits { LinkWaits() }
+    public func waits(_ file: CopiedFile) {}
+    public func settled(_ file: CopiedFile, arrived: Bool) {}
+}
+
+/// A file as the list of transfers knows it.
+public struct CopiedFile: Equatable, Sendable {
+    public let name: String
+    public let toPhone: Bool
+
+    public init(name: String, toPhone: Bool) {
+        self.name = name
+        self.toPhone = toPhone
+    }
+}
+
+/// How long a batch waits for a lost link.
+public struct LinkWaits: Sendable {
+    /// Between two looks, and before every repeat.
+    let pause: Duration
+    let limit: Duration
+
+    public init(pause: Duration = .seconds(1), limit: Duration = .seconds(60)) {
+        self.pause = pause
+        self.limit = limit
+    }
+}
+
 /// The calls a batch needs. The app's one is the Rust core, which jails every path itself.
-public protocol PhoneFileStore: Sendable {
+public protocol PhoneFileStore: CopyLink {
     associatedtype Item: PhoneFile
 
     func list(_ dir: String, offset: UInt32, limit: UInt32) async throws -> (entries: [Item], hasMore: Bool)
@@ -14,10 +73,9 @@ public protocol PhoneFileStore: Sendable {
     func download(_ remote: String, to local: URL) async throws
     func rename(_ from: String, to: String) async throws
     func delete(_ path: String, recursive: Bool) async throws
+    func size(of path: String) async throws -> UInt64
     /// The error says that the name is taken.
     func isConflict(_ error: Error) -> Bool
-    /// A sentence for the user.
-    func explain(_ error: Error) -> String
 }
 
 /// What a batch did.
@@ -55,6 +113,15 @@ public struct BatchOutcome: Equatable, Sendable {
     }
 }
 
+/// One thing on its way to this Mac, as other apps are told of it.
+public struct CopyPart: Equatable, Sendable {
+    public let place: URL
+    public let done: Int64
+    public let total: Int64
+    /// `done` and `total` are bytes; otherwise a share of 1000.
+    public let isBytes: Bool
+}
+
 /// How far a batch is. Written by the batch, read by the page.
 public final class BatchProgress: @unchecked Sendable {
     public struct State: Equatable, Sendable {
@@ -63,6 +130,14 @@ public final class BatchProgress: @unchecked Sendable {
         public var done = 0
         /// The file being copied now.
         public var current = ""
+        /// What that file is on this Mac, or the whole folder it is part of; nil on the way to the phone.
+        public var place: URL?
+        /// `place` is that folder: how much is in it is not known.
+        public var isInFolder = false
+        /// The link is away; the batch goes on when it is back.
+        public var isWaiting = false
+        /// Waited in vain. Until something works again, nothing more is waited for.
+        var gaveUp = false
 
         public init(total: Int = 0, done: Int = 0, current: String = "") {
             self.total = total
@@ -75,12 +150,25 @@ public final class BatchProgress: @unchecked Sendable {
             total == 0 ? 0 : min(1, max(0, (Double(done) + part) / Double(total)))
         }
 
-        /// `Preparing…`, `60 MB of 96 MB`, `3 of 12 files`.
+        /// `Preparing…`, `60 MB of 96 MB`, `3 of 12 files`, `Waiting for the phone…`.
         public func detail(doneBytes: UInt64?, totalBytes: UInt64?) -> String {
+            if isWaiting { return "Waiting for the phone…" }
             if total == 0 { return "Preparing…" }
             if total > 1 { return "\(PhoneFiles.grouped(min(done + 1, total))) of \(PhoneFiles.filesText(total))" }
             guard let doneBytes, let totalBytes else { return "" }
             return "\(FormatHelpers.formatBytes(doneBytes)) of \(FormatHelpers.formatBytes(totalBytes))"
+        }
+
+        /// What other apps are told about the copy to this Mac. `folder`: all of it counts as that one folder.
+        public func part(folder: URL?, doneBytes: UInt64?, totalBytes: UInt64?) -> CopyPart? {
+            guard total > 0, let place = folder ?? place else { return nil }
+            let size = Int64(clamping: totalBytes ?? 0), done = Int64(clamping: doneBytes ?? 0)
+            // Never complete before the file has its name.
+            if total == 1 || (folder == nil && !isInFolder) {
+                return size == 0 ? nil : CopyPart(place: place, done: min(done, size - 1), total: size, isBytes: true)
+            }
+            let share = fraction(part: size == 0 ? 0 : Double(done) / Double(size))
+            return CopyPart(place: place, done: min(Int64(share * 1000), 999), total: 1000, isBytes: false)
         }
     }
 
@@ -137,8 +225,10 @@ public final class Destinations: @unchecked Sendable {
 }
 
 public enum PhoneFileCopier {
-    /// Files that fail in a row before a batch gives up (the phone is gone, or full).
+    /// Files in a row that the link or a full disk stopped before a batch gives up. A file's own fault never counts.
     public static let maxFailures = 3
+    /// How often one file is begun. The link may break each time because of it.
+    static let maxTries = 5
     /// The most files and folders one batch takes on.
     public static let maxEntries = 20_000
     static let page: UInt32 = 500
@@ -249,22 +339,43 @@ public enum PhoneFileCopier {
             }
         }
         progress.update { $0.total = files.count }
-        for folder in folders {
+        var refused: [String] = []
+        for folder in folders where !refused.contains(where: folder.hasPrefix) {
             if Task.isCancelled { return nil }
             do {
-                try await phone.makeFolder(folder)
+                try await patiently(phone, progress) { _ in try await phone.makeFolder(folder) }
             } catch where phone.isConflict(error) {
                 continue
             } catch {
                 if Task.isCancelled { return nil }
                 out.fail(phone.explain(error))
-                return out
+                guard phone.fault(error) == .file else {
+                    out.failed += max(0, files.count - 1)
+                    return out
+                }
+                // Only what belongs into it stays here.
+                let inside = folder + "/"
+                let before = files.count
+                files.removeAll { $0.remote.hasPrefix(inside) }
+                out.failed += max(0, before - files.count - 1)
+                refused.append(inside)
+                progress.update { $0.total = files.count }
             }
         }
         let overwrite = onConflict == .replace
-        return await each(files, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) {
-            try await phone.upload($0.url, to: $0.remote, overwrite: overwrite)
+        return await each(files, toPhone: true, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) { file, isRepeat in
+            do {
+                try await phone.upload(file.url, to: file.remote, overwrite: overwrite)
+            } catch where isRepeat && phone.isConflict(error) {
+                // The name was free. The link broke after the file had arrived, before the phone could say so.
+                guard try await phone.size(of: file.remote) == size(of: file.url) else { throw error }
+            }
         }
+    }
+
+    private static func size(of file: URL) -> UInt64? {
+        let path = file.resolvingSymlinksInPath().path
+        return (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? UInt64
     }
 
     // MARK: To this Mac
@@ -311,8 +422,9 @@ public enum PhoneFileCopier {
                                                  outcome: BatchOutcome, progress: BatchProgress,
                                                  onSaved: @escaping @Sendable (URL) -> Void) async -> BatchOutcome? {
         var out = outcome
-        var files: [(remote: String, url: URL)] = []
-        var todo: [(remote: String, url: URL)] = []
+        // `top` is the folder that was asked for, when the file is in one.
+        var files: [(remote: String, url: URL, top: URL?)] = []
+        var todo: [(remote: String, url: URL, top: URL)] = []
         var held: [URL] = []
         defer { destinations.release(held) }
         // Parents first. Cancelled: those that only just began are not left behind empty.
@@ -322,9 +434,9 @@ public enum PhoneFileCopier {
             return nil
         }
         for (item, url) in top {
-            if item.isDir { todo.append((item.path, url)) } else { files.append((item.path, url)) }
+            if item.isDir { todo.append((item.path, url, url)) } else { files.append((item.path, url, nil)) }
         }
-        while let (remote, folder) = todo.popLast() {
+        while let (remote, folder, top) = todo.popLast() {
             if Task.isCancelled { return cancelled() }
             do {
                 let isNew = !FileManager.default.fileExists(atPath: folder.path)
@@ -337,21 +449,21 @@ public enum PhoneFileCopier {
             var offset: UInt32 = 0
             while true {
                 do {
-                    let page = try await phone.list(remote, offset: offset, limit: page)
-                    for entry in page.entries {
+                    let part = try await patiently(phone, progress) { _ in try await phone.list(remote, offset: offset, limit: page) }
+                    for entry in part.entries {
                         guard let url = destinations.reserve(in: folder, name: entry.name) else {
                             out.fail("No free name in \(folder.lastPathComponent)")
                             continue
                         }
                         held.append(url)
-                        if entry.isDir { todo.append((entry.path, url)) } else { files.append((entry.path, url)) }
+                        if entry.isDir { todo.append((entry.path, url, top)) } else { files.append((entry.path, url, top)) }
                     }
-                    offset += UInt32(clamping: page.entries.count)
+                    offset += UInt32(clamping: part.entries.count)
                     if held.count >= maxEntries {
                         if out.error == nil { out.error = tooMany }
                         todo = []
                     }
-                    if !page.hasMore || page.entries.isEmpty || held.count >= maxEntries { break }
+                    if !part.hasMore || part.entries.isEmpty || held.count >= maxEntries { break }
                 } catch {
                     if Task.isCancelled { return cancelled() }
                     out.fail(phone.explain(error))
@@ -360,11 +472,46 @@ public enum PhoneFileCopier {
             }
         }
         progress.update { $0.total += files.count }
-        let result = await each(files, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) {
-            try await phone.download($0.remote, to: $0.url)
-            onSaved($0.url)
+        let result = await each(files, toPhone: false, name: { PhoneFiles.folderName($0.remote) }, outcome: out, phone: phone, progress: progress) { file, _ in
+            progress.update {
+                $0.place = file.top ?? file.url
+                $0.isInFolder = file.top != nil
+            }
+            try await phone.download(file.remote, to: file.url)
+            onSaved(file.url)
         }
         return result ?? cancelled()
+    }
+
+    // MARK: Shared from the phone
+
+    /// No free name is left in the folder.
+    public struct NoFreeName: Error {}
+
+    /// Takes the files of one share, `names` in their order, into `root` under free names. `take` gets a file by
+    /// its place in the share, and leaves nothing half-written behind.
+    public static func receive<L: CopyLink>(_ names: [String], into root: URL, over link: L, destinations: Destinations,
+                                             progress: BatchProgress = BatchProgress(),
+                                             take: @Sendable (_ index: Int, _ url: URL) async throws -> Void) async -> BatchOutcome {
+        var saved: [URL] = []
+        progress.update { $0.total = names.count }
+        let result = await each(Array(names.indices), toPhone: false, name: { names[$0] }, outcome: BatchOutcome(), phone: link,
+                                progress: progress) { index, _ in
+            guard let url = destinations.reserve(in: root, name: names[index]) else { throw NoFreeName() }
+            defer { destinations.release([url]) }
+            // The core lists it under the name it gets here.
+            progress.update {
+                $0.current = url.lastPathComponent
+                $0.place = url
+            }
+            try await take(index, url)
+            saved.append(url)
+        }
+        var out = result ?? BatchOutcome()
+        out.saved = saved
+        out.done = saved.count
+        out.failed = names.count - saved.count
+        return out
     }
 
     // MARK: On the phone
@@ -402,32 +549,85 @@ public enum PhoneFileCopier {
 
     // MARK: Parts
 
-    /// One file after another, until all are done, too many fail in a row, or it is cancelled (nil).
-    private static func each<S: PhoneFileStore, File>(_ files: [File], name: (File) -> String, outcome: BatchOutcome, phone: S,
-                                                      progress: BatchProgress, copy: (File) async throws -> Void) async -> BatchOutcome? {
+    /// One file after another, until all are done, the phone stays away, or it is cancelled (nil).
+    private static func each<L: CopyLink, File>(_ files: [File], toPhone: Bool, name: (File) -> String, outcome: BatchOutcome, phone: L,
+                                                 progress: BatchProgress,
+                                                 copy: (File, _ isRepeat: Bool) async throws -> Void) async -> BatchOutcome? {
         var out = outcome
         var streak = 0
+        var isOver = false
         for (index, file) in files.enumerated() {
             if Task.isCancelled { return nil }
             let current = name(file)
-            progress.update { $0.current = current }
+            progress.update {
+                $0.current = current
+                $0.place = nil
+            }
             do {
-                try await copy(file)
+                try await patiently(phone, progress, file: CopiedFile(name: current, toPhone: toPhone)) { try await copy(file, $0) }
                 out.done += 1
                 streak = 0
             } catch {
                 if Task.isCancelled { return nil }
                 out.fail(phone.explain(error))
-                streak += 1
+                let fault = phone.fault(error)
+                if fault != .file { streak += 1 }
+                isOver = streak >= maxFailures || (fault == .link && progress.state.gaveUp)
             }
             progress.update { $0.done += 1 }
-            if streak >= maxFailures {
+            if isOver {
                 // The rest was never tried, and is not here either.
                 out.failed += files.count - index - 1
                 break
             }
         }
         return out
+    }
+
+    /// Runs one step, and again when the link broke in it, once the phone is back.
+    private static func patiently<L: CopyLink, Value>(_ phone: L, _ progress: BatchProgress, file: CopiedFile? = nil,
+                                                       _ step: (_ isRepeat: Bool) async throws -> Value) async throws -> Value {
+        var tries = 0
+        var hasWaited = false
+        var arrived = false
+        // However it ends, also cancelled in the middle of a wait: the row does not stay.
+        defer { if hasWaited, let file { phone.settled(file, arrived: arrived) } }
+        while true {
+            do {
+                let value = try await step(tries > 0)
+                progress.update { $0.gaveUp = false }
+                arrived = true
+                return value
+            } catch where phone.fault(error) == .link {
+                tries += 1
+                guard !Task.isCancelled, tries < maxTries, !progress.state.gaveUp else { throw error }
+                if let file {
+                    phone.waits(file)
+                    hasWaited = true
+                }
+                guard await waited(for: phone, progress) else { throw error }
+            }
+        }
+    }
+
+    /// Whether the phone came back in time. Always pauses first: a link that says it is up and breaks at once
+    /// must not be tried without end.
+    private static func waited<L: CopyLink>(for phone: L, _ progress: BatchProgress) async -> Bool {
+        progress.update { $0.isWaiting = true }
+        defer { progress.update { $0.isWaiting = false } }
+        // Stands still while this Mac sleeps.
+        let clock = SuspendingClock()
+        let end = clock.now + phone.linkWaits.limit
+        repeat {
+            do { try await Task.sleep(for: phone.linkWaits.pause) } catch { return false }
+            switch await phone.linkState() {
+            case .up: return true
+            case .away: continue
+            case .gone: progress.update { $0.gaveUp = true }; return false
+            }
+        } while clock.now < end
+        progress.update { $0.gaveUp = true }
+        return false
     }
 
     private static func removeIfEmpty(_ folder: URL) {

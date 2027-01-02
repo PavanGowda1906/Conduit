@@ -65,7 +65,7 @@ enum class CallPhase(val code: Int) {
     }
 }
 
-/** Coarse call state only: never a number, contact, audio or history. */
+/** Coarse call state only: never a number, contact, audio or history. Who is calling goes as an alert. */
 data class CallState(
     val supported: Boolean,
     val permissionGranted: Boolean,
@@ -163,6 +163,9 @@ sealed class TelemetryPush(val topic: String) {
     /** Right after [Media], on a change only ([PlaybackPushes]). */
     class Player(val state: PlayerState) : TelemetryPush(PlayerCodec.TOPIC_PLAYER)
     class Call(val state: CallState) : TelemetryPush(DeviceCodec.TOPIC_CALL)
+
+    /** While a call is up, on a change ([CallControlsBridge]). */
+    class CallControls(val state: com.conduit.companion.CallControls) : TelemetryPush(CallCodec.TOPIC_CONTROLS)
     class Ring(val isRinging: Boolean) : TelemetryPush(DeviceCodec.TOPIC_RING)
     class Theme(val theme: PhoneTheme) : TelemetryPush(DeviceCodec.TOPIC_THEME)
 }
@@ -284,6 +287,7 @@ object DeviceCodec {
         is TelemetryPush.Media -> encodeMedia(p.state.withoutArtwork())
         is TelemetryPush.Player -> PlayerCodec.encodeState(p.state)
         is TelemetryPush.Call -> encodeCall(p.state)
+        is TelemetryPush.CallControls -> CallCodec.encodeControls(p.state)
         is TelemetryPush.Ring -> byteArrayOf(if (p.isRinging) 1 else 0)
         is TelemetryPush.Theme -> encodeTheme(p.theme)
     }

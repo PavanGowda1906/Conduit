@@ -102,7 +102,7 @@ class AeadSession internal constructor(
     private fun sealInto(out: ByteArray, offset: Int, parts: List<ByteArray>) = synchronized(sendLock) {
         requireOpen()
         if (sendCounter == LAST_COUNTER) throw ProtocolException("AEAD nonce counter exhausted")
-        val cipher = sendCipher ?: Cipher.getInstance(TRANSFORMATION).also { sendCipher = it }
+        val cipher = sendCipher ?: ChaChaPoly.cipher().also { sendCipher = it }
         try {
             cipher.init(Cipher.ENCRYPT_MODE, sendSpec ?: throw ProtocolException("AEAD session closed"), IvParameterSpec(nonceInto(sendNonce, sendCounter)))
             cipher.updateAAD(out, offset - ProtocolCodec.HEADER_LEN, ProtocolCodec.HEADER_LEN)
@@ -125,7 +125,7 @@ class AeadSession internal constructor(
         requireHeader(header)
         if (ciphertext.size < TAG_LEN) throw ProtocolException("truncated AEAD payload")
         if (recvCounter == LAST_COUNTER) throw ProtocolException("AEAD nonce counter exhausted")
-        val cipher = recvCipher ?: Cipher.getInstance(TRANSFORMATION).also { recvCipher = it }
+        val cipher = recvCipher ?: ChaChaPoly.cipher().also { recvCipher = it }
         val plaintext = try {
             cipher.init(Cipher.DECRYPT_MODE, recvSpec ?: throw ProtocolException("AEAD session closed"), IvParameterSpec(nonceInto(recvNonce, recvCounter)))
             cipher.updateAAD(header)
@@ -266,12 +266,27 @@ class AeadSession internal constructor(
             return out
         }
 
-        private const val TRANSFORMATION = "ChaCha20-Poly1305"
-
         /** Writes `[0, 0, 0, 0] || counter.to_le_bytes()` into `nonce` (reused per direction). */
         private fun nonceInto(nonce: ByteArray, counter: Long): ByteArray {
             ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 0).putLong(4, counter)
             return nonce
         }
     }
+}
+
+/** ChaCha20-Poly1305 by the name this Android knows: 9 has only the long one, later ones and the JVM know the short one. */
+internal object ChaChaPoly {
+    private val name: String by lazy { nameKnownBy { Cipher.getInstance(it) } }
+
+    fun cipher(): Cipher = Cipher.getInstance(name)
+
+    fun nameKnownBy(ask: (String) -> Unit): String = try {
+        ask(SHORT)
+        SHORT
+    } catch (_: GeneralSecurityException) {
+        LONG
+    }
+
+    private const val SHORT = "ChaCha20-Poly1305"
+    private const val LONG = "ChaCha20/Poly1305/NoPadding"
 }

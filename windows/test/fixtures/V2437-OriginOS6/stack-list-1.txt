@@ -1,0 +1,15 @@
+RootTask id=1094 bounds=[754,165][1166,897] displayId=37 userId=0
+  taskId=1094: com.android.filemanager/com.android.filemanager.FileManagerActivity bounds=[754,165][1166,897] userId=0 visible=true topActivity=ComponentInfo{com.android.filemanager/com.android.filemanager.FileManagerActivity}
+RootTask id=1093 bounds=[754,174][1166,906] displayId=37 userId=0
+  taskId=1093: com.android.settings/com.android.settings.Settings bounds=[754,174][1166,906] userId=0 visible=true topActivity=ComponentInfo{com.android.settings/com.android.settings.Settings}
+RootTask id=1091 bounds=[0,0][1920,1080] displayId=37 userId=0
+  taskId=1092: com.android.launcher3/com.bbk.launcher2.gms.SecondaryDisplayLauncher bounds=[0,0][1920,1080] userId=0 visible=true topActivity=ComponentInfo{com.android.launcher3/com.bbk.launcher2.gms.SecondaryDisplayLauncher}
+RootTask id=654 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=655: com.android.launcher3/com.bbk.launcher2.Launcher bounds=[0,0][1080,2408] userId=0 visible=true topActivity=ComponentInfo{com.android.launcher3/com.bbk.launcher2.Launcher}
+RootTask id=1086 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=1086: com.conduit.companion/com.conduit.companion.MainActivity bounds=[0,0][1080,2408] userId=0 visible=false topActivity=ComponentInfo{com.conduit.companion/com.conduit.companion.MainActivity}
+RootTask id=2 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=3: unknown bounds=[0,0][1080,2408] userId=0 visible=false
+  taskId=4: unknown bounds=[0,2408][1080,3612] userId=0 visible=false
+RootTask id=5 bounds=[0,0][1080,2408] displayId=0 userId=0
+  taskId=5: unknown bounds=[0,0][1080,2408] userId=0 visible=false

@@ -60,7 +60,8 @@ enum SessionSecretStore {
         }
     }
 
-    private static let defaultService = "com.conduit.mac.session"
+    /// A copy of the app under another bundle identifier has its own pairing, as it has its own settings.
+    private static let defaultService = (Bundle.main.bundleIdentifier ?? "com.conduit.mac") + ".session"
     private static let legacyPeerId = "legacy-usb"
     private static let minKeyLen = PairingSecretPayload.minKeyLength
 

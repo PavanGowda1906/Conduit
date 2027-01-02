@@ -35,6 +35,7 @@
 //! - Output is kept in memory only; `Debug` for [`AdbOutput`] and [`ShellLine`] prints sizes, not content.
 
 mod adb;
+mod call_helper;
 mod devices;
 mod error;
 mod held;

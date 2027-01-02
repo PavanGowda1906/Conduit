@@ -17,10 +17,10 @@ import Testing
         // The "no" can be another phone's.
         #expect(step(.keyRefused, phones: 2) == .tryNow)
         #expect(step(.other, stopped: true) == .connect)
-        #expect(step(.none) == .wait && step(.endsOnThePhone) == .wait && step(.blockedByMacos) == .wait)
-        #expect(step(.other) == .tryNow)
+        #expect(step(.endsOnThePhone) == .wait && step(.blockedByMacos) == .wait)
+        #expect(step(.other) == .tryNow && step(.none) == .tryNow && step(.notThere) == .tryNow)
         #expect(HomeStep.pairAgain.button == "Pair again" && HomeStep.tryNow.button == "Try now")
-        #expect(HomeStep.wait.button == nil && HomeStep.pair.button == nil && HomeStep.connect.button == nil)
+        #expect(HomeStep.wait.button == nil && HomeStep.pair.button == nil && HomeStep.connect.button == "Connect")
     }
 
     @Test func whatThePhoneDoesNotAllow() {
@@ -35,7 +35,8 @@ import Testing
         #expect(notices(false, true, false, .several) == [.severalPhones])
         #expect(notices(true, true, nil, .several) == [.severalPhones, .alertsOff])
         #expect(notices(true, false, nil, .other("X")) == [])
-        #expect(!HomeNotice.severalPhones.isPermission && HomeNotice.alertsOff.isPermission && HomeNotice.filesOff.isPermission)
+        #expect(HomeNotice.severalPhones.explained == nil && HomeNotice.alertsOff.explained == .permissions
+            && HomeNotice.filesOff.explained == .permissions)
         #expect(HomeNotice.severalPhones.text.contains("unplug the others or use Wi-Fi"))
     }
 }
@@ -85,5 +86,34 @@ import Testing
         #expect(!MirrorAutostart.shouldStart(isWanted: false, isIdle: true, scrcpyReachesPhone: true))
         #expect(!MirrorAutostart.shouldStart(isWanted: true, isIdle: false, scrcpyReachesPhone: true))
         #expect(!MirrorAutostart.shouldStart(isWanted: true, isIdle: true, scrcpyReachesPhone: false))
+    }
+
+    @Test func theMirrorComesOnceForEveryOpeningOfTheApp() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        func ask(_ rule: inout MirrorWhenAppOpens, after s: TimeInterval, wanted: Bool = true, idle: Bool = true, reaches: Bool = true) -> Bool {
+            rule.shouldStart(isWanted: wanted, isIdle: idle, scrcpyReachesPhone: reaches, now: start + s)
+        }
+        var rule = MirrorWhenAppOpens()
+        #expect(!ask(&rule, after: 0), "the app has not opened yet")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 1, reaches: false), "waits for the phone")
+        #expect(ask(&rule, after: 20))
+        #expect(!ask(&rule, after: 21), "closed by the user or dropped by the link: it stays closed")
+
+        rule.appOpened(at: start + 30)
+        #expect(ask(&rule, after: 31), "opened again")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 5, idle: false), "something is on already")
+        #expect(!ask(&rule, after: 9), "and closing that does not open the Mirror")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 5, wanted: false))
+        #expect(!ask(&rule, after: 6), "switching it on counts from the next opening")
+
+        rule.appOpened(at: start)
+        #expect(!ask(&rule, after: 100, reaches: false))
+        #expect(!ask(&rule, after: MirrorWhenAppOpens.patience), "nobody expects a window minutes later")
     }
 }

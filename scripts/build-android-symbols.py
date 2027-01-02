@@ -15,12 +15,13 @@ The script fails if a referenced icon is not in the font.
 
   python3 scripts/build-android-symbols.py           regenerate the subset font and the table
   python3 scripts/build-android-symbols.py --check   no fontTools needed: fail if a referenced
-                                                      icon is missing from the bundled table
+                                                      icon is missing from the bundled table or font
 
 Regenerating requires fontTools (`python3 -m venv /tmp/ft && /tmp/ft/bin/pip install fonttools`).
 """
 import os
 import re
+import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -230,10 +231,36 @@ def scan_sources(sources):
     return found
 
 
-def bundled_codepoints(path=KOTLIN_OUT):
-    """Icon names in the generated table (the icons the bundled subset font contains)."""
+def font_codepoints(path=FONT_OUT):
+    """The code points a TrueType font has a character for (its cmap table, formats 4 and 12)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    tables = struct.unpack_from(">H", data, 4)[0]
+    entries = (struct.unpack_from(">4s4xII", data, 12 + 16 * i) for i in range(tables))
+    cmap = next(offset for tag, offset, _ in entries if tag == b"cmap")
+    found = set()
+    for i in range(struct.unpack_from(">H", data, cmap + 2)[0]):
+        sub = cmap + struct.unpack_from(">I", data, cmap + 8 + 8 * i)[0]
+        kind = struct.unpack_from(">H", data, sub)[0]
+        if kind == 4:
+            count = struct.unpack_from(">H", data, sub + 6)[0] // 2
+            ends = struct.unpack_from(f">{count}H", data, sub + 14)
+            starts = struct.unpack_from(f">{count}H", data, sub + 16 + 2 * count)
+            for first, last in zip(starts, ends):
+                found.update(range(first, last + 1))
+        elif kind == 12:
+            for g in range(struct.unpack_from(">I", data, sub + 12)[0]):
+                first, last = struct.unpack_from(">II", data, sub + 16 + 12 * g)
+                found.update(range(first, last + 1))
+    return found
+
+
+def bundled_codepoints(path=KOTLIN_OUT, font=FONT_OUT):
+    """Icon names in the generated table that the bundled subset font can draw."""
     with open(path, encoding="utf-8") as f:
-        return set(re.findall(r'^\s*"([a-z0-9_]+)" to ', f.read(), re.M))
+        table = re.findall(r'^\s*"([a-z0-9_]+)" to \'\\u([0-9a-f]{4})\'', f.read(), re.M)
+    drawn = font_codepoints(font)
+    return {name for name, cp in table if int(cp, 16) in drawn}
 
 
 def missing_report(referenced, available):

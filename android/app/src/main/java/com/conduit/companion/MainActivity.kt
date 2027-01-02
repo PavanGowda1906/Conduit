@@ -109,9 +109,30 @@ class MainActivity : ComponentActivity(), CompanionActions {
             refresh()
         }
 
+    private val requestCallerPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            // The number is what it needs; without Contacts the computer shows that.
+            val granted = hasPermission(Manifest.permission.READ_CALL_LOG)
+            permissionRouter.afterResult(Manifest.permission.READ_CALL_LOG, granted, R.string.permission_settings_call_log)
+            callPrefs.lookUpCaller = granted
+            CompanionService.onCallAwarenessChanged()
+            refresh()
+        }
+
     private val requestCameraPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             permissionRouter.afterResult(Manifest.permission.CAMERA, granted, R.string.permission_settings_camera)
+            refresh()
+        }
+
+    /** Android 9 and 10: the storage permission stands where All Files Access is later. */
+    private val requestStorage =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+            permissionRouter.afterResult(
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                R.string.permission_settings_storage,
+            )
             refresh()
         }
 
@@ -135,7 +156,8 @@ class MainActivity : ComponentActivity(), CompanionActions {
         val displayId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display?.displayId ?: Display.DEFAULT_DISPLAY
         } else {
-            Display.DEFAULT_DISPLAY
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.displayId
         }
         if (displayId != Display.DEFAULT_DISPLAY) {
             val desktop = Intent(this, DesktopActivity::class.java)
@@ -151,7 +173,6 @@ class MainActivity : ComponentActivity(), CompanionActions {
         applySystemBars(dark = true)
         DisplayMotion.enableTouchBoost(this)
         motion.boost()
-        val maxRefresh = DisplayMotion.maxRefreshRate(this)
         // R-76: no synchronous read here; the first status is shown once the pairing is loaded
         // (refreshAsync in onResume announces it), so nothing actionable renders as "unpaired".
         val prefs = ThemePrefs.get(this)
@@ -163,7 +184,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
                     window.setBackgroundDrawable(ColorDrawable(resolved.palette.surface.toArgb()))
                 }
                 CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalMotionBoost provides motionBoost) {
-                    status?.let { CompanionApp(it, resolved, prefs, this@MainActivity, maxRefresh) }
+                    status?.let { CompanionApp(it, resolved, prefs, this@MainActivity) }
                 }
             }
         }
@@ -210,7 +231,7 @@ class MainActivity : ComponentActivity(), CompanionActions {
     private fun startRead(): Boolean {
         val app = applicationContext
         return BackgroundWork.tryExecute(statusReader) {
-            val next = runCatching { CompanionStatus.read(app) }.getOrNull()
+            val next = runCatching { CompanionStatus.read(app).copy(inputTried = inputTried) }.getOrNull()
             handler.post {
                 reads.finished()
                 // Equal values don't recompose (structural equality); Loading is never shown (R-76).
@@ -354,6 +375,23 @@ class MainActivity : ComponentActivity(), CompanionActions {
         refresh()
     }
 
+    override fun setClipNotice(enabled: Boolean) {
+        CompanionPrefs.setClipNotice(this, enabled)
+        refresh()
+    }
+
+    /** Nothing is looked up until Android has asked the user. */
+    override fun setCallerLookup(enabled: Boolean) {
+        val missing = listOf(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS).filterNot(::hasPermission)
+        callPrefs.lookUpCaller = enabled && hasPermission(Manifest.permission.READ_CALL_LOG)
+        CompanionService.onCallAwarenessChanged()
+        if (enabled && missing.isNotEmpty()) {
+            permissionRouter.beforeLaunch(Manifest.permission.READ_CALL_LOG)
+            requestCallerPermissions.launch(missing.toTypedArray())
+        }
+        refresh()
+    }
+
     override fun openAccess(id: AccessId) {
         when (id) {
             AccessId.Notifications -> openNotificationAccess()
@@ -366,7 +404,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
                 permissionRouter.beforeLaunch(Manifest.permission.CAMERA)
                 requestCameraPermission.launch(Manifest.permission.CAMERA)
             }
-            AccessId.Input -> tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            AccessId.Input -> {
+                inputTried = true
+                tryStart(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
             AccessId.Nearby -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || BleBeacon.nearbyGranted(this)) {
                 openAppInfo()
             } else {
@@ -393,9 +434,20 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     override fun showOnComputer(surface: PhoneSurface, on: Boolean) = SurfacesLink.shared.request(surface, on)
+    override fun switchCamera(to: CameraLens) = SurfacesLink.shared.request(to)
 
     override fun openBatterySettings() {
         if (!tryStart(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) openAppInfo()
+    }
+
+    override fun openMakersSaver() {
+        val pages = MakersSaver.of(this)?.intents(this).orEmpty()
+        if (pages.none(::tryStart)) openAppInfo()
+    }
+
+    override fun makersSaverDone() {
+        CompanionPrefs.setSaverDone(this)
+        refresh()
     }
 
     // MARK: Helpers
@@ -414,9 +466,15 @@ class MainActivity : ComponentActivity(), CompanionActions {
     }
 
     private fun openAllFilesAccess() {
-        // Android 10 has no All Files Access page; App info is the honest destination.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            openAppInfo()
+            if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+                openAppInfo()
+            } else {
+                permissionRouter.beforeLaunch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                requestStorage.launch(
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                )
+            }
             return
         }
         val perApp = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null))
@@ -436,6 +494,10 @@ class MainActivity : ComponentActivity(), CompanionActions {
     private fun tryStart(intent: Intent): Boolean = runCatching { startActivity(intent) }.isSuccess
 
     private companion object {
+        /** [CompanionStatus.inputTried]; kept while the app runs, also when Android makes this activity anew. */
+        @Volatile
+        var inputTried = false
+
         const val FALLBACK_REFRESH_MS = 5_000L
     }
 }

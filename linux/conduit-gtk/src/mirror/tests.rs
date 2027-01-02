@@ -6,6 +6,7 @@ use crate::video;
 use conduit_mirror::testing::{FakeConfig, FakePhone};
 use conduit_mirror::{AudioChoice, NewDisplay, VideoCodec, VideoSource};
 use conduit_scrcpy::config::RotationLock;
+use conduit_scrcpy::front::PhoneFront;
 use conduit_scrcpy::shell::{self, ShellCommand};
 use crate::mirror::double_tap::{self, DoubleTap, Phone as _};
 use std::future::Future;
@@ -204,7 +205,7 @@ impl Env for World {
     fn notice(&self, text: &str) {
         self.notices.borrow_mut().push(text.to_owned());
     }
-    fn remember_dark(&self, dark: bool) {
+    fn remember_dark(&self, _: &Serial, dark: bool) {
         self.panel.dark.set(dark);
     }
     fn left_dark(&self) -> Option<Serial> {
@@ -234,6 +235,13 @@ impl Env for World {
 struct Home {
     /// What the watcher's lines go to, while one runs.
     hear: RefCell<Option<double_tap::Hear>>,
+    /// The same for the one that tells what the phone shows.
+    front: RefCell<Option<double_tap::Hear>>,
+    /// It has vivo's setting.
+    vivo: Cell<bool>,
+    /// It asks for a PIN once it is locked.
+    pin: Cell<bool>,
+    dismissed: Cell<u32>,
     record: RefCell<Vec<String>>,
     /// An app is in front.
     in_app: Cell<bool>,
@@ -255,8 +263,15 @@ impl double_tap::Phone for Home {
         let answer = if c == shell::home_in_front() {
             self.checks.set(self.checks.get() + 1);
             if self.in_app.get() { "" } else { "HOME" }
-        } else {
+        } else if c == shell::undo_home_lock() {
+            if self.pin.get() { "" } else { "OPEN\n" }
+        } else if c == shell::dismiss_lock_screen() {
+            self.dismissed.set(self.dismissed.get() + 1);
+            ""
+        } else if self.vivo.get() {
             "ABC123\n1\n"
+        } else {
+            "ABC123\nnull\n"
         };
         Box::pin(async move {
             pause(20).await;
@@ -266,9 +281,13 @@ impl double_tap::Phone for Home {
     fn open(
         &self,
         _: &Serial,
-        _: ShellCommand,
+        c: ShellCommand,
         hear: double_tap::Hear,
     ) -> LocalFuture<'static, Option<Rc<dyn double_tap::Watcher>>> {
+        if c == shell::watch_front() {
+            *self.front.borrow_mut() = Some(Rc::clone(&hear));
+            return Box::pin(async move { Some(Rc::new(HomeWatcher(hear)) as Rc<dyn double_tap::Watcher>) });
+        }
         *self.hear.borrow_mut() = Some(Rc::clone(&hear));
         let first = Rc::clone(&hear);
         after(Duration::ZERO, move || first(Some("HELD".into())));
@@ -289,6 +308,10 @@ impl double_tap::Phone for Home {
 }
 
 impl Home {
+    fn shows(&self, line: &str) {
+        let front = self.front.borrow().clone().expect("a watcher runs");
+        front(Some(line.to_owned()));
+    }
     fn says(&self, line: &str) {
         let hear = self.hear.borrow().clone().expect("a watcher runs");
         hear(Some(line.to_owned()));
@@ -703,7 +726,7 @@ fn an_unknown_scrcpy_opens_its_own_window_and_says_why() {
         s.c.start(StageMode::Screen);
         s.phase("elsewhere", |p| matches!(p, Phase::Elsewhere(_))).await;
         let Phase::Elsewhere(text) = s.c.phase() else { return };
-        assert!(text.contains("scrcpy window") && text.len() > "The phone is open in a scrcpy window.".len());
+        assert!(text.contains("separate window") && text.len() > "The phone is open in a separate window.".len());
         assert!(s.c.screen_running());
         // The user closes that window.
         s.world.external.set(false);
@@ -711,7 +734,7 @@ fn an_unknown_scrcpy_opens_its_own_window_and_says_why() {
         assert_eq!(s.c.phase(), Phase::Idle);
         s.world.prefers_external.set(true);
         s.c.start(StageMode::Screen);
-        assert_eq!(s.c.phase(), Phase::Elsewhere("The phone is open in a scrcpy window.".into()));
+        assert_eq!(s.c.phase(), Phase::Elsewhere("The phone is open in a separate window.".into()));
         s.c.stop();
         assert!(!s.world.external.get());
     });
@@ -1249,6 +1272,7 @@ fn closing_the_app_lights_a_dark_panel_first() {
 
 async fn at_home(s: &Setup) -> (Rc<Home>, Rc<DoubleTap>) {
     let home = Rc::new(Home::default());
+    home.vivo.set(true);
     let d = DoubleTap::new(Rc::clone(s.c.panel()), Rc::clone(s.c.session()), home.clone());
     s.c.start(StageMode::Screen);
     s.live_over(RouteKind::Usb).await;
@@ -1300,5 +1324,104 @@ fn a_display_that_is_off_by_command_is_not_touched() {
         assert_eq!(d.close().map(|p| p.as_str().to_owned()).as_deref(), Some("FAKE0001"));
         home.says("TAP2");
         assert!(!s.c.panel().is_off() && d.close().is_none());
+    });
+}
+
+/// Every other brand: nothing to hold, but the phone says when its home screen is in front.
+async fn at_any_home(s: &Setup) -> (Rc<Home>, Rc<DoubleTap>, Rc<RefCell<Vec<String>>>) {
+    let home = Rc::new(Home::default());
+    let d = DoubleTap::new(Rc::clone(s.c.panel()), Rc::clone(s.c.session()), home.clone());
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let t = Rc::clone(&told);
+    d.set_say(move |text| t.borrow_mut().push(text.to_owned()));
+    s.c.start(StageMode::Screen);
+    s.live_over(RouteKind::Usb).await;
+    until("watched", || home.front.borrow().is_some()).await;
+    pause(50).await;
+    (home, d, told)
+}
+
+#[test]
+fn a_double_click_at_home_switches_the_panel_of_every_phone() {
+    run(one(), |s| async move {
+        let (home, d, told) = at_any_home(&s).await;
+        // Not known yet: the launcher got both clicks and may be locking the phone.
+        assert_eq!(d.front(), None);
+        d.double_clicked();
+        pause(80).await;
+        assert!(!s.c.panel().is_off() && home.checks.get() == 0);
+        home.shows("HOME");
+        assert_eq!(d.front(), Some(PhoneFront::Home));
+        d.double_clicked();
+        until("dark", || s.outcomes() == [Outcome::TurnedOff]).await;
+        d.double_clicked();
+        until("lit", || !s.world.panel.dark.get()).await;
+        assert!(home.load().is_empty() && told.borrow().is_empty());
+        // The view ends: what the phone shows is not known any more.
+        s.c.stop();
+        until("over", || d.front().is_none()).await;
+    });
+}
+
+#[test]
+fn a_lock_by_the_home_screen_is_undone_or_explained_once() {
+    run(one(), |s| async move {
+        let (home, d, told) = at_any_home(&s).await;
+        home.shows("HOME");
+        home.shows("SLEPT");
+        until("dark instead", || s.outcomes() == [Outcome::TurnedOff]).await;
+        home.shows("HOME");
+        // Again on the dark glass: it is to be lit, and waking did that.
+        home.shows("SLEPT");
+        until("lit", || !s.c.panel().is_off()).await;
+        assert!(told.borrow().is_empty());
+        home.pin.set(true);
+        for _ in 0..2 {
+            home.shows("HOME");
+            home.shows("SLEPT");
+            let n = told.borrow().len();
+            until("told", || told.borrow().len() > n).await;
+        }
+        assert!(!s.c.panel().is_off());
+        assert_eq!(*told.borrow(), [conduit_scrcpy::front::LOCKED_AND_WHY, conduit_scrcpy::front::LOCKED]);
+        assert!(d.front().is_some_and(PhoneFront::is_asleep));
+    });
+}
+
+#[test]
+fn a_page_that_hides_itself_is_explained_once() {
+    run(one(), |s| async move {
+        let (home, d, told) = at_any_home(&s).await;
+        for _ in 0..2 {
+            home.shows("HIDDEN");
+            home.shows("AWAY");
+        }
+        assert_eq!(*told.borrow(), [conduit_scrcpy::front::HIDDEN]);
+        assert_eq!((d.front(), home.dismissed.get()), (Some(PhoneFront::Other), 0));
+    });
+}
+
+#[test]
+fn a_sleeping_phone_is_told_and_woken_by_a_click() {
+    run(one(), |s| async move {
+        let (home, d, told) = at_any_home(&s).await;
+        home.shows("HOME");
+        d.double_clicked();
+        until("dark", || s.outcomes() == [Outcome::TurnedOff]).await;
+        home.shows("ASLEEP");
+        assert_eq!(*told.borrow(), [conduit_scrcpy::front::ASLEEP]);
+        d.woke_phone();
+        assert_eq!(home.dismissed.get(), 1);
+        until("lit", || !s.c.panel().is_off()).await;
+        // It wants its PIN: said once, and again after the next click that wakes it.
+        for _ in 0..2 {
+            home.shows("LOCKED");
+            home.shows("AWAY");
+        }
+        assert_eq!((told.borrow().len(), home.dismissed.get()), (2, 2));
+        d.woke_phone();
+        home.shows("LOCKED");
+        use conduit_scrcpy::front::{ASLEEP, PIN};
+        assert_eq!(*told.borrow(), [ASLEEP, PIN, PIN]);
     });
 }

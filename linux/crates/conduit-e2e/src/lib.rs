@@ -12,12 +12,14 @@
 //! The mock keeps what the client sent in memory only so tests can compare it, and the test
 //! helpers compare without printing values.
 
+use conduit_protocol::calls::{CallCommand, CallControls, METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
 use conduit_protocol::device::{
     decode_clip_text, encode_clip_text, CallPhase, MediaAction, TelemetryPush, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_TEXT,
     METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP, METHOD_TELEMETRY_GET,
 };
 use conduit_protocol::notif::{
-    METHOD_NOTIF_ACTION, METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS,
+    METHOD_NOTIF_ACTION, METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_OPEN, METHOD_NOTIF_PICTURE,
+    METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS,
 };
 use conduit_protocol::rpc::{
     STATUS_BAD_REQUEST, STATUS_CONFLICT, STATUS_FORBIDDEN, STATUS_INSUFFICIENT_STORAGE, STATUS_INTERNAL,
@@ -31,6 +33,7 @@ use conduit_protocol::{
     TelemetrySnapshot, CAP_PLAYER, HEADER_LEN, METHOD_SYS_HELLO, METHOD_SYS_LAN,
 };
 use conduit_protocol::apps_camera::{encode_app_list, METHOD_APPS_LIST};
+use conduit_protocol::handoff::{decode_screenshot_watch, METHOD_HANDOFF_SET_SCREENSHOT_WATCH};
 use conduit_protocol::player::{METHOD_PLAYER_COMMAND, METHOD_PLAYER_GET};
 use conduit_vfs::memory::MemoryVfs;
 use conduit_vfs::{VfsBackend, VfsError};
@@ -66,6 +69,12 @@ pub struct PhoneState {
     pub apps: Option<Vec<AppEntry>>,
     pub lan: Option<LanStatus>,
     pub is_ringing: bool,
+    /// While a call is up; without one the phone answers like one from before call buttons.
+    pub call_controls: Option<CallControls>,
+    /// Every `call.command`, in order.
+    pub call_commands: Vec<CallCommand>,
+    /// Asked to tell of new photos and screenshots.
+    pub tells_pictures: bool,
     /// How long the phone takes for each piece of a file.
     pub read_delay: Duration,
     /// `(key, text)` of every `notif.reply`, in order.
@@ -74,6 +83,10 @@ pub struct PhoneState {
     pub actions: Vec<(String, u8)>,
     /// Keys of every `notif.dismiss`.
     pub dismissed: Vec<String>,
+    /// Keys of every `notif.open`.
+    pub opened: Vec<String>,
+    /// The picture every alert has (a PNG); none without one.
+    pub alert_picture: Option<Vec<u8>>,
     /// Every RPC method received, in order (method names only; never bodies).
     pub methods: Vec<String>,
 }
@@ -183,6 +196,14 @@ impl MockPhone {
         lock(&self.shared.state).methods.iter().filter(|m| m.as_str() == method).count()
     }
 
+    /// It leaves the phone, as when a call ends.
+    pub fn take_back_notification(&self, r: &NotificationRecord) {
+        lock(&self.shared.state).notifications.retain(|n| n.key != r.key);
+        if let Ok(p) = NotificationPushEvent::Removed(r.reference()).to_push() {
+            self.push(p);
+        }
+    }
+
     /// Posts a notification: stored (so later `notif.list` calls see it) and pushed as
     /// `notif.added` to every live session.
     pub fn post_notification(&self, r: NotificationRecord) {
@@ -207,6 +228,26 @@ impl MockPhone {
         lock(&self.shared.state).battery = Some(b);
         if let Ok(p) = TelemetryPush::Battery(b).to_push() {
             self.push(p);
+        }
+    }
+
+    /// A call came in here and was answered (`None`: it ended).
+    pub fn push_call(&self, controls: Option<CallControls>) {
+        lock(&self.shared.state).call_controls = controls.clone();
+        let phase = if controls.is_some() { CallPhase::OffHook } else { CallPhase::Idle };
+        let call = CallState {
+            supported: true,
+            permission_granted: true,
+            enabled: true,
+            can_control: true,
+            phase,
+            is_incoming: controls.is_some(),
+            since_ms: 0,
+        };
+        for p in std::iter::once(TelemetryPush::Call(call)).chain(controls.map(TelemetryPush::CallControls)) {
+            if let Ok(p) = p.to_push() {
+                self.push(p);
+            }
         }
     }
 
@@ -253,12 +294,24 @@ pub fn chat_notification(id: i32, title: &str, text: &str) -> NotificationRecord
         is_media: false,
         is_silent: false,
         is_alerting: true,
+        is_call: false,
         title: title.into(),
         text: text.into(),
         actions: vec![
             conduit_protocol::NotificationAction { index: 0, title: "Reply".into(), has_reply: true },
             conduit_protocol::NotificationAction { index: 1, title: "Mark as read".into(), has_reply: false },
         ],
+    }
+}
+
+/// The alert of the phone's own call app while `caller` rings.
+pub fn call_notification(caller: &str) -> NotificationRecord {
+    NotificationRecord {
+        package: "com.example.calls".into(),
+        app_label: "Phone".into(),
+        is_ongoing: true,
+        is_call: true,
+        ..chat_notification(900, caller, "Incoming call")
     }
 }
 
@@ -472,6 +525,20 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             st.actions.push((key, index));
             Vec::new()
         }
+        METHOD_NOTIF_OPEN | METHOD_NOTIF_PICTURE => {
+            let mut cur = b;
+            let key = take_string(&mut cur).ok_or(STATUS_BAD_REQUEST)?;
+            let mut st = lock(&shared.state);
+            if !st.notifications.iter().any(|n| n.key == key) {
+                return Err(STATUS_NOT_FOUND);
+            }
+            if req.method == METHOD_NOTIF_PICTURE {
+                st.alert_picture.clone().ok_or(STATUS_NOT_FOUND)?
+            } else {
+                st.opened.push(key);
+                Vec::new()
+            }
+        }
         METHOD_NOTIF_DISMISS => {
             let mut cur = b;
             let key = take_string(&mut cur).ok_or(STATUS_BAD_REQUEST)?;
@@ -510,6 +577,26 @@ async fn rpc(shared: &Shared, req: &RpcRequest, pushes: &mut Vec<Push>) -> Resul
             }
             .encode()
             .map_err(bad)?
+        }
+        METHOD_CALL_CONTROLS => lock(&shared.state).call_controls.as_ref().ok_or(STATUS_NOT_FOUND)?.encode(),
+        METHOD_CALL_COMMAND => {
+            let command = CallCommand::decode(b).map_err(bad)?;
+            let mut st = lock(&shared.state);
+            let c = st.call_controls.as_mut().ok_or(STATUS_CONFLICT)?;
+            match command {
+                CallCommand::Mute(on) if c.can_mute => c.is_muted = on,
+                CallCommand::Hold(on) if c.can_hold => c.is_on_hold = on,
+                CallCommand::Key(_) if c.can_keypad => {}
+                CallCommand::Route(to) if c.can_route && c.routes.contains(&to) => c.route = Some(to),
+                _ => return Err(STATUS_CONFLICT),
+            }
+            pushes.extend(TelemetryPush::CallControls(c.clone()).to_push());
+            st.call_commands.push(command);
+            Vec::new()
+        }
+        METHOD_HANDOFF_SET_SCREENSHOT_WATCH => {
+            lock(&shared.state).tells_pictures = decode_screenshot_watch(b).map_err(bad)?;
+            Vec::new()
         }
         METHOD_RING_START | METHOD_RING_STOP => {
             let is_ringing = req.method == METHOD_RING_START;

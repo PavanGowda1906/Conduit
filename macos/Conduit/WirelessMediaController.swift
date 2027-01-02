@@ -58,6 +58,10 @@ final class WirelessMediaController: ObservableObject {
     @Published var orientation: Orientation = .auto { didSet { if orientation != oldValue { scheduleUpdate() } } }
 
     var onChange: (() -> Void)?
+    /// The phone has a front and a back camera (`CameraController`).
+    var hasBothLenses: () -> Bool = { true }
+    /// ⌘V with a picture or file on the clipboard (`HandOverController`).
+    var onHandOver: ((HandOverSource) -> Void)?
 
     private let clipboard: ClipboardController
     private let decoder = VideoToolboxDecoder()
@@ -453,14 +457,14 @@ final class WirelessMediaController: ObservableObject {
         }
     }
 
-    /// Copies the current frame (upright) to the pasteboard and saves it to ~/Downloads/Conduit.
+    /// Copies the current frame (upright) to the pasteboard and saves it where the phone's files go.
     func snapshot() {
         guard let picture = lastPicture else { return setStatus("No frame yet") }
         Task { [weak self] in
             let png = await Task.detached(priority: .userInitiated) { Self.pngData(picture) }.value
             guard let self else { return }
             guard let png else { return self.setStatus("Could not capture the frame") }
-            _ = self.clipboard.copyImageToPasteboard(mime: "image/png", bytes: png)
+            _ = await self.clipboard.copyImageToPasteboard(png)
             if let url = Self.saveSnapshot(png) {
                 self.setStatus("Snapshot copied and saved as \(url.lastPathComponent)")
             } else {
@@ -483,9 +487,7 @@ final class WirelessMediaController: ObservableObject {
     }
 
     private static func saveSnapshot(_ png: Data) -> URL? {
-        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return nil }
-        let root = downloads.appendingPathComponent("Conduit", isDirectory: true)
-        guard (try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)) != nil else { return nil }
+        guard let root = PhoneDownloads.root() else { return nil }
         let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate, .withTime])
             .replacingOccurrences(of: ":", with: "")
         guard let url = HandoffDestination.unique(in: root, name: "Camera \(stamp).png", exists: {
@@ -540,6 +542,13 @@ final class WirelessMediaController: ObservableObject {
         pumpInput()
     }
 
+    /// Presses Paste on the phone, for what was put on its clipboard.
+    func pasteOnPhone() {
+        guard acceptsLiveInput else { return }
+        inputs.edit(.paste)
+        pumpInput()
+    }
+
     /// A key press from the viewer. Returns false when the Mac should handle it itself
     /// (Cmd+W, Cmd+Q, or no typing on this phone).
     @discardableResult
@@ -562,8 +571,11 @@ final class WirelessMediaController: ObservableObject {
         case .edit(let e): inputs.edit(e)
         case .pasteFromMac:
             // The user pasted into the phone on purpose: the Mac's clipboard text goes in as
-            // typed text (never logged). No text on the clipboard: the phone's own paste.
-            if let s = NSPasteboard.general.string(forType: .string), !s.isEmpty {
+            // typed text (never logged). A picture or file goes its own way. Nothing: the phone's own paste.
+            if let source = HandOverSource(.general) {
+                onHandOver?(source)
+                return true
+            } else if let s = NSPasteboard.general.string(forType: .string), !s.isEmpty {
                 inputs.text(String(s.prefix(Self.maxPasteCharacters)))
             } else {
                 inputs.edit(.paste)

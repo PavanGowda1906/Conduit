@@ -190,6 +190,7 @@ enum Msg {
     NoSound,
     Lights(Lights),
     Panel(bool),
+    InputRefused,
     Ended(EndReason),
 }
 
@@ -433,6 +434,10 @@ impl MirrorSink for EngineEnd {
 
     fn panel(&self, on: bool) {
         self.feed.report(Msg::Panel(on));
+    }
+
+    fn input_refused(&self) {
+        self.feed.report(Msg::InputRefused);
     }
 
     fn ended(&self, reason: EndReason) {
@@ -793,11 +798,25 @@ impl Session {
         self.own_sound.set(false);
         self.restarts.set(0);
         self.fresh(None);
-        if let Some(why) = self.host.blocker() {
+        if let Some(why) = self.host.blocker().or_else(|| self.too_old()) {
             return self.end(Ended::Failed(why));
         }
         self.set_state(State::Starting);
         self.next_try();
+    }
+
+    /// What the phone's Android can't do.
+    fn too_old(&self) -> Option<String> {
+        use conduit_scrcpy::SessionKey;
+        let options = self.options.borrow();
+        let o = options.as_ref()?;
+        let (key, own) = match &o.source {
+            VideoSource::Camera(_) => (SessionKey::Camera, false),
+            VideoSource::NewDisplay(d) if d.flexible => (SessionKey::Screen, true),
+            VideoSource::NewDisplay(_) => (SessionKey::Desktop, true),
+            _ => return None,
+        };
+        conduit_scrcpy::needs::problem(&key, own, self.host.phone_sdk()).map(str::to_owned)
     }
 
     /// A flexible display has the size of its view, once that is known.
@@ -1271,6 +1290,7 @@ impl Session {
                 self.lights.set(Some(l));
                 self.emit();
             }
+            Msg::InputRefused => self.host.input_refused(),
             Msg::Panel(on) => {
                 // The log can be faster than the news of the connection.
                 let early = self.attempt.borrow_mut().as_mut().is_some_and(|a| {
@@ -1436,7 +1456,7 @@ impl Session {
 
     // ---- For `Surface` ---------------------------------------------------------------------------
 
-    pub(super) fn host(&self) -> &Rc<dyn Host> {
+    pub(crate) fn host(&self) -> &Rc<dyn Host> {
         &self.host
     }
 }

@@ -16,7 +16,12 @@ public struct PixelIcon: View {
         self.weight = weight
     }
 
+    /// Decoration: whatever an icon stands for is said by the name of its button or the text beside it.
     public var body: some View {
+        glyph.accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var glyph: some View {
         if let scalar = Self.codepoints[name],
            let font = PixelFonts.symbolFont(size: size, filled: isFilled, weight: weight) {
             Text(String(scalar))
@@ -238,6 +243,9 @@ public struct PixelIcon: View {
         // Camera recording (checked against the bundled font's glyph names).
         "fiber_manual_record": "\u{e061}",
         "mic_off": "\u{e02b}",
+        // A call (checked against the bundled font's glyph names).
+        "dialpad": "\u{e0bc}",
+        "headphones": "\u{f01f}",
         // App details (checked against the bundled font's glyph names).
         "push_pin": "\u{f10d}",
         "block": "\u{e14b}",
@@ -264,6 +272,8 @@ public struct PixelIcon: View {
         case "screen_share": return "rectangle.on.rectangle"
         case "desktop_windows": return "desktopcomputer"
         case "ring_volume": return "bell.badge"
+        case "dialpad": return "circle.grid.3x3.fill"
+        case "headphones": return "headphones"
         case "volume_up": return "speaker.wave.2.fill"
         case "volume_off": return "speaker.slash.fill"
         case "storage", "hard_drive": return "internaldrive"
@@ -389,6 +399,7 @@ public struct PixelIcon: View {
         case "volume_down": return "speaker.wave.1"
         case "push_pin": return filled ? "pin.fill" : "pin"
         case "block": return "nosign"
+        case "touch_app": return "hand.tap"
         case "cleaning_services": return "paintbrush"
         default: return "circle"
         }

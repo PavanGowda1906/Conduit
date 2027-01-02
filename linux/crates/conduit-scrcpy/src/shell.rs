@@ -13,17 +13,24 @@
 
 use conduit_adb::ShellLine;
 
+use crate::dial::PhoneNumber;
 use crate::names;
 use crate::system::{RingerMode, SystemToggle};
 use crate::tasks::{snapshot, DisplayWindowingMode, PixelRect};
 
 /// Apps page details sheet and App Windows: `dumpsys package`, sizes, force stop, clear cache.
 pub mod apps;
+pub mod call_handover;
 mod levels;
 mod double_tap;
+mod front;
+pub mod hand_over;
+pub mod phone_ready;
 pub mod phone_setup;
 mod screen;
-pub use double_tap::{give_back_double_tap, hold_double_tap, home_in_front, read_double_tap};
+pub mod stays_allowed;
+pub use double_tap::{give_back_double_tap, hold_double_tap, read_double_tap};
+pub use front::{dismiss_lock_screen, home_in_front, undo_home_lock, user_state, watch_front};
 pub use levels::{
     adaptive_brightness_get, adaptive_brightness_on, adaptive_was_on, brightness_get, set_brightness, set_media_volume, set_media_volume_legacy, MAX_BRIGHTNESS,
 };
@@ -67,7 +74,7 @@ impl ShellCommand {
         }
     }
 
-    fn raw(text: &'static str) -> ShellCommand {
+    pub(crate) fn raw(text: &'static str) -> ShellCommand {
         ShellCommand {
             tokens: vec![Token::Raw(text)],
         }
@@ -275,6 +282,13 @@ pub fn launch(
         "-n".into(),
         component_arg(component)?,
     ]))
+}
+
+/// Dials at once, also on a dark and locked phone: Android lets its shell call (tried on simulated phones, 9 to 17). It
+/// never calls an emergency number this way; at most the phone's dial pad opens with it.
+pub fn call(number: &PhoneNumber) -> ShellCommand {
+    let to = format!("tel:{}", number.dial());
+    ShellCommand::words(["cmd", "activity", "start-activity", "-a", "android.intent.action.CALL", "-d", &to])
 }
 
 /// Relaunching a task's launcher activity brings that task to the front.
@@ -644,36 +658,53 @@ pub fn input_state() -> ShellCommand {
 
 // MARK: Quick Settings
 
-/// One round trip: the six global settings, then location (`cmd location` is the real state).
+/// Commands differ between Android versions, and the phone knows its own best.
+macro_rules! by_sdk {
+    ($($line:expr),+) => { concat!("s=$(getprop ro.build.version.sdk); s=${s:-30}; ", $($line),+) };
+}
+
+/// One round trip: the six global settings, then location (`cmd location` is the real state; Android 11's only sets it).
 pub fn system_state_read() -> ShellCommand {
     ShellCommand::raw(concat!(
         "settings list global | grep -E '^(wifi_on|mobile_data|bluetooth_on|airplane_mode_on|mode_ringer|zen_mode)=';",
-        " echo location=$(cmd location is-location-enabled)"
+        " echo location=$(",
+        by_sdk!(
+            "if [ $s -ge 31 ]; then cmd location is-location-enabled;",
+            " elif [ $s -ge 29 ]; then case $(settings get secure location_mode) in (0) echo false;; (*) echo true;; esac;",
+            " else case $(settings get secure location_providers_allowed) in (*gps*|*network*) echo true;; (*) echo false;; esac; fi"
+        ),
+        ")"
     ))
 }
 
 pub fn system_set(toggle: SystemToggle, on: bool) -> ShellCommand {
+    let enable = if on { "enable" } else { "disable" };
     match toggle {
-        SystemToggle::Wifi => ShellCommand::words([
-            "cmd",
-            "wifi",
-            "set-wifi-enabled",
-            if on { "enabled" } else { "disabled" },
-        ]),
-        SystemToggle::MobileData => {
-            ShellCommand::words(["svc", "data", if on { "enable" } else { "disable" }])
+        // The shell may not use `cmd wifi` before Android 11.
+        SystemToggle::Wifi => ShellCommand::raw(if on {
+            by_sdk!("if [ $s -ge 30 ]; then cmd wifi set-wifi-enabled enabled; else svc wifi enable; fi")
+        } else {
+            by_sdk!("if [ $s -ge 30 ]; then cmd wifi set-wifi-enabled disabled; else svc wifi disable; fi")
+        }),
+        SystemToggle::MobileData => ShellCommand::words(["svc", "data", enable]),
+        // Android 12 has only `svc`, which says nothing; 11 refuses it to the shell. So this looks whether it changed.
+        SystemToggle::Bluetooth => {
+            macro_rules! bluetooth {
+                ($verb:literal, $is:literal) => {
+                    by_sdk!(
+                        "if [ $s -ge 33 ]; then cmd bluetooth_manager ",
+                        $verb,
+                        "; exit; fi; svc bluetooth ",
+                        $verb,
+                        " >/dev/null 2>&1; i=0; while [ $((i+=1)) -le 8 ]; do [ \"$(settings get global bluetooth_on)\" ",
+                        $is,
+                        " 0 ] && exit 0; sleep 0.3; done; echo 'No shell command implementation.'"
+                    )
+                };
+            }
+            ShellCommand::raw(if on { bluetooth!("enable", "!=") } else { bluetooth!("disable", "=") })
         }
-        SystemToggle::Bluetooth => ShellCommand::words([
-            "cmd",
-            "bluetooth_manager",
-            if on { "enable" } else { "disable" },
-        ]),
-        SystemToggle::Airplane => ShellCommand::words([
-            "cmd",
-            "connectivity",
-            "airplane-mode",
-            if on { "enable" } else { "disable" },
-        ]),
+        SystemToggle::Airplane => ShellCommand::words(["cmd", "connectivity", "airplane-mode", enable]),
         // Priority only (zen 1), like the phone's own DND tile.
         SystemToggle::DoNotDisturb => ShellCommand::words([
             "cmd",
@@ -681,17 +712,43 @@ pub fn system_set(toggle: SystemToggle, on: bool) -> ShellCommand {
             "set_dnd",
             if on { "priority" } else { "off" },
         ]),
-        SystemToggle::Location => ShellCommand::words([
-            "cmd",
-            "location",
-            "set-location-enabled",
-            if on { "true" } else { "false" },
-        ]),
+        SystemToggle::Location => ShellCommand::raw(if on {
+            by_sdk!(
+                "if [ $s -ge 30 ]; then cmd location set-location-enabled true;",
+                " elif [ $s = 29 ]; then settings put secure location_mode 3;",
+                " else settings put secure location_providers_allowed +gps;",
+                " settings put secure location_providers_allowed +network; fi"
+            )
+        } else {
+            by_sdk!(
+                "if [ $s -ge 30 ]; then cmd location set-location-enabled false;",
+                " elif [ $s = 29 ]; then settings put secure location_mode 0;",
+                " else settings put secure location_providers_allowed -gps;",
+                " settings put secure location_providers_allowed -network; fi"
+            )
+        }),
     }
 }
 
+/// Android 13 and 14 take the command, say nothing and do nothing. Then this answers as 12 does by itself.
 pub fn set_ringer(mode: RingerMode) -> ShellCommand {
-    ShellCommand::words(["cmd", "audio", "set-ringer-mode", mode.shell_name()])
+    macro_rules! ringer {
+        ($name:literal, $value:literal) => {
+            by_sdk!(
+                "cmd audio set-ringer-mode ",
+                $name,
+                "; [ $s -ge 35 ] && exit 0; i=0; while [ $((i+=1)) -le 6 ]; do",
+                " [ \"$(settings get global mode_ringer)\" = ",
+                $value,
+                " ] && exit 0; sleep 0.2; done; echo 'No shell command implementation.'"
+            )
+        };
+    }
+    ShellCommand::raw(match mode {
+        RingerMode::Silent => ringer!("SILENT", "0"),
+        RingerMode::Vibrate => ringer!("VIBRATE", "1"),
+        RingerMode::Normal => ringer!("NORMAL", "2"),
+    })
 }
 
 // MARK: Apps tab
@@ -783,8 +840,18 @@ pub fn refusal(output: &str) -> Option<&str> {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .find(|l| {
-            l.starts_with("Error") || l.contains("Exception") || l.starts_with("Unknown command")
+            l.starts_with("Error") || l.contains("Exception") || l.starts_with("Security exception") || is_unknown(l)
         })
+}
+
+/// The phone's shell does not know the command at all (an older Android release).
+pub fn is_unknown(line: &str) -> bool {
+    ["Unknown command", "No shell command implementation", "cmd: Can't find service"].iter().any(|w| line.starts_with(w))
+}
+
+/// No app on the phone does such a thing.
+pub fn is_unresolved(line: &str) -> bool {
+    line.contains("unable to resolve Intent")
 }
 
 // MARK: Apps tab: package manager
@@ -892,8 +959,13 @@ mod tests {
             focus_launcher("com.a.b/.Main", 2).map(|c| c.render()),
             Ok("cmd activity start-activity --display 2 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.a.b/.Main".into())
         );
-        assert!(launch("com.a.b/.Main$X", 1, DisplayWindowingMode::Freeform).is_err());
+        for bad in ["com.a.b/.Main$(reboot)", "com.a.b/.Main;reboot", "com.a.b/.Main'"] {
+            assert!(launch(bad, 1, DisplayWindowingMode::Freeform).is_err(), "{bad}");
+        }
         assert!(focus("com.a.b/.Main", u32::MAX).is_err());
+        // A page of Settings that an app opened.
+        let page = "com.android.settings/com.android.settings.Settings$WifiSettingsActivity";
+        assert!(focus(page, 2).unwrap().render().ends_with(&format!(" -n '{page}'")), "the phone's shell must not expand it");
         assert_eq!(
             launch_with_bounds("com.a.b", 3, Some(&rect(10, 20, 300, 400))).map(|c| c.render()),
             Ok("cmd activity start-activity --display 3 -n com.conduit.companion/.DesktopLaunchActivity --es conduit.package com.a.b --ei conduit.left 10 --ei conduit.top 20 --ei conduit.right 300 --ei conduit.bottom 400".into())
@@ -999,10 +1071,7 @@ mod tests {
             system_set(SystemToggle::DoNotDisturb, true).render(),
             "cmd notification set_dnd priority"
         );
-        assert_eq!(
-            set_ringer(RingerMode::Vibrate).render(),
-            "cmd audio set-ringer-mode VIBRATE"
-        );
+        assert!(set_ringer(RingerMode::Vibrate).render().contains(" cmd audio set-ringer-mode VIBRATE; "));
         assert_eq!(
             GlobalSetting::from_key("enable_freeform_support"),
             Some(GlobalSetting::EnableFreeformSupport)
@@ -1042,6 +1111,71 @@ mod tests {
         assert_eq!(install_failure_reason("Success"), None);
     }
 
+    /// Runs a line where every phone command only says what it was asked.
+    fn on_sdk(sdk: &str, setting: &str, command: ShellCommand) -> String {
+        let script = format!(
+            "getprop() {{ echo '{sdk}'; }}; cmd() {{ echo cmd \"$@\"; }}; svc() {{ echo svc \"$@\"; }}\n\
+             settings() {{ case $1 in get) echo '{setting}';; put) echo put $3 $4;; esac; }}\n{}",
+            command.render()
+        );
+        let out = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().replace('\n', "; ")
+    }
+
+    #[test]
+    fn quick_settings_fit_the_phones_android() {
+        use SystemToggle as T;
+        for (sdk, toggle, on, asks) in [
+            ("36", T::Wifi, true, "cmd wifi set-wifi-enabled enabled"),
+            ("30", T::Wifi, false, "cmd wifi set-wifi-enabled disabled"),
+            ("29", T::Wifi, false, "svc wifi disable"),
+            ("", T::Wifi, true, "cmd wifi set-wifi-enabled enabled"),
+            ("30", T::Location, true, "cmd location set-location-enabled true"),
+            ("29", T::Location, false, "put location_mode 0"),
+            ("28", T::Location, false, "put location_providers_allowed -gps; put location_providers_allowed -network"),
+        ] {
+            assert_eq!(on_sdk(sdk, "", system_set(toggle, on)), asks, "{sdk}");
+        }
+        for (sdk, setting, says) in [
+            ("36", "0", "location=cmd location is-location-enabled"),
+            ("30", "0", "location=false"),
+            ("30", "3", "location=true"),
+            ("29", "0", "location=false"),
+            ("29", "3", "location=true"),
+            ("28", "gps,network", "location=true"),
+            ("28", "", "location=false"),
+        ] {
+            assert_eq!(on_sdk(sdk, setting, system_state_read()), says, "{sdk} {setting}");
+        }
+    }
+
+    /// Android 12 has only the silent `svc`, and 11 refuses it.
+    #[test]
+    fn bluetooth_that_does_not_follow_is_told_apart() {
+        let says = |sdk, setting, on| on_sdk(sdk, setting, system_set(SystemToggle::Bluetooth, on));
+        assert_eq!(says("33", "1", false), "cmd bluetooth_manager disable");
+        assert_eq!(says("31", "0", false), "");
+        assert_eq!(says("31", "1", true), "");
+        assert_eq!(says("30", "1", false), "No shell command implementation.");
+    }
+
+    /// Android 13 and 14 say nothing and stay loud.
+    #[test]
+    fn a_ringer_that_does_not_follow_is_told_apart() {
+        let says = |sdk, ringer| on_sdk(sdk, ringer, set_ringer(RingerMode::Silent));
+        assert_eq!(says("36", "2"), "cmd audio set-ringer-mode SILENT");
+        assert_eq!(says("33", "0"), "cmd audio set-ringer-mode SILENT");
+        assert_eq!(says("34", "2"), "cmd audio set-ringer-mode SILENT; No shell command implementation.");
+    }
+
+    #[test]
+    fn a_call_carries_nothing_but_digits() {
+        let number = PhoneNumber::parse("+1 (212) 555-0100").expect("a number");
+        assert_eq!(call(&number).render(), "cmd activity start-activity -a android.intent.action.CALL -d tel:+12125550100");
+        assert!(is_unresolved("Error: Activity not started, unable to resolve Intent { act=android.intent.action.CALL }"));
+    }
+
     #[test]
     fn refusals() {
         assert_eq!(refusal("ok\nError: bad\n"), Some("Error: bad"));
@@ -1050,6 +1184,11 @@ mod tests {
             Some("java.lang.SecurityException: no")
         );
         assert_eq!(refusal("  Unknown command: x"), Some("Unknown command: x"));
+        // Android 9 to 11, as they said it.
+        for line in ["No shell command implementation.", "cmd: Can't find service: bluetooth_manager"] {
+            assert!(refusal(line).is_some_and(is_unknown), "{line}");
+        }
+        assert!(refusal("Security exception: Uid 2000 does not have access to wifi commands").is_some_and(|l| !is_unknown(l)));
         assert_eq!(refusal("all good"), None);
     }
 

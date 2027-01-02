@@ -5,7 +5,7 @@ use crate::features::policy;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// One transfer as the core lists it. Its name only, no content.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Snapshot {
     pub id: u64,
     pub name: String,
@@ -13,12 +13,14 @@ pub struct Snapshot {
     pub incoming: bool,
     pub total: u64,
     pub done: u64,
+    /// The link is away; it goes on when the phone is back.
+    pub waiting: bool,
 }
 
 impl Snapshot {
-    /// 0 to 1; an empty file is complete.
+    /// 0 to 1; an empty file is complete. One that waits may not have told its size yet.
     pub fn fraction(&self) -> f64 {
-        if self.total == 0 { 1.0 } else { (self.done as f64 / self.total as f64).min(1.0) }
+        if self.total == 0 { f64::from(u8::from(!self.waiting)) } else { (self.done as f64 / self.total as f64).min(1.0) }
     }
 
     pub fn left(&self) -> u64 {
@@ -140,7 +142,7 @@ mod tests {
     use super::*;
 
     fn snap(id: u64, done: u64, total: u64) -> Snapshot {
-        Snapshot { id, name: format!("f{id}.bin"), incoming: true, total, done }
+        Snapshot { id, name: format!("f{id}.bin"), incoming: true, total, done, waiting: false }
     }
 
     #[test]

@@ -299,7 +299,7 @@ public struct RemotePcStatus: Equatable, Sendable {
 
     public static func build(allowed: Bool, controlling: Bool, canControl: Bool, canShow: Bool) -> RemotePcStatus {
         guard allowed else {
-            return RemotePcStatus(detail: "Remote control is off. On the Mac, open Conduit's Settings and turn on \"Allow this phone to control this Mac\".")
+            return RemotePcStatus(detail: "Remote control is off. On the Mac, open Conduit's Settings and turn on \"Let this phone control this Mac\".")
         }
         var s = RemotePcStatus(enabled: true, controlling: controlling, caps: 128, backend: "macOS")
         if canControl { s.caps |= 1 | 2 | 4 | 32 | 64 }
@@ -334,16 +334,22 @@ public enum RemotePcPicture {
     }
 }
 
-/// The phones (peer ids) that may control this Mac. None unless the user said so.
-public struct RemotePcAllowed: Equatable, Sendable {
+/// The phones (peer ids) a switch is on for: those that may control this Mac, those with a broken screen. None unless the
+/// user said so.
+public struct ChosenPhones: Equatable, Sendable {
     public private(set) var peers: [String]
     public init(_ peers: [String]) { self.peers = peers }
 
     public func contains(_ peer: String?) -> Bool { peer.map(peers.contains) ?? false }
 
-    public func setting(_ peer: String, _ on: Bool) -> RemotePcAllowed {
-        RemotePcAllowed(peers.filter { $0 != peer } + (on ? [peer] : []))
+    public func setting(_ peer: String, _ on: Bool) -> ChosenPhones {
+        ChosenPhones(peers.filter { $0 != peer } + (on ? [peer] : []))
     }
 
-    public func keeping(_ paired: [String]) -> RemotePcAllowed { RemotePcAllowed(peers.filter(paired.contains)) }
+    public func keeping(_ paired: [String]) -> ChosenPhones { ChosenPhones(peers.filter(paired.contains)) }
+
+    /// `old` was paired again and is `new` now.
+    public func moving(_ old: String, to new: String) -> ChosenPhones {
+        contains(old) ? setting(old, false).setting(new, true) : self
+    }
 }

@@ -19,7 +19,7 @@ final class RemotePcController: ObservableObject {
     @Published private(set) var canShow = false
     /// macOS was asked for Screen Recording since Conduit started: it may take effect only after a restart.
     @Published private(set) var askedToShow = false
-    @Published private var allowed: RemotePcAllowed
+    @Published private var allowed: ChosenPhones
 
     private static let log = Logger(subsystem: "com.conduit.mac", category: "remotePc")
 
@@ -47,7 +47,7 @@ final class RemotePcController: ObservableObject {
         self.peer = peer
         self.paired = paired
         self.phoneName = phoneName
-        allowed = RemotePcAllowed(UserDefaults.standard.stringArray(forKey: DefaultsKey.remotePcAllowed.rawValue) ?? [])
+        allowed = ChosenPhones(UserDefaults.standard.stringArray(forKey: DefaultsKey.remotePcAllowed.rawValue) ?? [])
         refreshPermissions()
     }
 

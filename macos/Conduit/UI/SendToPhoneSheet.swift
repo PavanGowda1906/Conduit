@@ -18,7 +18,7 @@ struct SendToPhoneSheet: View {
                         .foregroundStyle(palette.onPrimaryContainer)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Send to Phone")
+                    Text("Send to phone")
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
                     Text("Links open from a notification. Files land in Download/Conduit.")
@@ -41,7 +41,7 @@ struct SendToPhoneSheet: View {
             }
 
             HStack(spacing: 10) {
-                PixelPillButton("Choose File…", icon: "upload_file", role: .tonal, height: 38) { chooseFile() }
+                PixelPillButton("Choose File…", icon: "upload_file", role: .surface, height: 38) { chooseFile() }
                     .disabled(env.handoff.isSending)
                 Text("or drop a file on the Home screen")
                     .font(PixelTypography.labelMedium)

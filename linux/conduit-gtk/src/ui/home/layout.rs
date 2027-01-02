@@ -7,7 +7,7 @@ use crate::ui::now_playing::Style;
 pub enum Player {
     Top,
     Side,
-    /// Nothing playing: one slim row in the same place.
+    /// Nothing playing: nothing in that place, or one slim row while the phone's sound plays here.
     SlimTop,
     SlimSide,
 }

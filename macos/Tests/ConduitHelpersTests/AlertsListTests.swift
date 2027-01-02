@@ -184,6 +184,40 @@ import Testing
         #expect(shelf.earlier.entries.map(\.key) == ["chat"])
     }
 
+    /// "Clear all" can be undone: until then the phone's alerts are only out of sight.
+    @Test func whatIsBeingClearedIsOutOfSightAndCanComeBack() {
+        var shelf = AlertShelf<Alert>()
+        shelf.keep(Alert(key: "chat", postTimeMs: 1), hiding: true)
+        shelf.keep(Alert(key: "mail", postTimeMs: 1), hiding: true)
+        shelf.keep(Alert(key: "music", isOngoing: true), hiding: true)
+        shelf.startClearing()
+        #expect(shelf.shown.keys.sorted() == ["music"] && shelf.clearing == ["chat", "mail"])
+        #expect(shelf.active.count == 3 && shelf.earlier.entries.isEmpty)
+        shelf.bringBackAll()
+        #expect(shelf.shown.count == 3)
+    }
+
+    @Test func nothingIsClearedThatNobodyHasSeen() {
+        var shelf = AlertShelf<Alert>()
+        shelf.keep(Alert(key: "chat", postTimeMs: 1), hiding: true)
+        shelf.keep(Alert(key: "mail", postTimeMs: 1), hiding: true)
+        shelf.keep(Alert(key: "gone", postTimeMs: 1), hiding: true)
+        shelf.startClearing()
+        // The same list once more, a new message in the chat, another alert, and one that left by itself.
+        shelf.sync([Alert(key: "chat", postTimeMs: 1), Alert(key: "mail", postTimeMs: 1)], hiding: true, nowMs: 2)
+        #expect(shelf.clearing == ["chat", "mail"])
+        shelf.keep(Alert(key: "chat", postTimeMs: 3, text: "second"), hiding: true)
+        shelf.keep(Alert(key: "new", postTimeMs: 4), hiding: true)
+        #expect(shelf.clearing == ["mail"] && shelf.shown.keys.sorted() == ["chat", "new"])
+        // The phone said yes to one, and no to the other.
+        shelf.startClearing()
+        shelf.retire("mail", nowMs: 5)
+        shelf.bringBack("new")
+        #expect(shelf.clearing == ["chat"] && shelf.shown.keys.sorted() == ["new"])
+        shelf.drop("chat")
+        #expect(shelf.clearing.isEmpty)
+    }
+
     @Test func aFreshShelfHoldsNothingOfTheOldPhone() {
         var shelf = AlertShelf<Alert>()
         shelf.keep(Alert(key: "a"), hiding: true)
@@ -197,7 +231,7 @@ import Testing
 }
 
 @Suite struct AlertCountTests {
-    /// Home, the Alerts page and its bottom bar say the same thing in the same words.
+    /// Home, the Alerts page and its status line say the same thing in the same words.
     @Test func alertsAndQuietOnesAreCountedApart() {
         #expect(AlertsList.count(alerts: 0, quiet: 0) == "No alerts")
         #expect(AlertsList.count(alerts: 1, quiet: 0) == "1 alert")

@@ -17,27 +17,37 @@ struct WorkspaceView: View {
         _selection = State(initialValue: initialSection)
     }
 
+    /// Only the guide is of use until a phone is paired, whatever was open before.
+    private var isNew: Bool { env.homePage == .guide }
+
     var body: some View {
+        let section = isNew ? .home : selection
         ZStack(alignment: .bottom) {
             ZStack {
-                sectionContent(selection)
-                    .id(selection)
+                sectionContent(section)
+                    .id(section)
                     .transition(tabTransition)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            PixelFloatingNavPill(
-                selection: selection,
-                alertCount: env.notifications.alerting.count,
-                onSelect: select
-            )
-            .modifier(SolidSurfaces())
-            .padding(.bottom, 18)
+            if env.pairing.isPaired {
+                PixelFloatingNavPill(
+                    selection: section,
+                    alertCount: env.notifications.alerting.count,
+                    onSelect: select
+                )
+                .modifier(SolidSurfaces())
+                .padding(.horizontal, 12)
+                .padding(.bottom, 18)
+                .transition(PixelMotion.reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
 
             CommandBarHost(commands: env.commands)
         }
+        .animation(PixelMotion.defaultSpatial, value: env.pairing.isPaired)
+        .onChange(of: isNew) { if $0 { select(.home) } }
         .onAppear {
-            env.commands.sectionDidAppear(selection)
+            env.commands.sectionDidAppear(isNew ? .home : selection)
             // A Go menu shortcut that opened the window.
             if let section = env.commands.takePendingSection() { select(section) }
         }
@@ -82,7 +92,7 @@ struct WorkspaceView: View {
     }
 
     private func select(_ target: Section) {
-        guard target != selection else { return }
+        guard target != selection, !isNew || target == .home else { return }
         env.commands.sectionDidAppear(target)
         navDirection = target.order >= selection.order ? 1 : -1
         withAnimation(PixelMotion.slowSpatial) {
@@ -98,7 +108,7 @@ extension WorkspaceSection {
         case .files: return "folder"
         case .apps: return "apps"
         case .alerts: return "notifications"
-        case .mirror: return "photo_camera"
+        case .mirror: return "smartphone"
         case .activity: return "history"
         }
     }

@@ -9,10 +9,9 @@ import androidx.core.content.IntentCompat
 import java.io.IOException
 
 /**
- * Android Share Sheet target. Links and text go straight to the Mac. Files are copied into the
- * app's private staging area (so the share grant is not needed later), announced to the Mac with
- * `handoff.share`, and then pulled by the Mac over the encrypted tunnel. Nothing is sent when the
- * Mac is not connected, and nothing about the content is logged.
+ * Android Share Sheet target. Links and text go straight to the Mac. Files are sent
+ * by [ShareSender], which goes on after this screen is closed. Nothing is sent when the Mac is not
+ * connected, and nothing about the content is logged.
  */
 class ShareHandoffActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -23,31 +22,26 @@ class ShareHandoffActivity : AppCompatActivity() {
             return
         }
         if (!CompanionService.isClientConnected) {
-            toast(R.string.share_not_connected)
+            Toast.makeText(applicationContext, NotConnected.text(this), Toast.LENGTH_LONG).show()
             finish()
             return
         }
         val uris = streamUris(intent)
-        val textContent = if (uris.isEmpty()) {
-            // A sender controls the extras: a bad Parcelable must not crash the activity (F-17).
-            val raw = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
-            ShareIntentClassifier.classifyText(raw)
-                ?: run {
-                    toast(R.string.share_nothing)
-                    finish()
-                    return
-                }
-        } else {
-            null
+        if (uris.isNotEmpty()) {
+            ShareSender.sendAndClose(this, uris, R.string.share_sent)
+            return
         }
-        // Keep the activity alive until copying finishes: it holds the temporary read grants.
+        // A sender controls the extras: a bad Parcelable must not crash the activity (F-17).
+        val raw = runCatching { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() }.getOrNull()
+        val textContent = ShareIntentClassifier.classifyText(raw)
+            ?: run {
+                toast(R.string.share_nothing)
+                finish()
+                return
+            }
         Thread({
             val ok = try {
-                if (textContent != null) {
-                    sendText(textContent)
-                } else {
-                    ShareSender.sendFiles(this, uris)
-                }
+                sendText(textContent)
             } catch (_: IOException) {
                 false
             } catch (_: RuntimeException) {

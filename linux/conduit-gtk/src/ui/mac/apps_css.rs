@@ -4,7 +4,7 @@
 use adw::prelude::*;
 use std::cell::Cell;
 
-const SHEET: &str = r#"
+pub(super) const SHEET: &str = r#"
 /* ---- Apps ---- */
 listview.mac-app-list { background: none; color: @mac_ink; padding: 7px 24px 24px 24px; }
 listview.mac-app-list.narrow { padding: 7px 18px 24px 18px; }
@@ -51,7 +51,7 @@ dialog.mac-ask { font-family: "Inter Variable", "Inter", sans-serif; }
 dialog.mac-ask sheet, dialog.mac-ask floating-sheet > sheet { background-color: @mac_side; border-radius: 18px; }
 dialog.mac-ask .response-area > button, dialog.mac-ask .response-area button { min-height: 32px; padding: 0 14px; border: none; border-radius: 99px; background: none; background-color: @mac_ctl; box-shadow: none; color: @mac_ink; font-size: 13px; font-weight: 550; }
 dialog.mac-ask .response-area button.destructive, dialog.mac-ask .response-area button.destructive-action { background-color: #D9342B; color: white; }
-dialog.mac-ask .response-area button.suggested, dialog.mac-ask .response-area button.suggested-action { background-color: @mac_blue; color: white; }
+dialog.mac-ask .response-area button.suggested, dialog.mac-ask .response-area button.suggested-action { background-color: @mac_blue; color: @mac_on_blue; }
 
 /* ---- Clipboard ---- */
 .mac-clip { font-size: 15px; }

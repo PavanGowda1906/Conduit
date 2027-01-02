@@ -52,7 +52,7 @@ impl Open {
         popover.set_position(position);
         popover.set_has_arrow(false);
         popover.set_child(Some(&panel.root()));
-        popover.set_parent(anchor);
+        crate::ui::phonefs::hang(&popover, anchor, None);
         match position {
             gtk::PositionType::Top => popover.set_offset(0, -8),
             gtk::PositionType::Bottom => popover.set_offset(0, 8),
@@ -318,7 +318,7 @@ impl OptionRow {
 
 // ---- Connection -------------------------------------------------------------------------------
 
-/// The full view over Wi-Fi: on or off, arming, and when it turns itself off.
+/// The screen over Wi-Fi: on or off, and when it turns itself off.
 pub struct ConnectionPanel {
     root: gtk::Box,
     switch: gtk::Switch,
@@ -339,10 +339,10 @@ impl ConnectionPanel {
     pub fn new(m: &StageModel, a: &StageActions) -> ConnectionPanel {
         let root = column();
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let title = heading("Full view over Wi-Fi");
+        let title = heading("Screen over Wi-Fi");
         title.set_hexpand(true);
         let switch = pixel_switch();
-        set_accessible_label(&switch, "Full view over Wi-Fi", false);
+        set_accessible_label(&switch, "Screen over Wi-Fi", false);
         head.append(&title);
         head.append(&switch);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -362,7 +362,7 @@ impl ConnectionPanel {
         let arm = gtk::Button::with_label("");
         arm.add_css_class(own("cg-action", "mac-btn"));
         arm.add_css_class(own("cg-small", "primary"));
-        let disarm = gtk::Button::with_label("Disarm");
+        let disarm = gtk::Button::with_label("Pause");
         for c in if mac::enabled() { &["mac-btn"][..] } else { &["cg-action", "cg-glassy", "cg-small"][..] } {
             disarm.add_css_class(c);
         }
@@ -370,7 +370,7 @@ impl ConnectionPanel {
             b.set_margin_top(14);
             buttons.append(b);
         }
-        let idle_head = text("Turn off when idle", &["cg-label", "cg-ink-body"]);
+        let idle_head = text("Turn off when unused", &["cg-label", "cg-ink-body"]);
         idle_head.set_margin_top(18);
         let idle_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         idle_box.set_margin_top(8);
@@ -425,7 +425,7 @@ impl ConnectionPanel {
                 self.idle_box.remove(&w);
             }
             let f = Rc::clone(&self.edit);
-            let row = Choices::new(&c.idle_labels, "Turn off when idle", move |i| f(ConnectionEdit::Idle(i)));
+            let row = Choices::new(&c.idle_labels, "Turn off when unused", move |i| f(ConnectionEdit::Idle(i)));
             self.idle_box.append(&row.root);
             *idle = Some((c.idle_labels.clone(), row));
         }

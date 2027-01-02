@@ -1,13 +1,16 @@
 package com.conduit.companion
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.webkit.MimeTypeMap
 import android.system.ErrnoException
 import android.system.OsConstants
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -282,7 +285,8 @@ class AndroidVfsBackend(
         } catch (e: IOException) {
             if (errnoOf(e) != IoErrno.CrossDevice) throw e
         }
-        val sibling = File(target.parentFile, ".${target.name}.conduit-${s.id}.part")
+        // Without the file's own name: a long one would leave no room for the rest.
+        val sibling = File(target.parentFile, ".conduit-${s.id}-${System.nanoTime()}.part")
         try {
             FileChannel.open(s.tmp.toPath(), StandardOpenOption.READ).use { src ->
                 FileChannel.open(sibling.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { dst ->
@@ -489,22 +493,37 @@ class AndroidVfsBackend(
         }
 
         /** The one All Files Access predicate the backend and the UI share (Task 15). */
-        @SuppressLint("NewApi") // `allFilesAccess` asks only from Android 11 on
-        fun hasAllFilesAccess(): Boolean = allFilesAccess(Build.VERSION.SDK_INT) { Environment.isExternalStorageManager() }
+        @SuppressLint("NewApi") // `allFilesAccess` asks each only where Android has it
+        fun hasAllFilesAccess(context: Context): Boolean = allFilesAccess(
+            Build.VERSION.SDK_INT,
+            isExternalStorageManager = { Environment.isExternalStorageManager() },
+            isExternalStorageLegacy = { Environment.isExternalStorageLegacy() },
+            mayWrite = {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+            },
+        )
 
         /**
-         * Android 10 (API 29) has no All Files Access, and this app declares neither legacy
-         * storage nor WRITE_EXTERNAL_STORAGE, so the backend can never serve files there.
+         * All Files Access came with Android 11. Before it the storage permission opens the same files; Android 10
+         * can still keep an app in its own corner then, and says so.
          */
-        fun allFilesAccess(sdkInt: Int, isExternalStorageManager: () -> Boolean): Boolean =
-            sdkInt >= Build.VERSION_CODES.R && isExternalStorageManager()
+        fun allFilesAccess(
+            sdkInt: Int,
+            isExternalStorageManager: () -> Boolean,
+            isExternalStorageLegacy: () -> Boolean,
+            mayWrite: () -> Boolean,
+        ): Boolean = when {
+            sdkInt >= Build.VERSION_CODES.R -> isExternalStorageManager()
+            sdkInt == Build.VERSION_CODES.Q -> mayWrite() && isExternalStorageLegacy()
+            else -> mayWrite()
+        }
     }
 }
 
 private class AndroidPlatform(private val context: Context) : VfsPlatform {
     override val media: MediaSource = MediaStoreBridge(context)
 
-    override fun hasAllFilesAccess() = AndroidVfsBackend.hasAllFilesAccess()
+    override fun hasAllFilesAccess() = AndroidVfsBackend.hasAllFilesAccess(context)
 
     override fun mimeOf(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()

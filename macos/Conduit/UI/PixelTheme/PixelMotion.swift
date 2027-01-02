@@ -39,6 +39,11 @@ public enum PixelMotion {
         animation(reduceMotion ? token.criticallyDamped : token)
     }
 
+    /// Something small that appears in its place; only a fade with Reduce Motion on.
+    public static func pop(_ scale: CGFloat, anchor: UnitPoint = .center) -> AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: scale, anchor: anchor).combined(with: .opacity)
+    }
+
     public static func animation(_ token: MotionSpringToken) -> Animation {
         .interpolatingSpring(mass: token.mass, stiffness: token.stiffness, damping: token.damping)
     }

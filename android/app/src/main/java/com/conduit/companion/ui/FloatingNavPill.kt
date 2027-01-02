@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
@@ -85,7 +86,8 @@ private fun NavItem(item: Destination, active: Boolean, badge: Int, onClick: () 
             content = {
                 PixelMorphIcon(item.icon, filled = active, tint = { fg.value }, size = 22.dp)
                 PixelText(
-                    item.label, PixelType.labelLarge, { fg.value },
+                    // Four tabs have to stay on the screen: with large text the word grows only a little.
+                    item.label, PixelType.labelLarge.upTo(18.dp), { fg.value },
                     Modifier.graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) },
                     maxLines = 1,
                 )
@@ -115,8 +117,8 @@ private fun NavItem(item: Destination, active: Boolean, badge: Int, onClick: () 
             val height = constraints.maxHeight.takeIf { it != Constraints.Infinity } ?: icon.height
             layout(width, height) {
                 val x = pad.roundToInt()
-                icon.place(x, (height - icon.height) / 2)
-                label.place(x + icon.width + gap, (height - label.height) / 2)
+                icon.placeRelative(x, (height - icon.height) / 2)
+                label.placeRelative(x + icon.width + gap, (height - label.height) / 2)
             }
         }
         AnimatedVisibility(
@@ -141,39 +143,48 @@ private fun NavItem(item: Destination, active: Boolean, badge: Int, onClick: () 
     }
 }
 
-/**
- * Compact twin of the Mac's companion status pill: connection dot + route. On narrow phones
- * ([showLabel] false) it is dot + icon only so it never crowds the nav pill.
- */
+/** Compact twin of the Mac's companion status pill: connection dot + route, where the window has room for it. */
 @Composable
-fun CompanionStatusPill(status: CompanionStatus, onClick: () -> Unit, modifier: Modifier = Modifier, showLabel: Boolean = true) {
+fun CompanionStatusPill(status: CompanionStatus, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val p = LocalPixelPalette.current
-    val (label, icon) = when (status.link) {
-        LinkState.ConnectedUsb -> "USB" to "usb"
-        LinkState.ConnectedWifi -> "Wi-Fi" to "wifi"
-        LinkState.ConnectedEthernet -> "Ethernet" to "hub"
-        LinkState.Waiting -> "Waiting" to "sync"
-        LinkState.Paused -> "Paused" to "pause"
-        LinkState.ServiceStopped -> "Off" to "power_settings_new"
+    val (label, icon) = when {
+        !status.paired -> "Pair" to "qr_code_scanner"
+        else -> when (status.link) {
+            LinkState.ConnectedUsb -> "Cable" to "usb"
+            LinkState.ConnectedWifi -> "Wi-Fi" to "wifi"
+            LinkState.ConnectedEthernet -> "Ethernet" to "hub"
+            LinkState.Waiting -> "Waiting" to "sync"
+            LinkState.Paused -> "Paused" to "pause"
+            LinkState.ServiceStopped -> "Off" to "power_settings_new"
+        }
     }
     val dot = when (status.link) {
-        LinkState.ConnectedUsb, LinkState.ConnectedWifi, LinkState.ConnectedEthernet -> p.primary
-        LinkState.Waiting -> p.primaryContainer
+        LinkState.ConnectedUsb, LinkState.ConnectedWifi, LinkState.ConnectedEthernet, LinkState.Waiting -> p.primary
         LinkState.Paused, LinkState.ServiceStopped -> p.outline
     }
     Row(
         modifier
             .height(60.dp)
             .pixelClickable(pressedScale = 0.94f, haptic = true, onClick = onClick)
+            .semantics { contentDescription = statusPillLabel(status) }
             .pixelFloatingCapsule()
-            .padding(start = 8.dp, end = if (showLabel) 16.dp else 14.dp),
+            .padding(start = 8.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        PulseDot(dot, pulsing = status.link == LinkState.Waiting, size = 8.dp)
+        PulseDot(dot, pulsing = status.paired && status.link == LinkState.Waiting, size = 8.dp)
         PixelMorphIcon(icon, filled = status.connected, tint = if (status.connected) p.primary else p.onSurfaceVariant, size = 20.dp)
-        if (showLabel) PixelText(label, PixelType.labelLarge, p.onSurface, maxLines = 1)
+        PixelText(label, PixelType.labelLarge, p.onSurface, Modifier.clearAndSetSemantics { }, maxLines = 1)
     }
+}
+
+/** The pill for a screen reader: how things stand, and what a tap does, which differs each time. */
+internal fun statusPillLabel(status: CompanionStatus): String = when (heroStage(status)) {
+    HeroStage.Unpaired -> "No computer paired. Opens the scanner"
+    HeroStage.Off -> "Conduit is off. Turns it on"
+    HeroStage.Paused, HeroStage.PausedForAWhile -> "Paused. Reconnects"
+    HeroStage.Waiting -> "Waiting for your computer. Opens Connect"
+    HeroStage.Connected -> "${linkLine(status)}. Opens Connect"
 }
 
 /** `surfaceContainerHigh` capsule with a 1dp `outlineVariant` stroke and a soft tonal shadow. */

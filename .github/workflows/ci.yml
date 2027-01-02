@@ -1,12 +1,14 @@
 # Continuous integration: the same gates CLAUDE.md requires before a change is "done".
 #   macos   : Rust workspace tests, rtt_probe example tests, Rust FFI (--dev), swift test, unsigned xcodebuild
 #   android : Gradle unit tests + debug APK
+#   windows-rust : conduit_host tests, host check for x86_64-pc-windows-msvc, then the whole windows/rust workspace (with conduit-cli)
+#   windows : flutter analyze, then windows/scripts/build-windows.ps1 -Zip (cargo test, flutter test, release build, zip)
 # No step talks to a phone; device probes stay local (see scripts/probes).
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows]
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +30,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -73,6 +77,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -91,4 +97,85 @@ jobs:
         with:
           name: android-test-reports
           path: android/app/build/reports/tests/
+          retention-days: 7
+
+  windows-rust:
+    name: Windows Rust
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: windows/rust
+
+      - name: Script self-test (paired-phone serial rules)
+        run: ./windows/scripts/phone-serial.ps1 -SelfTest
+
+      # Before the bridge, so a bridge that does not compile never hides a broken host crate.
+      - name: Host services tests
+        run: cargo test --manifest-path windows/rust/host/Cargo.toml --locked
+
+      - name: Host services check (MSVC target)
+        run: cargo check --manifest-path windows/rust/host/Cargo.toml --target x86_64-pc-windows-msvc --locked
+
+      - name: Bridge and host tests
+        run: cargo test --manifest-path windows/rust/Cargo.toml --workspace --locked
+
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: windows/rust
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Tests, scrcpy bundle, release build, portable zip
+        run: ./scripts/build-windows.ps1 -Zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app-ci
+          path: |
+            windows/build/dist/*.zip
+            windows/build/dist/SHA256SUMS.txt
           retention-days: 7

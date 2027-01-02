@@ -12,6 +12,8 @@ struct FilesBottomBar: View {
     @ObservedObject var jobs: FileJobs
     /// The list as shown.
     let files: [FileItem]
+    /// The phone has more of this kind than the list holds yet.
+    let hasMore: Bool
     let isBlurred: Bool
     let download: ([FileItem]) -> Void
     let delete: ([FileItem]) -> Void
@@ -47,6 +49,9 @@ struct FilesBottomBar: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .blur(radius: isBlurred && picked.count == 1 ? 6 : 0)
                 .padding(.trailing, 6)
+            if picked.count < files.count {
+                PixelPillButton(hasMore ? "Select all shown" : "Select all", role: .surface, height: 36) { selection.selectAll(files.map(\.path)) }
+            }
             PixelPillButton("Download", icon: "download", role: .surface, height: 36) { download(picked) }
             PixelPillButton("Delete", icon: "delete", role: .destructive, height: 36) { delete(picked) }
                 .disabled(!PhoneFiles.mayDelete(picked))
@@ -121,7 +126,7 @@ struct FileJobsPill: View {
             Button { isOpen.toggle() } label: {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Transferring…")
+                    Text(jobs.jobs.contains(where: \.isWaiting) ? "Waiting for the phone" : "Transferring…")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.primary)
                 }

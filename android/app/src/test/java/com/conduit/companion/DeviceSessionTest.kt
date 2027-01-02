@@ -45,6 +45,8 @@ class DeviceSessionTest {
         }
         override fun mediaControl(action: Int) { calls += "media:$action" }
         override fun callControl(action: Int) { throw DeviceException(409, "no ringing call") }
+        override fun callControls() = CallControls(canMute = true, isMuted = true)
+        override fun callCommand(command: CallCommand) { calls += "$command" }
         override fun ringStart(durationMs: Long): Long { calls += "ring:$durationMs"; return durationMs }
         override fun ringStop() { calls += "ring_stop" }
         var phoneTheme = PhoneTheme.UNAVAILABLE

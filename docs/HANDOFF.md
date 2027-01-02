@@ -23,6 +23,7 @@ the user are marked "(user-provided)". Device serials and personal network detai
 13. `.kiro` rule reconciliation
 14. Appendix: test-count history and result folders
 15. Linux port (architecture, commands, status by phase, gaps)
+16. Windows port (pointer)
 
 ---
 
@@ -222,7 +223,7 @@ Shell and state:
 
 ### 4.3 Android companion (`android/`)
 
-`app/build.gradle.kts`: namespace/applicationId `com.conduit.companion`, compileSdk 35, minSdk 29, targetSdk 35,
+`app/build.gradle.kts`: namespace/applicationId `com.conduit.companion`, compileSdk 35, minSdk 28, targetSdk 35,
 versionCode 1 / versionName 0.1.0, Java/JVM 17, Compose on. Build types: `debug`; `release`
 (`isMinifyEnabled = true`, `proguard-android-optimize.txt` + `proguard-rules.pro`, **no signingConfig**);
 `optimized` (`initWith(release)`, debug signing, `matchingFallbacks += release`). No `isShrinkResources`, no ABI
@@ -391,7 +392,8 @@ RPC: request `method:str | body` (stream_id = request id), response `status:u16 
 ### 6.3 RPC methods (55) and push topics (16)
 
 - `sys.hello`, `sys.lan`, `sys.permissions`
-- `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`
+- `notif.list`, `notif.reply`, `notif.action`, `notif.dismiss`, `notif.clear`, `notif.open` (a tap on the alert; 409 where Android would
+  drop it), `notif.picture` (the sender's picture, a PNG of 112 px, at most 96 KiB; 404 without one)
 - `vfs.list`, `vfs.stat`, `vfs.read`, `vfs.write_open`, `vfs.write_chunk`, `vfs.write_commit`,
   `vfs.write_abort`, `vfs.mkdir`, `vfs.rename`, `vfs.delete`, `vfs.storage_summary`, `media.query`,
   `media.thumb`, `vfs.search` (2026-12-06: bounded breadth-first name search under a root; reply has the
@@ -1001,6 +1003,7 @@ no `authRejected`. The phone was paired, Wireless Mode on, service foreground at
 | Piece | Where | What it does |
 |---|---|---|
 | Zero-click USB pairing ("trust this computer") | `conduit-transport/src/usb_pair.rs`, FFI `pair_over_usb`, `UsbPairing.kt`, `CompanionStateProvider` path `usb_pair`, `PairingSessionManager.startUsbPairing` | The adb-authorized cable is the trust step. Mac: `adb -s <serial> shell content query --uri content://com.conduit.companion.state/usb_pair` -> phone opens a one-shot 30 s loopback `PairingServer` (1 attempt) and answers `uri=conduit://pair?...` (or `error=off|paused|denied|busy`); Mac `adb -s <serial> forward tcp:0 tcp:<port>`, runs the normal pinned P-256 pairing through it (`pairing::pair_at`, the port is not in the transcript), removes the forward. Phone: caller must be UID 0/2000 (checked in code, plus the manifest's DUMP read permission); "turned off" and "paused" refuse; Wireless Mode on; revoke + rebind as F-10; "Paired over USB" notice. Token stays in `Zeroizing` buffers, never logged |
+| The same with a question first (Windows, 2027-01-02) | `HeldPairing.kt`, paths `usb_pair_held`, `usb_pair_confirm/<peer id>`, `usb_pair_discard/<peer id>`; PC: `windows/rust/host/src/usb_pair.rs` | The phone keeps the new pairing in memory (150 s) and saves it only after `usb_pair_confirm`; until then the computer has no access and the old pairing stays. `usb_pair` (Mac, Linux) works as before |
 | When it runs | `ConduitHelpers/AutoConnect.swift` `UsbAutoPairPolicy`, `AutoConnectController.swift` | Unpaired Mac + verified USB phone -> pair. An explicit Unpair is "Forget This Device": the phone on the cable is left alone until it is unplugged and plugged in again. Paired Mac whose key the phone rejects over USB (`AuthFailed` is a refusal in Auto, so it is never masked by the Wi-Fi fallback) -> re-pair. One success per plug, failures back off 5/20/60 s then stop until replug, phone refusals retry after 60 s, an old phone app (no `usb_pair` row) is not asked again that plug, a phone paired < 10 min ago is never re-paired (watcher hand-over). Off: Settings › Pair Automatically over USB |
 | USB watch before pairing | FFI `UsbPhoneWatcher` | Same `track-devices` + `pm path` resolution as the client's watcher, used only while no client exists; also sets `AdbTarget.shared.serial` so code pairing's `adb forward` has `-s`. `PairingController.runAdb` no longer runs plain `adb` when no serial is known (rule 2 gap closed for pairing; `PhoneAppLauncher` still open) |
 | Open at Login | `AutoConnectController` (`SMAppService.mainApp`), `LoginItemPolicy` | First launch of an installed copy (`/Applications`, `~/Applications`) registers once; afterwards only the user's choice counts (Settings › Open at Login, or System Settings). Builds staged by `run-macos.sh` never register |
@@ -1149,6 +1152,18 @@ let the old build re-arm in 12 s (searching 10:24:08, moved to 5555, bridge veri
 verified in 9.3 s; Disarm held for 50 s with no search; Arm over Wi-Fi -> bridge verified in 9.0 s; relaunch ->
 bridge verified with no search; Mirror started stock scrcpy on the bridge serial.
 
+Fix (2026-12-27): arm with no cable after a new pairing. Live failure: Unpair and pair again over Wi-Fi, Wireless
+debugging on and paired with this Mac, and nothing armed, with no log line. Two gates: Unpair forgets
+`armedSerialNo`, which every cable-free path asked for, and the phone switches Wireless scrcpy off with every new
+pairing (`revokeAdbBridge`), which only a plug-in switched on again. Now (user decision, 2026-12-27), with no
+serial known, `armNewPhoneOnOpenPort` first tries 5555 through the encrypted bridge and learns `ro.serialno`
+there (the tunnel is authenticated, so it is the paired phone's own adbd; the companion must be installed). If
+the port is closed, `AdbTlsLocator` takes the Wireless debugging service at the tunnel's own address, only when
+all entries there name one serial, and the bridge must confirm that serial or it is forgotten again
+(`serialUnconfirmed`). The phone's switch is turned on as on the cable; its kill switch (409) still refuses and
+is not asked again on that connection (`phoneSwitchRefused`). Linux finds such a phone through `adb devices`
+(`wifi_adb`) but still waits for the phone's switch (`away_from_the_cable` asks for `enabled`).
+
 ### 10.7f Anywhere link + no-adb mirror, overnight build (2026-12-13, uncommitted)
 
 Plan: `docs/design/2026-12-13-anywhere-link-plan.md` (research, Office Kit findings summary, phases, security
@@ -1295,7 +1310,7 @@ Follow-ups the same day:
 | Piece | Where | Live result |
 |---|---|---|
 | Mirror screen-off | `scripts/scrcpy-screen-power.patch` (SIGTTIN off / SIGTTOU on -> scrcpy `SET_DISPLAY_POWER`, SurfaceControl power mode); `ScrcpySessionManager.setPhonePanel` (only when the bundled binary contains the patch's marker string: an unpatched client would be *stopped* by SIGTTIN); `PhoneQuickActions` shortcut and the Mirror tab's switch apply live | Root cause measured: `cmd display power-off 0` stops display 0's composition on Android 16 (two swipes streamed 1.9 MB with the panel on, 2.4 KB off), so the old toggle froze the mirror. With the patch: panel dark (user confirmed), phone awake and unlocked, two swipes 1.7 MB. scrcpy restores the panel when it exits. PC Mode keeps `cmd display power-off` (its own virtual display keeps composing) |
-| One-click phone setup | `PhoneSetup` (Helpers, now 9 grants: + battery exemption, `TURN_SCREEN_ON`, Nearby devices, `WRITE_SECURE_SETTINGS`, and, consent-only, `PROJECT_MEDIA` + Conduit Input); `PhoneSetupController` + Settings "Set up your phone" card (checks over USB or the verified bridge, "Set up everything" grants and reads each back). The automatic post-USB-pairing run grants the non-sensitive six only | Card read 9/9 over the bridge; a reset `TURN_SCREEN_ON` was detected and re-granted (`9 of 9 in place`). Conduit Input was later found switched off on the phone (not by an app update: reinstall kept it; cause open) and the card restored it |
+| One-click phone setup | `PhoneSetup` (Helpers; which grants a phone gets depends on its Android and its maker, 10.7q; then 9: + battery exemption, `TURN_SCREEN_ON`, Nearby devices, `WRITE_SECURE_SETTINGS`, and, consent-only, `PROJECT_MEDIA` + Conduit Input); `PhoneSetupController` + Settings "Set up your phone" card (checks over USB or the verified bridge, "Set up everything" grants and reads each back). The automatic post-USB-pairing run grants the non-sensitive six only | Card read 9/9 over the bridge; a reset `TURN_SCREEN_ON` was detected and re-granted (`9 of 9 in place`). Conduit Input was later found switched off on the phone (not by an app update: reinstall kept it; cause open) and the card restored it |
 | Reverse-dial QR pairing (plan 1.3) | Rust `PairKnockKey`, `BleKeys::derive_for_pairing`, transport `ReverseDialer` (dialed streams join the listener's one serve loop), FFI `PairingSessionHandle.dial_phone`, `BleLink.for_pairing_uri`; Kotlin `ReversePairingListener` (knock first, guesses vs probes, LAN peers only), `ReversePairing` (pairing beacon, pauses the paired beacon), QR fallback on an unreachable Mac; Mac `BleLocator(pairingLink:)` during the QR, tries every Conduit GATT service | First live run: the Mac matched the pairing advert but read the *paired* beacon's GATT service (same UUID) -> fixed by pausing the paired beacon. Second run (forced with `settings put global conduit_pair_force_reverse 1`, cleared after): BLE find 21:58:47, sealed answer + dial + pairing 21:58:49, tunnel on the new key 21:58:50 |
 | Arm over Wi-Fi, open-port fallback | `WirelessScrcpyController.armOverWirelessDebugging`: when Wireless debugging is not found and the user pressed Arm, arm 5555 anyway and let the bridge connect verify `ro.serialno` (a failure disarms and says so) | After the re-pair (phone switch revoked) with the Mac behind the router (Bonjour cannot see the phone's Wireless debugging): bridge verified 0.3 s after the click |
 
@@ -1351,7 +1366,11 @@ held for 0.4 s lights it (`PhoneShellCommand.lightScreen`). **Never send `cmd di
 deadlocks in vivo's display code and the watchdog restarts Android's system process. Send every wake, relight and
 display power command through `PhoneScreenPower`. This supersedes 10.7h's "scrcpy restores the panel when it exits".
 
-### 10.7k Double-tap while mirroring darkens only the panel (2026-12-24)
+### 10.7k Double-tap while mirroring darkens only the panel (2026-12-24, every phone since 2026-12-28)
+
+**Every phone:** a script on the phone says whether its home screen is in front (`PhoneFront.swift`, `front.rs`);
+only then the picture keeps the second click (`scripts/scrcpy-home-click.patch`, `embed/double_click.rs`). A lock from the glass is
+undone if no PIN is asked for. Section 1e of the plan below has the table and what was seen. On top of that, for vivo:
 
 vivo's double-tap on the home screen locks the phone and freezes the mirror. While the Mirror runs, Conduit holds that setting
 (`vivo_dblclick_to_off_screen`) off and switches only the panel instead, on the glass and in the mirror. A script on the phone
@@ -1531,8 +1550,8 @@ New on the Mac:
   wallpaper and remembers one look for one display id, so a look for a display that does not exist brings its first
   picture back. The groups go by words in the app's name, the same list as in the Linux app (`desktop_model.rs`): change
   both. No icons on the desktop and no Game Mode there, see the plan's table for why.
-- **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. It stays until the ringing
-  ends or the user closes it (`CallToastController.swift`), and never says who calls: the phone does not share that.
+- **Calls**: a panel with Answer and Decline while the phone rings, also with the window closed. After the answer it stays with the
+  clock and the call's buttons until the call ends or the user closes it (`CallToastController.swift`, 10.7v), and says who calls (10.7u).
 - **PC Mode's Quick Settings**: sliders for media volume and brightness (`PcModeLevelController.swift`, shared with the
   level bars). Wi-Fi and Airplane mode are refused while the Mac is on the phone's hotspot.
 - **Files**: the media tabs load on while scrolling, and the phone comes back in Finder after a dropped connection
@@ -1609,6 +1628,10 @@ while it runs, the true mouse. `release.yml` checks that all of them are there. 
   Tried in PC Mode on the V2437 (2026-12-26): selecting text, and letting go beside the picture. Not yet, each fixed after a review: Shift+right-click with
   Shift let go first; a click on the black bars in full screen; Flex Display with a rotation lock (stays touch); the switch off and on after
   the helper was lost; no message about the mouse when only the cable was pulled.
+  2026-12-27: the V2437 refused every event of the helper (run by hand on its own screen it ended with 5), because the
+  pointer had no id: a new `PointerProperties` has -1. `Main.java` sets 0 now, and dragging
+  selects text in the Mirror and in PC Mode (tried on the Mac; Linux has the same jar, not tried yet). The helper's
+  exit codes are in `Main.java`: 2 could not start, 3 a wrong record, 4 the display is gone, 5 the phone refused.
 
 **The released Mac app has that scrcpy inside.** `scripts/build-scrcpy.sh --standalone` links SDL, FFmpeg (LGPL), dav1d
 and libusb statically with scrcpy's own dependency scripts (sources pinned by SHA-256) and fails if the result needs a
@@ -1618,8 +1641,381 @@ library outside macOS. `release.yml` builds it on an Apple silicon and on an Int
 **PC Mode's shortcuts on Linux** go through `pcmode/keys.rs::meaning`: first the user's own from Settings, then the fixed
 table. The window has to do that itself, as it holds off the desktop's shortcuts, and with them the portal's.
 
+### 10.7p Onboarding (2026-12-27)
+
+Goal: from the download to a paired phone with one click, on the Mac and on Linux. Measured with a Samsung J6 (Android 11) that
+had no Conduit: one click, installed, paired and connected a few seconds later, 5 of 5 automatic grants in place. The Linux guide
+was clicked through on Fedora 44 (ARM) with a pretend adb, `linux/scripts/pretend-phone/run.sh
+linux/scripts/pretend-phone/guide.py` (21 checks, Home only: its copy in Settings was not looked at); all packages were built by a trial run
+of `release.yml` that published nothing, and none was installed on a real x86-64 PC yet. **A POCO M3
+(Android 12, MIUI 14) without Conduit was set up from Fedora by hand: one click, connected 14 s later, 6 of 7 grants.**
+What that run found: Android's `content` tool takes 2.6 to 5.2 s on that phone and was cut off after 5 (now
+`hooks.rs` `ASK_COMPANION`, 12 s), and a phone that was just paired refuses for a moment, which Linux called "isn't
+running on the phone" (now `StateData::just_paired`).
+A second run on that phone started with USB debugging off and the computer not allowed: 114 s from the first window to
+everything ready, most of it finding the switch, about 12 s from the click on Install to connected. Xiaomi's two extra
+switches were on; a Xiaomi phone with them off was never tried. What that run found: nobody had asked for the camera, which
+is now the grant `camera`, with a question of its own on the card.
+
+| Part | Where | How |
+|---|---|---|
+| Guide on Home until a phone is paired | `ConduitHelpers/FirstSteps.swift` (pure: three steps, exactly one is "now"), `UI/Home/FirstStepsView.swift`, `FirstStepsController.swift` | Replaces the dashboard and the Pair/Connect buttons. The Workspace opens by itself on a start by hand while nothing is paired, never at login (`AppDelegate.connectIfPaired`) |
+| What the plugged-in phone still needs | `usb_watch.rs` `NewPhone` / `new_phone`, FFI `NewUsbPhone`, `UsbPhoneWatcher.subscribe_new_phone` | Beside `UsbPresence`, which stays the only judge of which phone is *the* phone. "Not installed" only when `pm path` ends with 1 and says nothing; an error or no answer is "checking" |
+| Brand's own way to USB debugging | `ConduitHelpers/PhoneMaker.swift`, `UsbMakerWatch` | USB vendor number from IOKit, read only while the guide is on screen. A hint: some makers also sell drives |
+| One-click install | `FirstStepsController.installApp` | Rule 2's exception. Asks `adb devices -l` again right before; `install --streaming -r`; then starts the watch afresh, because it stops asking a phone after five answers. Never uninstalls anything |
+| Right after pairing, by cable, QR or code | `PhoneReady` / `shell/phone_ready.rs` (rules), `PhoneReadyController` / `ui/phone_ready.rs`, `PhoneReadyCard` | Every feature: ready, needs a yes here (`needsExplicitConsent`), or refused, with the place to tap on the phone. Stays until closed, per phone (`conduit.setup.cards`; `PhoneEntry::setup`). Paired without adb: sets up by itself, once, when a cable first reaches the phone |
+| adb inside the app | `scripts/build-adb.sh` (android-tools source, universal, macOS 13, 13 MB), `TunnelModel.locateADB` | An adb already on the Mac comes first. Google's ready-made one may not be passed on. mDNS is off in it |
+| Phone app inside the app | `Resources/Conduit-Companion.apk` (`release.yml`; `run-macos.sh` takes `app-optimized.apk` if it is there) | Without it the guide shows the download page's QR code |
+| Permanent signing key | `android/app/build.gradle.kts` `published`, `release.yml` | Secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`; the certificate's SHA-256 is pinned in the workflow. A publishing run without them fails |
+| Opening it the first time | `scripts/make-open-guide.swift` -> `macos/dmg/How to open Conduit.pdf`, `docs/images/open-conduit.png` | Not notarized (user decision: no Apple Developer account) |
+
+Linux: `linux/crates/conduit-scrcpy/src/first_steps.rs` (logic, words, the install; its tests also run on the Mac),
+`conduit-gtk/src/ui/first_steps.rs` (Home in both looks, Settings), `conduit-gtk/src/auto_pair.rs` (`guide`,
+`install_app`, `pair_now`). One state more than the Mac: `NewUsbPhone::NoAccess`, when the udev rules are missing. The
+packages bring the phone app as `/usr/share/conduit/Conduit-Companion.apk`, always optional: `CONDUIT_PHONE_APK`
+(PKGBUILD), `linux/target/dist/` (Debian), `--define "phone_app …"` (Fedora). The AppImage names its own copy with
+`CONDUIT_PHONE_APP`, because its `/usr/share` leads through `/tmp`. The card after
+pairing: `linux/scripts/pretend-phone/ready.py` clicks through it. MIUI allows autostart (op 10008) by default and Android
+drops an entry that goes back to its default, so one `appops set … allow` read back as "No operations." and counted as
+refused; it is set twice now. After a restart of the phone it may read like that again (not tried).
+scrcpy: the Fedora and Debian packages bring scrcpy's own x86-64 build (`fetch-scrcpy-client.sh`, pinned) in
+`/usr/lib/conduit/scrcpy`; `caps.rs` `find_scrcpy` takes that copy before the system's. Nobody is asked for a path.
+
+To see it as a new user without unpairing: copy the built app, change `CFBundleIdentifier` in the copy, sign it again. It then
+has its own settings and its own Keychain item (`SessionSecretStore.defaultService` follows the bundle identifier).
+`conduit.tools.adbPath` in its defaults can point at a script that plays a phone. Quit the real Conduit before plugging a
+real phone in for this, or both pair with it.
+
+### 10.7q Every Android phone (2026-12-28)
+
+Goal (user): Android 9 and newer, every maker, stock and custom ROMs, nothing tied to one phone. The rule behind all of it:
+**before adb gets in, that maker's own words; after that the phone is asked, never guessed from its brand; a switch in the way is
+named and its page opened on the phone; Conduit goes on by itself once it is on.**
+
+| Part | Where | How |
+|---|---|---|
+| Makers' words | `PhoneMaker.swift`, `phone_maker.rs`, `MakersSaver.kt` | 19 makers, else sentences that fit any phone. `scripts/tests/test_phone_makers.py` keeps the three alike. ASUS counts by name only: its USB number is also in its laptops' keyboards |
+| A refused install | `FirstSteps.swift`, `first_steps.rs` | Goes by adb's answer. MIUI's two switches are read (`persist.security.adbinstall`, `…adbinput`), Developer options opened on the phone, looked at again for up to ten minutes, then installed. No switch to read: that maker's sentence, or the code to scan |
+| The maker's own battery saver | `MakersSaver.kt`, phone app › Setup "Keep Conduit running" | No permission tells whether it will close Conduit, so the user says "Done". Shown only if that maker's app is on the phone |
+| Android 9 | `ChaChaPoly` (`AeadSession.kt`), `LinkResilience.kt`, `AndroidVfsBackend.kt`, `MediaStoreBridge.kt` | What kept it from connecting: 9 hands out a socket's own descriptor, not a duplicate, and closing it ended the connection. Files need the old storage permission (grant `storage`, below 11) |
+| What scrcpy needs | `ScrcpyNeeds.swift`, `needs.rs` | Own displays (PC Mode, App Windows, Flex Display) 10, sound 11, camera 12. Below 12 the camera comes through the phone app |
+| Quick settings | `PhoneSystemControls.swift`, `shell.rs` (`by_sdk!`) | The phone's own `ro.build.version.sdk` picks the command in the shell line. A command it doesn't have is a sentence, not adb's words. Table below |
+| Clicks refused | `ScrcpyNotice.inputRefused`, `output.rs` `refuses_input` | scrcpy says so only in its log: now a message, once for each window. Tested with scrcpy's own line, not seen on a phone that refuses |
+| Photo handoff | `is_capture_folder` (`handoff.rs`), `HandoffCodec.isCaptureFolder` | `Camera`, `Screenshot…`, `OpenCamera` and the camera standard's folders (`100ANDRO`). Both ends must agree: an older computer app ignores photos from the new folders |
+| Wireless debugging | `WirelessScrcpyStatus.cableOnly`, `StatusInputs::cable_only`, `AdbWifiKeeper.kt` | Android 9 and 10 have none: the texts name the cable |
+| Phones that fold | `lightScreen`, `light_screen` | One of the two panels is always off: only all of them off is dark. Not tried on such a phone |
+
+**Tried on simulated phones** (Google's plain images, the whole way of a new user with the Mac app: install, pair, "Allow both",
+connected): 9 to 17, all nine. Refused install: a simulated 10 and 13 that answer like a Xiaomi. scrcpy in every mode: 12 to 17, and
+11 without the camera (an app on its own display looked at).
+The images of 9 and 10 have only a test encoder that stops, so **Mirror on Android 9 and 10 and the camera's picture on 9 to 11 were not seen**.
+No maker's software was tried this way: the brand words rest on research, apart from the vivo, the Samsung J6 and the POCO.
+
+**A broken screen.** Mirror needs only the cable and that the phone allowed this computer, not a running phone app. Tried on
+simulated 11, 13, 15 and 16: a phone with a PIN, restarted and not touched, shows its picture, wakes on a click and opens when the PIN
+is typed (real key events through scrcpy on 15 and 16). On 16 the PIN page is black in the stream itself (0.00 of the picture lit;
+on 15 all of it), on 17 in a screenshot, so Conduit says what to type (`PhoneFront.asksForPin`, once for each mirror and after a
+click that woke the phone; it also opens the PIN page). Makers' own lock screens were not looked at.
+A phone that is not paired and still waits for its first PIN can't run the phone app, so pairing fails: the guide's last step
+then says so, shows the phone's screen on a click and pairs by itself once it is open (`FirstSteps.Work.waitsForPin`,
+`AutoConnectController.waitForPin`, `auto_pair.rs` `wait_for_pin`; asked with `am get-started-user-state 0`). Rule 2 holds: it is
+the one phone on USB, with the phone app. Android hides the phone app before the first PIN, so the core answers "unsupported", which
+the guide took for a too old phone app: both answers now ask for the PIN. Seen from start to end through the Mac app on a simulated
+16 (install, PIN typed on the shown screen, paired by itself 17 s later); on Linux with the pretend phone (`guide.py`), which shows
+no picture. The guide has a part for broken screens, `FirstSteps.brokenCases`, with what can't
+work: a dark phone that never allowed this computer. Android 11+ forgets a computer after 7 days without it (read in the Settings app
+of 11 to 17).
+
+**The 7 days** (user decision, 2026-12-28): Conduit offers to switch them off, "Keep this computer allowed" (`StaysAllowed.swift`,
+`shell/stays_allowed.rs`): on the card after a pairing, and as a switch in both directions in Settings › Set up your phone. It writes
+`adb_allowed_connection_time`, `0` or `604800000`, and reads it back. On simulated 16 and 17 those are the values Android's own
+switch, Disable adb authorization timeout, writes and follows; on 11 to 15 they were written and read back, but the switch was not
+looked at. It lowers the phone's protection for every computer the phone ever allowed, so it is no `Grant`: neither the automatic
+setup nor "Allow both" nor "Set up everything" touches it, and it never counts as left to do. Android 9 and 10 take the setting and
+have no such rule, so nothing is offered there. The card and the switch were clicked on Linux with the pretend phone (`ready.py`: on, off
+again, a refusal both ways, and a click while Conduit is asking the phone something, which used to be lost); of the Mac app only its commands were run (simulated 10, 11, 13, 15, 16, 17), not the card and the switch themselves. Not seen: a phone
+that let a computer in after more than 7 days because of it.
+
+**Quick settings, each switched and read back** on simulated phones with Conduit's own lines (`-`: this Android gives a computer no
+way, and Conduit says so):
+
+| Android | Wi-Fi, mobile data, airplane mode, location | Do Not Disturb | Bluetooth | Ringer |
+|---|---|---|---|---|
+| 9, 10 | yes | - | - (their images have no Bluetooth: `svc bluetooth` not seen) | - |
+| 11 | yes (`cmd location` only sets there: read from `location_mode`) | yes | - (refused to the shell) | - |
+| 12 | yes | yes | yes, `svc bluetooth` | - |
+| 13, 14 | yes | yes | yes | - (takes the command, says nothing, does nothing) |
+| 15, 16, 17 | yes | yes | yes | yes |
+
+Where the phone says nothing, the line looks whether it changed. A ring volume of 0 gives "Vibrate" on 11 to 13, but not on 14, and
+never "Mute", so it is not used for the ringer.
+
+**Screen off and on** on simulated 9 to 17: off through scrcpy, back when it ends, "still off" noticed, woken from sleep. Android 9 and
+10 write the panel's power as a number (`powerMode=0`): `lightScreen` / `light_screen` took a dark panel for a lit one there.
+
+**Arming by itself never closes a window** (Mac and Linux). `adb tcpip` restarts the phone's adbd, which closed the very window the PIN
+had been typed in, right after pairing. If that restart is needed and a window of the phone is open, arming by itself now waits until
+none is (`WirelessScrcpy.armWaits`, `ArmPlan::waits`); the user's own click does not wait, and a port that is open already is used at once.
+
+**A command that never came back (Mac, all versions).** `Pipe()` is open to every program started meanwhile. The Rust core's `adb
+track-devices`, which runs as long as the app, could get a copy of another command's pipe; `ProcessRunner` then waited for its end
+for good, past the time limit, and the setup card stayed on "Setting up…" (seen once in the seven runs that got that far, on 15). Now `Pipe.closedToOthers()` everywhere, which leaves
+only the moment between making a pipe and closing it to others, and three seconds after a program ended nobody waits for its pipe. Linux makes its pipes private from the start.
+
+**Recording:** scrcpy could crash right at the start (`avformat_new_stream` on a file its low-priority thread had not opened yet).
+`scripts/scrcpy-record-start.patch` opens it first. With the timing forced: old 3 of 3 crashed, new 3 of 3 recorded. The Linux
+packages bring scrcpy's own unpatched client for App Windows and recordings, so there it can still happen.
+
+Known gaps: SD cards are not shown (`/sdcard` only, rule 8). Apps are removed for the phone's
+main user only. The firewall hint on Linux knows ufw and firewalld, and there are no ARM downloads for it. After a new pairing
+only the Mac arms Wireless scrcpy without the cable (`away_from_the_cable`, `wireless/auto.rs`). A double-tap on the glass still
+locks other brands' phones for a moment, or for good if they ask for a PIN (10.7k). GTK 4.22.5 can crash when a program
+reads its windows through accessibility while one is hidden (its root answers for an index past the visible ones); `desk.py` works around it. HarmonyOS 5 and later runs no Android apps, so Conduit
+can't work there. Windows: a window manager like AeroSpace seems to put new ones on the screen that has the focus (seen with the
+camera window, whose place came out scaled to the other screen); not something Conduit decides.
+
+### 10.7r Files and pictures into the open app (2026-12-28)
+
+Paste (⌘V, Ctrl+V) and drops on the Mirror, PC Mode and app windows bring files and pictures from the computer into the app that is
+open on the phone. Before, ⌘V after a screenshot typed the picture's path. Text is pasted as before.
+
+| Step | Where |
+|---|---|
+| What was copied: files, a picture, or a text that is only a picture's path (Raycast and other screenshot tools copy that) | Mac `Helpers/HandOverSource.swift`; Linux `embed/input.rs` `copied` |
+| scrcpy's window tells the app about ⌘V and drops instead of handling them itself | `scripts/scrcpy-hand-over.patch`, `ScrcpySessionManager.onHandOver`; Linux needs no patch |
+| A picture goes to the phone's clipboard (PNG, JPEG, WebP up to 8 MB, others converted), everything else to `Download/Conduit` | `HandOverController.swift`; Linux `features/hand_over.rs` |
+| The phone hands it to the app in front | the fixed script `handOverScript` / `SCRIPT`, compared by `scripts/tests/test_phone_front.py` |
+
+The script finds the app in front on that display. For a picture it presses the phone's Paste and asks `CompanionStateProvider` whether the
+app read it. If not, and for all other files, `GiveActivity` opens the app's own "send to" page with exactly that file. File names travel as
+Base64 and never meet the phone's shell; `GiveActivity` hands out nothing outside `Download/Conduit`.
+
+- Android 9 to 11 and older text fields don't take a pasted picture, so there it is always the "send to" page.
+- macOS saves a screenshot about five seconds after taking it, when its small preview goes away. A ⌘V before that finds the old clipboard.
+  `MacScreenshots.swift` watches for new ones only while a phone window is open; nothing else on the Mac is read.
+- APK files are installed after a question. A drop on PC Mode's empty desktop only saves the files.
+- Not possible: a second copy of an app or one in a work profile (Android keeps those apart).
+
+### 10.7s Twelve bugs, and pages that explain themselves (2026-12-28)
+
+**Bugs found by reading the code, all fixed:**
+
+| What went wrong | Now |
+|---|---|
+| Sharing more than 32 files from the phone dropped the rest and said "Sent" | sent in portions, one after the other (`ShareRun.kt`) |
+| A share that was interrupted could not go on | the phone waits up to 3 minutes for the link and goes on, or says how many arrived |
+| A link gone for a second ended a whole copy | both computers wait up to 60 s and repeat that file (Mac `HandoffController`, Linux `features/patience.rs`) |
+| Every app window on Android 10 to 15 reported an error that was none | the harmless answer is recognised |
+| The same text copied a second time was not sent | sent again after 5 s |
+| A screenshot that was ready later than a newer one never arrived | each is looked after by itself (`ScreenshotObserverBridge.kt`) |
+| Settings pages opened by an app were missing in PC Mode's taskbar | names with `$` are accepted; the shell never sees them unquoted |
+| Mirror stopped and started at once: nothing happened, nothing was said | the second click waits for the end of the first |
+| PC Mode used one phone's app addresses on the next | kept per phone |
+| Files with very long names could not be copied | the partial file has a short name (`conduit-vfs` `part_path`) |
+| Unpairing over Wi-Fi during PC Mode or with a darkened Mirror left the phone changed | both are ended, and the phone put right, before the bridge closes |
+| "Left the screen dark" was remembered once for all phones | per phone (`DarkPanels`, Linux `mirror/dark_panels.rs`) |
+| A copy that waited for the phone was listed as failed | its row waits (`TransferHistory::wait` / `settle` in `conduit-vfs`, over the FFI as `vfs_transfer_waits` / `_settled`), and is the same row when it goes on |
+| A copy that failed before the phone named the size was listed nowhere | it is, as failed |
+| "Save as…" was the one copy that did not wait for the phone | it does (Linux `ui/phonefs/ops.rs`) |
+| The phone said nothing while it sent files | a notification with the progress and Cancel (`ShareNotice.kt`) |
+| "Clear all" and then Quit within the 5 seconds left the alerts on the phone | Linux tells the phone while it quits (`tell_cleared_now`); the Mac leaves them |
+| "Turn off Screen over Wi-Fi" in the menu bar left the switch in Settings on | it always was a pause, until it is turned on again or the phone is plugged in: now it is called that |
+
+**The pages.** One rule: a page shows what can be done now, in everyday words; everything else is one click away.
+
+- **Home**: the phone's name, one line, six tiles. The phone is away: one card with one button (Mac `Helpers/HomePage.swift`, Linux
+  `ui/home/face.rs`). A loss under 4 s changes nothing. A tile that can't be used names its next step and turns nothing on.
+- **Mirror**: three cards with Start in the head and closed Options. **Settings**: eight groups with a list at the side, every switch once.
+- **The bar** always shows words. The pill beside it opens the phone's panel and never disconnects.
+- **Clear all** can be undone for 5 seconds; only then is the phone told.
+- **Setup card**: lists what needs an answer; what works is one line. "Keep this computer allowed" stays in sight until it is taken or the card is closed.
+- **Names**, alike on all apps: Phone screen, PC Mode, Phone camera, Show in Finder / Files, Send and Get, Screen over Wi-Fi (was Wireless scrcpy),
+  Pair a phone, Shared clipboard, Let this phone control this Mac / computer. The computers quote the phone's own rows as they are there: Calls,
+  Control from the computer (Android's list keeps "Conduit Input"), Wi-Fi. The search (⌘K, Ctrl+K) still finds the old ones. Stored keys and shortcut identifiers did not change.
+- **Reach**: names, values and headings for screen readers; Tab reaches everything in the Linux app (GTK's `ListBox` and `FlowBox` keep the key,
+  so rows and tiles are widgets of our own there); white on the main button has at least 4.5:1 in every light theme.
+- **Click-throughs** of the Linux app against `pretend_phone`: `linux/scripts/pretend-phone/{guide,ready,home,tour}.py` (`home.py` needs `LIMIT=420`).
+
+### 10.7t Alerts, photos and a Mirror that comes by itself (2026-12-29)
+
+- **Alert cards.** The sender's picture with the app's icon on its corner, app name and time, the name, the text. Mac:
+  `UI/Toasts/` on one card (`ToastCard.swift`), what it shows is decided in `Helpers/AlertToastPlan.swift`. Linux: `toasts/card.rs`; the
+  desktop's own notifications carry the same picture. The app's own buttons always show; Open on phone, Dismiss and ⋯ while the pointer is on it.
+- **A click opens the very chat on the phone** (`notif.open`). From Android 10 only an app in front, or one whose accessibility service runs, may
+  do that, and Android drops anything else without a word: `NotificationRelayService.mayOpenApps` says so, and the computer opens the app
+  over adb. Seen on Android 15: `Background activity launch blocked`.
+- **The sender's picture** is asked for when an alert is shown, kept in memory only, and never asked for a hidden alert.
+- **Photos** arrive as screenshots do: `HandoffCodec.isHandoffImagePath` takes both folders. Fixed: previews lay on their side (now
+  `ImageDecoder`), the size was the unturned one, HEIC and WebP could not be pasted (both computers make a PNG of what is copied: Mac
+  `PastablePicture.swift`, Linux `hand_over.rs::for_pasting`), and they were called screenshots.
+  Checked on simulated Android 9 to 17 with a photo that has to be turned: there within a second or two, upright, size right. Android 9
+  does not list HEIC files. A test has to save as camera apps do (media store, or a file and a scan) and under a new name: on Android 11 a
+  file copied by the shell stays "pending" for a long time.
+- **"Could not copy image" on a Portrait photo** (V2437, 2026-12-29): the camera saves a quick picture and writes the finished one over it.
+  Copy met the change and gave up; Android's file layer can even go on naming the old size meanwhile. `conduit-vfs` `settle.rs` reads again
+  for up to 5 s and `picture.rs` knows from the format whether a JPEG, HEIC, PNG or WebP is whole. Imitated on a simulated Android 15: 36 of
+  36 whole. A camera that needs longer than the copy still gives the quick picture.
+- **Turn on Mirror when app opens** (`conduit.mirror.whenAppOpens`, off by default): once per opening, if the phone's picture can come
+  within 3 minutes and nothing of the phone is on screen. Mac `MirrorWhenAppOpens` in `Helpers/ScreenRecording.swift`, Linux `mirror/at_open.rs`.
+- **Switch camera** (user wish, 2026-12-29): one button on Home while the camera runs. On the phone it is beside Stop in the "Camera in use"
+  banner, which now also shows while scrcpy has the camera; on the computers it is on the Phone camera tile. The computer owns the lens: it
+  sends it as the last byte of `surfaces.state` (0: can't be switched now, as while recording), and the phone asks for a lens by name
+  (`surfaces.lens`). An older app on either side shows no button. Mac `AppEnvironment.switchCamera(to:)`, Linux `ui/home.rs::switch_camera`.
+  scrcpy can't change the lens while it runs: it starts again, on the Mac at the same place (`ScrcpyWindowLocator.place`).
+- **The encrypted camera and mirror on phones with Android's own encoder** (`c2.android.avc.encoder`): it refuses to start with
+  `KEY_PREPEND_HEADER_TO_SYNC_FRAMES`, so neither ever began. An encoder that refuses is now tried without it, and `StreamHeader`
+  (`H264SurfaceEncoder.kt`) puts SPS/PPS before each key picture. Others are set up as before. Seen on simulated Android 11 and 15; both now stream and switch the lens.
+  An encoder that breaks before its first picture, or never starts, is followed by the phone's next one (camera and screen). Simulated Android 9
+  and 10 have only `c2.android.avc.encoder`, which tells the camera a size of 0 x 0 there, gets pictures of 1 x 1 and breaks: after the last
+  encoder the camera's pictures are copied into it (`CopiedPictures.kt`, 720p at most). Real phones record with their video chip.
+  A phone with one camera shows that one whatever lens was asked for, and no Switch button appears (`camera.sensors`).
+  Tried on simulated Android 9, 10, 11, 12, 13, 14, 15, 16 and 17 (button, both lenses, recording, Stop), on 14 with a back camera only, and with
+  scrcpy's camera on 12, 15, 16 and 17. The encrypted screen on 11 and 17; the images of 9 and 10 can't show a screen at all. Real phone: the
+  V2437 before this step.
+- **The phone's song and copies in macOS's own places** (user wish, 2026-12-29: to see them in the Vorssaint island). Conduit tells macOS, and
+  whatever reads macOS shows it: Control Center, media keys, any island app. Nothing is made for one of them.
+  - *Song* (`MacNowPlaying.swift`, rule in `Helpers/MacSong.swift`): on by default, switch "Phone's music on this Mac" (Settings › Look). The last player
+    that started gets the play key and keeps it while paused, also when a Mac player still plays; it goes back when the song
+    leaves. Writing the song again does not take it from another one (tried with two apps). A song nobody
+    started stays out, a paused one leaves after 10 minutes, an unreachable phone's at once. macOS hands title and picture to any app that asks.
+    macOS asks for the picture off the main thread, so its handler is `@Sendable`. Play/pause sent from the phone's "Control the computer" goes
+    to that last player too, which can be the phone's own song.
+  - *Copies to the Mac* (`CopyNotice.swift`): a published `Progress` for the file being copied, in bytes, or for the folder it is part of, and
+    `com.apple.DownloadFileFinished` once at the end, as browsers do. Such apps name only what lies directly in the folder they watch, normally
+    Downloads, and skip what is deeper: a file in Downloads/Conduit shows as "Conduit". Hence the switch "Save straight into Downloads"
+    (Settings › Clipboard and files, off by default, `PhoneDownloads.swift`; user decision, 2026-12-29). URL and kind go in with
+    `setUserInfoObject` before `publish()`; the units are bytes only with `kind = .file`. Photos and screenshots that come by themselves are
+    left out. Copies to the phone have no such place. The phone says "Downloads folder" now, which is true either way.
+    While Privacy Blur is on, no file name is told.
+  - Checked with the song reader of the installed Vorssaint 3.4.7 and with the download code of its current source, both fed by
+    test apps around the real classes. Linux has neither yet (MPRIS would be the song's way).
+### 10.7u Who calls, text from pictures, saving photos, black pages (2026-12-29)
+
+- **Who is calling.** The name comes from the phone app's own alert, so it needs Notification access and no new right. Some phones keep it to themselves: see below.
+  The phone marks that alert (`FLAG_CALL`, `NotificationFilter.isPhoneCall`: category `call`, ongoing or full screen, from the default dialer or a
+  system app) and takes the name of Android 12's call style first (`EXTRA_CALL_PERSON`), else the title. The core decides (`notifications/calls.rs`:
+  one line, 64 characters at most, never "Incoming call" or the app's own name) and guesses for older phone apps. No name under Privacy Blur or for a
+  hidden app; then it says "Incoming call" as before. In memory only. On Linux the phone app's own alert is not shown beside the call's notice.
+  Rung on simulated Android 9 to 17, and with the older phone app on 14: marked while ringing and talking, not when missed.
+  **Phones that keep it to themselves (found on the V2437, OriginOS 6, 2026-12-30).** Alerts of vivo's Origin Island, a running call among them, go only to
+  listeners built into the phone: `VivoNotificationManagerServiceImpl.isVisibleForListener` answers no for `isSuperXNotification` unless `isSystem`, for posting and for
+  `getActiveNotifications` alike. No setting lifts it. The missed call's alert does come. So the phone app has a second switch under Calls, **Who is calling** (off by
+  default; user decision 2026-12-30), with Call logs and Contacts: the `PHONE_STATE` broadcast tells the number (twice, the first time without it),
+  `PhoneLookup` the name, and `CallAlert.kt` sends an alert like the phone's own (`FLAG_CALL`, key `conduit|call`), so computers need nothing new, older ones
+  included. The phone's own alert wins where there is one. After each call that rang for 3 s it is known whether the phone said it (`alertSaysIt`); the switch hides
+  where it did. No brand is named in the code. Neither permission is granted automatically over adb. In memory only, for as long as the call lasts.
+  Rung on simulated phones whose phone app says nothing: saved name, plain number, without Contacts, no name left after the call, and none twice where the phone says it. Android's own
+  questions were refused and allowed on 16, installed as a download. Not tried: a hidden number (unit test only), two SIMs.
+- **Copy text** from a new photo or screenshot (Mac only): macOS reads it on this Mac (`Helpers/PictureText.swift`, Vision). The button shows only when the
+  whole picture has text in it (about 20 ms to find out; the preview is too small to tell). The first reading after an update takes up to half
+  a minute while macOS prepares, then 0.15 s. Also in Activity. Linux has no reader of its own; `tesseract` would be a new dependency.
+- **Save new photos and screenshots by itself** (off by default): each one also goes into Pictures/Conduit, as it is, one after the other. The same name and
+  size counts as there already; another picture of that name gets a number; nothing is ever replaced or deleted. Cut off by a lost connection: fetched when
+  the phone is back, unless Conduit was closed meanwhile. Only pictures, and only those taken while the phone is connected: it tells of no
+  others. Mac `PictureKeeper.swift`, Linux `features/handoff.rs::keep_picture`. It shows no progress and is in no list of transfers (`vfs_download_quietly`).
+  The Mac's own code against the phone app on simulated Android 9 to 17: two photos and a screenshot, then a 52 MB photo cut off in the middle; all
+  whole, nothing half left behind. A test's file needs a fresh date (the phone tells of nothing older than the question), and on 11 `is_pending` set to 0.
+- **A black Mirror explains itself.** Banks and password managers keep their pages off other screens. The watch script (10.7k) says `HIDDEN` when the window
+  in front has `SECURE` in its `fl=` line, and both computers say so once for each Mirror. Which app it is stays on the phone.
+  From Android 12 on only: with a test app, scrcpy's picture was whole on 11 and black on 12, 13 and 17. The script was right on simulated 9 to 17. Not covered: PC Mode,
+  app windows, and the Mirror over the encrypted link without adb.
+- **Open, not built: login codes.** From Android 15 the system hands apps like Conduit "Sensitive notification content hidden" in place of an
+  alert with a login code (seen on a simulated Android 15). `appops set com.conduit.companion RECEIVE_SENSITIVE_NOTIFICATIONS allow` and then
+  switching Notification access off and on lifts it. It lowers a protection of the phone: the user has to decide.
+
+### 10.7v Working a running call, selecting files with the mouse (2026-12-30)
+
+- **The panel stays after the answer** for a call that rang here, wherever it was answered; one the user closed stays closed for that call. Outgoing
+  calls show on Home and in the menu only. Clock: the phone's start time if it is within a day of the computer's.
+- **Core** (`conduit-protocol/src/calls.rs`, golden bytes shared with Kotlin in `testdata/calls.hex`): `call.controls`, `call.command`, push
+  `telemetry.call_controls`: what the phone can do with this call, and how it stands. An older phone app answers 404 and the panel shows only End.
+- **Phone, with nothing more allowed:** mute on every Android from 9 on (`AudioManager`), taken back after the call, also if the app was killed meanwhile;
+  the speaker on 9 to 11 where there is another place for the sound.
+- **"More call buttons": hold, keypad and speaker or Bluetooth on 12 and newer** (`CallControlService.kt`, an `InCallService` without a screen). Android hands
+  running calls to such an app only with the app-op `MANAGE_ONGOING_CALLS`, which only adb can set. That also hands over the number; Conduit never reads
+  it. So it is no `PhoneSetup.Grant`: only its own click allows it ("More" on the call, which says first what it means, or Settings › Set up your phone), and it goes back the same way
+  (`Helpers/CallButtons.swift`, `shell/call_handover.rs`). It works from the next call on (seen on 12 and 16), and the panel says so.
+- **Worked from a computer on simulated Android 9 to 17, before and after the click:** mute, hold, keypad, end, 0 crashes; the microphone was read back on 9, 10, 12 and 16
+  before, during and after, on 9 and 10 also with the app killed while muted. After the answer the phone still says that the call came in, also when
+  it was answered on the phone (9, 10, 12, 16): the panel depends on it.
+  **Not tried:** a real phone, moving the sound (simulated phones have one place for it), two calls at once.
+- **Linux:** the same buttons on Home. The notice stays on screen and has Mute, Speaker and End call (GNOME shows three buttons).
+- **Files, Mac: a click cleared what it had just selected** (since `40089cd`): the page's own tap gesture for "beside the files" also got every click on a file.
+  Only the rules had tests, never a click. Now `BesideFiles` (`FileMouse.swift`) lies behind the list. New on both computers: a circle on each file selects with
+  no key held, and **Select all**. Tried with real mouse events in a copy of the app, list and tiles.
+- **Dragging files out of the Files page ended the Mac app** (2026-12-30, onto a shelf app): macOS asks a file promise for its queue on a thread of its
+  own (`com.apple.FileCoordination`), and a method that satisfies a main-actor requirement is main-actor in Swift 6. `Helpers/FilePromise.swift` is
+  `nonisolated` throughout; `FilePromiseTests` asks it from another thread, and died on the old code in the same way.
+- Recording a call and talking through the computer: 10.7w.
+
+### 10.7w The sound of a call: recording it, talking through the Mac (user decision, 2026-12-30)
+
+- **The user decided:** recording may be built although it also takes the other person; it starts only on a click, says the first time that others may have to be
+  told, shows while it runs and ends with the call. The phone's text "Never shared: the sound of a call" became "goes there only while you record it or talk
+  through the computer".
+- **On the phone:** `linux/crates/conduit-mirror/call-helper` (`conduit-call.jar`, our own; `Shell.java` after scrcpy, Apache 2.0), run as the adb shell like the
+  mouse helper, one per call, sound over its standard input and output (`Wire.java`: kind, length, content; 48 kHz, one channel). Recording: `VOICE_CALL`, Android 11
+  and newer. Talking: the hidden `AudioManager.getCallUplinkInjectionAudioTrack` and `getCallDownlinkExtractionAudioRecord` (Android 13 and newer, if
+  `isPstnCallAudioInterceptable` says yes). `can` asks the phone; where it says no the button is hidden and Settings › Call alerts says why.
+- **The phone's own microphone is off only while the computer's sound arrives** (`Leash.java`): on again after 1.5 s without any, when the input ends, when the call
+  ends. Killed outright (adbd restarts), the next run turns it on (a note in `/data/local/tmp`). `trap '' HUP` before it: adbd hangs up on its programs when the
+  link breaks. If the user muted themselves on the Mac, a pause does not turn it on.
+- **What the phone's `VOICE_CALL` and `VOICE_UPLINK` hear is not what is fed in** (measured on the vivo): while the Mac has the call the file is mixed on the Mac.
+- **On the Mac:** `CallSoundController` (state), `CallSoundLink` (adb), `CallVoice` (one `AVAudioEngine` with voice processing: without it the other side hears
+  itself), `CallRecorder` (`Conduit-Call-….m4a` in the recordings folder), rules in `Helpers/CallSound.swift`. Needs `NSMicrophoneUsageDescription`.
+  Measured on the Mac's own speakers: microphone -35 dB without the processing, nothing left with it; all channels it gives are the same.
+- **While either runs the call panel can't be closed**, also for an outgoing call; Mute goes to the Mac's microphone; the speaker button is gone; the route is held.
+- **Toast panels jump instead of gliding while the displays are off** (`ConduitToastPanel.move`): macOS runs no window animation then, and the card stayed cut off.
+- **Tried:** the helper, treated roughly, on simulated Android 11 to 17 (9 and 10 say no); the Mac's own code against simulated 13 and 16. Real vivo call: the other
+  phone heard sounds fed in, also with the phone's microphone off, and then the user's voice through the Mac's microphone.
+  **Not tried:** any other real phone or brand; whether microphone-off lets fed sound through can't be asked of a phone. Internet calls (WhatsApp and so on) are not
+  calls to Android's phone app and don't show here.
+- **The recording is written in pieces of 2 s** (`AVAssetWriter.movieFragmentInterval`): `AVAudioFile` leaves a file nothing can open if the app dies before it is
+  closed. Killed in the middle, 16 of 17 s were there.
+- **One switch for both** (asked for by the user, 2026-12-31, who left the default open): Settings › "Record calls, talk through this Mac" (`conduit.calls.sound`). On by
+  default was our choice: neither starts without a click, and a feature that is off is not found. Off: no buttons, the phone is not asked what it allows, and what runs ends at once (the call goes on at the
+  phone, muted if it was muted here; the recording is saved). Showing calls at all is "Call alerts"; without it this one does nothing.
+- **Microphone and speaker of calls** (`CallDevices`, `Helpers/SoundDevices.swift`, menus in `CallDeviceMenus.swift`; in the call and in Settings): kept by Core
+  Audio's UID, default "Same as macOS"; one that is gone leaves the call with macOS's and is used again when it is back. No Developer ID or driver is needed.
+  Learned on this Mac:
+  - The voice processing takes two unrelated devices (`kAudioOutputUnitProperty_CurrentDevice`, element 1 the microphone, 0 the speakers), but no aggregate:
+    those are not listed.
+  - Both ends need the same client rate, else -10875. A Bluetooth microphone changes to 16 kHz only after it was opened, so the rate is fixed at 48 kHz.
+  - macOS stops the engine once, about a second after it was given a device. Starting the same one again is right; a new one is the next such change, and so on.
+  - While it runs every speaker has an input as well (the echo reference), also in `AVCaptureDevice`'s list; `SoundDevice.isMicrophone` tells them apart.
+  - It removes everything the Mac plays from the microphone, whichever program plays it: a test sound from the Mac itself says nothing about a voice.
+  - A switch takes 1 to 2 s. Silence goes to the phone meanwhile (5 s at most), so that its own microphone stays off.
+- **FineTune** (`FineTune.swift`; the user has it): it takes every program's sound at the default speakers and mutes it elsewhere, so a call on another device was
+  silent. Conduit tells it the device (`finetune://set-device`), only while it runs and after a speaker was chosen in Conduit once. macOS also turned the call down by
+  about 23 dB, because it came out of "another program": `voiceProcessingOtherAudioDuckingConfiguration` (macOS 14).
+- **Tried for the devices:** the Mac's code in a simulated call, listened to at BlackHole by a separate program: every switch one start, the phone's microphone off
+  throughout, a device "unplugged" and back. Started with a real Bluetooth headset, with its microphone too, which gave only silence (probably in its case).
+  The user then switched devices in a real call (2026-12-31): works. **Not tried:** the new recorder in a real call, a voice through a Bluetooth microphone, echo with speakers other than the Mac's own, USB devices, without FineTune
+  running.
+- **On Linux the same** (2026-12-31): `conduit-mirror/src/call_sound.rs` (the wire, `CallLink`), `conduit-adb/src/call_helper.rs`, and in the app
+  `features/calls/sound/`: `rules.rs` (words and states, pure), `flow.rs` (who hears what), `engine.rs` (GStreamer: devices, echo, the file), `devices.rs`, `row.rs`.
+  `Conduit-Call-….ogg` (Opus, unbuffered: a crash loses the last second) in Videos › Conduit. The card on Home and the notification have the buttons.
+  Learned there:
+  - `webrtcdsp` finds the echo by the time each piece was played. With `do-timestamp` it took nothing away (-24 dB at the microphone, -18 dB sent); with times without
+    gaps (`Timeline`) -36 to -78 dB. Its `gain-control` makes the rest of an echo loud again, so it is off. A device's `Latency` message has to be answered.
+  - Its cost: in the first five seconds or so (also after another device was chosen) words said while the other person talks too can get lost, up to 2 s of them;
+    after that nothing. The same with noise suppression off or low, with headphones, and with both talking without a pause, which is the worst case.
+  - It is in `gst-plugins-bad`; without it the feature works, and the call says that the other person may hear themselves.
+  - Speakers count as open only once something was played: 100 ms of silence at the start, else opening takes 4 s.
+  - An echo for a test has to be made inside PipeWire (`filter-chain`): copied by a program it slips by a sample now and then, and nothing could remove it.
+- **Tried on Linux:** `linux/scripts/pretend-phone/{calls,callrecord}.py` on Fedora 44 (a pretend helper, a sound server of its own, loudness measured: both ways, mute, other
+  devices, unplugged, echo, a broken connection, quitting in the middle); by hand without `webrtcdsp`: the echo is heard (-28 dB) and the hint shows. The whole app
+  with the real helper in a call on simulated Android 16, the helper and `CallLink` alone also on 13.
+  **Not tried on Linux:** a real call or phone, a real microphone and speakers, Bluetooth, other distributions.
+- **Open:** the phone's other sound (Mirror, music) still plays where the computer plays. The Mac-like look on Linux asks for 17 px more than a 1120 px window has on Home
+  (also without a call).
+
 ### 10.8 Considered and rejected (do not re-propose)
 
+- Both cameras at once (asked 2026-12-29, "only if easy"): a second scrcpy with its own window, encoder and recording, and only some phones
+  can open two cameras together.
+- Photos, voice messages and documents of a chat inside its alert (user decision, 2026-12-29): only WhatsApp keeps them where Conduit can read
+  them, and only once it has downloaded them; the user has automatic download off.
 - `panic = "abort"` (UniFFI panic-to-error and tokio `JoinError` need unwinding).
 - Longer keepalives (unmeasured battery gain, slower Wi-Fi failure detection).
 - Reusing the bridge read buffer on the Mac (minor; the phone already reuses a 64 KiB buffer).
@@ -1638,6 +2034,48 @@ table. The window has to do that itself, as it holds off the desktop's shortcuts
 - PC Mode screen recording (the camera and the Mirror can be recorded, see 10.7o)
 
 ---
+
+### 10.7x Polish of the whole Mac app, calling a number (2026-12-31)
+
+- **The call panel** (`CallPanelView.swift`): who, the clock, one round red End at a fixed place; four tiles below (Mute, Keypad, Speaker, Hold; Speaker is "Sound"
+  while the call is on the Mac); one thing open at a time, always below the tiles. The arrow makes it a small bar with Mute and End, and it stays so
+  (`conduit.calls.panelSmall`). It can only be closed while nothing runs. Home's card uses the same `CallControls`. The line says the phone's name only when nothing
+  more to the point stands there ("On hold", "Muted", "On this Mac"), or when the call must be ended there.
+- **Moved:** Floating alerts and Hide sensitive apps are in Alerts' ⋮ menu; "Find the phone behind a router" and "Use the network cable" are in Settings' Details fold
+  under Phones; adb and scrcpy are folded under This Mac and open themselves when one is missing. The settings search opens the right fold.
+- **Rules that came out of it:** on a card a button has the role `.surface`, on the page `.tonal` (the colour of cards); a switch that is off has an edge and no ×;
+  below `HomeArrangement.isTight` Home's three cards are equally wide and shorten their titles.
+- **Call a number:** Home › More, or type a number into the search. Our choice instead of the planned dial pad through the companion: it goes `cmd activity start-activity -a android.intent.action.CALL -d tel:…` as the adb shell,
+  which holds CALL_PHONE (seen on simulated 9 to 17). So nothing is asked for and the companion needs no new permission, but it needs the cable or Screen over Wi-Fi.
+  `PhoneNumber` lets only digits and one leading plus through; codes with `*` and `#` are refused (they can cost money or change the phone).
+  - The search only opens the window with the number filled in, and its line comes last: Return on "1080" or "5555" must not place a call.
+  - The number is in memory only. On Linux its `Debug` prints nothing.
+  - `OwnCall`: from the click until the phone says the call is over. It makes the panel show for this outgoing call (others made on the phone still don't), under the
+    number as typed until the phone's alert has a name; never under Privacy Blur. After 8 s without a call it says what may be in the way (which SIM card, an
+    emergency number) and listens for a minute more.
+  - **Tried** on simulated phones 9 to 17 with the screen off, and on 9, 12, 14 and 16 locked with a PIN: the call starts within 2 s; an emergency number is never
+    called. A number with a plus reaches the modem as typed (seen on 9 and 12); the newer simulated networks hang up on it.
+    **Not tried:** a real phone, two SIM cards, a brand that asks before the shell may call.
+- **Linux** has "Call a number" too (`conduit-scrcpy/src/dial.rs`, `features/calls/starter.rs`, `ui/call_sheet.rs`), and the Mac's words and button order on the call card.
+  All its tests ran on Fedora, and `linux/scripts/pretend-phone/dial.py` clicks through it with a pretend adb. That found one bug: during a call begun on the
+  computer the window closed itself without saying "The phone is in a call already". Its call card still has the older rows of buttons.
+- **Picture runs** (outside the repo) shared one settings file when run side by side: a click test in one changed the other. Separate bundle identifiers cure that.
+
+### 10.7y A phone whose screen is broken (2026-12-31)
+
+- **"This phone's screen is broken"** in Settings › Set up your phone, kept for each phone (`conduit.phones.brokenScreen`, peer ids; a phone paired
+  again keeps it on the Mac). Off by default. `BrokenScreen.swift`, `mirror/broken.rs`. The other Linux look has no such page: there it is with Mirror's switches.
+- Mirror opens by itself once each time that phone comes; gone for 20 s counts as gone, so changing from the cable to Wi-Fi opens nothing twice. One that the
+  user closes stays closed (scrcpy ends with 0). On the Mac one that the connection ended comes back after 3 s, at most three times in a row; the Linux
+  mirror reconnects on its own. Never over PC Mode, the camera, a recording or under Privacy Blur. Not the picture without scrcpy: the phone asks there each time.
+- It grants nothing. Its words point to "Keep this Mac allowed" while that is off, and say to do in Mirror what other hints want "on the phone".
+  An app that hides its page no longer sends the user to look at that phone.
+- `RemotePcAllowed` is `ChosenPhones` now: both switches are lists of phones.
+- **Known limit:** over Wi-Fi a dead link can leave scrcpy hanging without an end. Then nothing opens Mirror again until that window is closed.
+- **Linux, clicked through** (`dial.py`, both looks, a pretend phone without a picture): Mirror opens when the switch goes on and at the next start, stays closed
+  when the user closed it, does not open again after a gap of 5 s, does after 23 s.
+- **Mac: built, not tried:** the rules pass their tests and the Settings page was looked at in pictures. No Mirror has opened or come back through this
+  switch in the running app yet. No real phone has had it on either computer.
 
 ## 11. Probes and tooling reference
 
@@ -1679,8 +2117,11 @@ phone keeps one control session).
 
 ## 12. Exact next steps, in order
 
-**Current track (2026-12-24):** `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. Phases 0-2 are done (10.7j, 10.7k);
-next is Phase 3, link drops and Mirror recovery, which the user put before the notification bugs of step 1.
+**Current track (2026-12-31):** `docs/design/2026-12-31-what-comes-next-plan.md`: every Apple Continuity feature against Conduit, what only
+Android makes possible, the order to build in, what needs the user's yes, and what adb may do on Android 9 to 17. First in it: "Continue here".
+
+Before that (2026-12-24): `docs/design/2026-12-23-screen-power-and-hardening-plan.md`. Phases 0-2 are done (10.7j, 10.7k);
+then came Phase 3, link drops and Mirror recovery, which the user put before the notification bugs of step 1.
 
 0a. **Zero-touch connection (10.7b):** verified live (commit `5745afe`). What stays manual is OS consent only:
    "Allow USB debugging" on the phone and macOS Local Network approval (once per signing identity).
@@ -1820,7 +2261,7 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
 - **Home redesign.** Hero card ("Connected to <name>", link ring), live banner (Find My Phone ringing, camera or
   mirror live, with Stop), quick-action grid (Send files, Send clipboard, Control PC, Screen mirror, PC Mode,
   Phone camera). Every tile does something; the last three start and stop on the computer (`surfaces.state` RPC and
-  `surfaces.request` push, `crates/conduit-protocol/src/surfaces.rs`, 2026-12-27). The computer tells what runs and
+  `surfaces.request` and `surfaces.lens` pushes, `crates/conduit-protocol/src/surfaces.rs`, 2026-12-27). The computer tells what runs and
   what could start; scrcpy's mirror and PC Mode are invisible to the phone app otherwise. "Control PC" opens the route `remote_pc`
   (`CompanionRoutes.REMOTE_PC`) as a full-screen sheet that calls `com.conduit.companion.remotepc.RemotePcScreen()`.
 - **Setup tab** (was "Access"): live permission checks with OriginOS 6 steps, Restricted settings walkthrough
@@ -1836,3 +2277,13 @@ one row per feature and is the one to keep current. What matters most (2026-12-2
   and `~/Android/Sdk`, and works when sourced from zsh. The SDK licence must be accepted by the user
   (`~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --licenses`) before Gradle can fetch
   `platforms;android-35` and build-tools.
+
+---
+
+## 16. Windows port
+
+The third host lives in `windows/` (branch `windows`): a Flutter UI on the Dart interface `ConduitApi`, a
+flutter_rust_bridge layer and the Windows service crate `conduit_host` in their own Cargo workspace (`windows/rust`), all
+over the same `crates/`. In development: the UI runs on a fake; the bridge to the core and the first real phone come next.
+Start with `windows/README.md` (build), `windows/docs/PORTING-STATUS.md` (what works, gaps), `windows/docs/PLATFORM.md`
+(architecture) and `windows/docs/WINDOWS-PORT-PLAN.md` (plan).

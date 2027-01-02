@@ -31,9 +31,7 @@ struct FilesListing<Menu: View>: View {
                 }
                 .padding(.bottom, bottomSpace)
                 .frame(minHeight: page.size.height, alignment: .top)
-                // Beside and below the files: a click there lets go of the selection.
-                .contentShape(Rectangle())
-                .onTapGesture { selection.clear() }
+                .background { BesideFiles { selection.clear() } }
             }
         }
         .onChange(of: files.map(\.path)) { selection.keep(only: $0) }
@@ -54,6 +52,7 @@ struct FilesListing<Menu: View>: View {
                     store: store,
                     isBlurred: store.privacyBlurEnabled,
                     mouse: { mouse(item, isTarget: $0) },
+                    tick: { tick(item) },
                     activate: { activate(item) },
                     menu: { menu(targets(item)) }
                 )
@@ -71,9 +70,11 @@ struct FilesListing<Menu: View>: View {
                 FileTile(
                     item: item,
                     isSelected: selection.picked.contains(item.path),
+                    isPicking: !selection.picked.isEmpty,
                     store: store,
                     isBlurred: store.privacyBlurEnabled,
                     mouse: { mouse(item, isTarget: $0) },
+                    tick: { tick(item) },
                     activate: { activate(item) },
                     menu: { menu(targets(item)) }
                 )
@@ -84,6 +85,11 @@ struct FilesListing<Menu: View>: View {
 
     private func targets(_ item: FileItem) -> [FileItem] {
         selection.picked.contains(item.path) ? files.filter { selection.picked.contains($0.path) } : [item]
+    }
+
+    /// Adds a file to the selection or takes it out; with ⇧ all up to it.
+    private func tick(_ item: FileItem) {
+        selection.click(item.path, command: true, shift: NSApp.currentEvent?.modifierFlags.contains(.shift) == true, in: files.map(\.path))
     }
 
     private func mouse(_ item: FileItem, isTarget: Binding<Bool>) -> FileMouse {
@@ -103,6 +109,38 @@ struct FilesListing<Menu: View>: View {
     }
 }
 
+/// The circle that selects a file without any key held.
+private struct FileTick: View {
+    @Environment(\.pixelPalette) private var palette
+    let isOn: Bool
+    let name: String
+    /// Over a picture it brings its own ground.
+    var isOnPicture = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if isOn {
+                    Circle().fill(palette.primary)
+                    PixelIcon("check", size: 15, weight: .bold).foregroundStyle(palette.onPrimary)
+                } else {
+                    if isOnPicture { Circle().fill(palette.surface.opacity(0.72)) }
+                    Circle().strokeBorder(isOnPicture ? palette.onSurface : palette.outline, lineWidth: 1.5)
+                }
+            }
+            .frame(width: 22, height: 22)
+            // Easy to hit, and a miss doesn't land on the file.
+            .padding(7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PixelTactileButtonStyle(focusShape: .circle))
+        .help(isOn ? "Take it out of the selection" : "Select")
+        .accessibilityLabel("Select \(name)")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 private struct FileRow<Menu: View>: View {
     @Environment(\.pixelPalette) private var palette
     let item: FileItem
@@ -112,6 +150,7 @@ private struct FileRow<Menu: View>: View {
     let store: FileBrowserStore
     let isBlurred: Bool
     let mouse: (Binding<Bool>) -> FileMouse
+    let tick: () -> Void
     let activate: () -> Void
     @ViewBuilder let menu: () -> Menu
     /// Something is dragged over this folder.
@@ -124,6 +163,9 @@ private struct FileRow<Menu: View>: View {
                       baseColor: isTarget ? palette.primaryContainer.opacity(0.35) : isSelected ? palette.secondaryContainer : nil,
                       padding: EdgeInsets()) {
             HStack(spacing: 14) {
+                FileTick(isOn: isSelected, name: item.name, action: tick)
+                    .padding(.trailing, -8)
+
                 HStack(spacing: 14) {
                     FilePicture(item: item, px: FileThumbKey.row, iconSize: 20, thumbs: store.thumbs)
                         .frame(width: 40, height: 40)
@@ -187,7 +229,7 @@ private struct FileRow<Menu: View>: View {
                     .accessibilityLabel("More")
                 }
             }
-            .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 14))
+            .padding(EdgeInsets(top: 12, leading: 9, bottom: 12, trailing: 14))
             .background { mouse($isTarget) }
         }
         .contextMenu { menu() }
@@ -198,12 +240,16 @@ private struct FileTile<Menu: View>: View {
     @Environment(\.pixelPalette) private var palette
     let item: FileItem
     let isSelected: Bool
+    /// Something is selected: every tile shows its circle.
+    let isPicking: Bool
     let store: FileBrowserStore
     let isBlurred: Bool
     let mouse: (Binding<Bool>) -> FileMouse
+    let tick: () -> Void
     let activate: () -> Void
     @ViewBuilder let menu: () -> Menu
     @State private var isTarget = false
+    @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -235,6 +281,17 @@ private struct FileTile<Menu: View>: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, activate)
+        .accessibilityAction(named: isSelected ? "Take out of the selection" : "Select", tick)
+        .overlay(alignment: .topLeading) {
+            if isPicking || isHovered {
+                FileTick(isOn: isSelected, name: item.name, isOnPicture: true, action: tick)
+                    .padding(9)
+                    .transition(.opacity)
+                    .accessibilityHidden(true)
+            }
+        }
+        .onHover { isHovered = $0 }
+        .animation(PixelMotion.fastEffects, value: isPicking || isHovered)
         // Keyboard: Return / Space does what a double-click does.
         .pixelKeyboardFocus(.rounded(24), action: activate)
         .help(isBlurred ? "" : item.name)

@@ -51,7 +51,7 @@ import Testing
     }
 
     @Test func displayLine() {
-        #expect(PcModeTrayText.displayLine(id: 42, width: 2928, height: 1744) == "Display #42 · 2928 × 1744")
+        #expect(PcModeTrayText.displayLine(width: 2928, height: 1744) == "2928 × 1744")
     }
 
     @Test func batteryIcons() {

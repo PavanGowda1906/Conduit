@@ -3,6 +3,7 @@ package com.conduit.companion
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -61,6 +62,11 @@ class WirelessCameraStreamer(
     private var session: CameraCaptureSession? = null
     @Volatile
     private var encoder: H264SurfaceEncoder? = null
+    /** Encoders that broke before their first picture since [start]. */
+    private var broken = emptySet<String>()
+
+    /** None of them takes the camera's pictures directly on this phone. */
+    private var copies = false
     private var chars: CameraCharacteristics? = null
     private var lens = CameraLens.Back
     private var zoomX100 = 100
@@ -93,6 +99,8 @@ class WirelessCameraStreamer(
             consentWait.done()
             this.callbacks = callbacks
             this.config = config
+            broken = emptySet()
+            copies = false
             lens = config.lens
             zoomX100 = config.zoomX100
             torch = config.torch
@@ -192,16 +200,17 @@ class WirelessCameraStreamer(
         val cb = callbacks ?: return
         val cfg = config ?: return
         val cm = app.getSystemService(CameraManager::class.java) ?: return finish(StopReason.CaptureFailed)
-        val wantFront = lens == CameraLens.Front
         val id: String
         val c: CameraCharacteristics
         try {
-            val match = cm.cameraIdList.firstNotNullOfOrNull { cid ->
-                val ch = runCatching { cm.getCameraCharacteristics(cid) }.getOrNull() ?: return@firstNotNullOfOrNull null
-                val facing = ch.get(CameraCharacteristics.LENS_FACING)
-                val ok = if (wantFront) facing == CameraCharacteristics.LENS_FACING_FRONT else facing == CameraCharacteristics.LENS_FACING_BACK
-                if (ok) cid to ch else null
-            } ?: return finish(StopReason.CaptureFailed)
+            val all = cm.cameraIdList.mapNotNull { cid -> runCatching { cid to cm.getCameraCharacteristics(cid) }.getOrNull() }
+            fun of(facing: Int) = all.firstOrNull { (_, ch) -> ch.get(CameraCharacteristics.LENS_FACING) == facing }
+            val front = of(CameraCharacteristics.LENS_FACING_FRONT)
+            val back = of(CameraCharacteristics.LENS_FACING_BACK)
+            // A phone with one camera shows that one, and tells the computer which it is.
+            val match = (if (lens == CameraLens.Front) front ?: back else back ?: front) ?: all.firstOrNull()
+                ?: return finish(StopReason.CaptureFailed)
+            lens = if (match === front) CameraLens.Front else CameraLens.Back
             id = match.first
             c = match.second
         } catch (_: CameraAccessException) {
@@ -211,19 +220,22 @@ class WirelessCameraStreamer(
         }
         chars = c
         sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-        frontFacing = wantFront
+        frontFacing = lens == CameraLens.Front
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return finish(StopReason.CaptureFailed)
-        val sizes = map.getOutputSizes(MediaCodec::class.java).orEmpty().map { EncoderSettings.Size(it.width, it.height) }
-        val size = EncoderSettings.chooseCaptureSize(sizes, cfg.maxEdge) ?: return finish(StopReason.CaptureFailed)
+        val offered = if (copies) map.getOutputSizes(ImageFormat.YUV_420_888) else map.getOutputSizes(MediaCodec::class.java)
+        val sizes = offered.orEmpty().map { EncoderSettings.Size(it.width, it.height) }
+        val size = EncoderSettings.chooseCaptureSize(sizes, if (copies) minOf(cfg.maxEdge, COPIED_EDGE) else cfg.maxEdge) ?: return finish(StopReason.CaptureFailed)
         val gen = ++generation
         val enc = try {
             H264SurfaceEncoder.create(
                 size, cfg.fps, bitrate,
                 sink = { flags, pts, encoded, data -> emit(gen, flags, pts, encoded, data) },
-                onError = { handler.post { if (gen == generation) finish(StopReason.EncoderFailed) } },
+                onError = { handler.post { if (gen == generation) encoderBroke() } },
+                skip = broken,
+                copies = copies,
             )
         } catch (_: IllegalStateException) {
-            return finish(StopReason.EncoderFailed)
+            return if (copies) finish(StopReason.EncoderFailed) else openWithCopies()
         }
         encoder = enc
         try {
@@ -262,6 +274,25 @@ class WirelessCameraStreamer(
             finish(StopReason.CaptureFailed)
         }
         cb.phase(MediaPhase.Starting, camera = cameraInfo())
+    }
+
+    /** Before its first picture: goes on with the phone's next encoder, and after the last one with copies. */
+    private fun encoderBroke() {
+        val enc = encoder
+        if (enc == null || enc.gavePicture) return finish(StopReason.EncoderFailed)
+        broken = broken + enc.name
+        closeCamera()
+        when {
+            H264SurfaceEncoder.hasAnother(broken) -> open()
+            copies -> finish(StopReason.EncoderFailed)
+            else -> openWithCopies()
+        }
+    }
+
+    private fun openWithCopies() {
+        copies = true
+        broken = emptySet()
+        open()
     }
 
     private fun configureSession(camera: CameraDevice, enc: H264SurfaceEncoder, gen: Int) {
@@ -417,6 +448,11 @@ class WirelessCameraStreamer(
             stopNow()
             thread.quitSafely()
         }
+    }
+
+    private companion object {
+        /** The processor copies and encodes: no more than 720p. */
+        const val COPIED_EDGE = 1280
     }
 }
 

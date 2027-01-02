@@ -31,6 +31,8 @@ pub trait MirrorSink: Send + Sync + 'static {
     fn display(&self, _info: VirtualDisplayInfo) {}
     /// The server switched the phone's own panel, because it was asked to or by itself.
     fn panel(&self, _on: bool) {}
+    /// The phone takes no clicks and keys from this session ([`conduit_scrcpy::output::INPUT_REFUSED`]). Once.
+    fn input_refused(&self) {}
     /// The phone's clipboard changed (or was asked for). Never log it.
     fn clipboard(&self, _text: Zeroizing<String>) {}
     /// The phone applied the clipboard sent with this sequence number.

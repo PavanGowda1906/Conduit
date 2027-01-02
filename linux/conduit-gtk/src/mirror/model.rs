@@ -60,7 +60,7 @@ pub enum RouteKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
     pub kind: RouteKind,
-    /// What carries it: "USB", "Wi-Fi", "Ethernet".
+    /// What carries it: "Cable", "Wi-Fi", "Ethernet".
     pub link: &'static str,
     /// One short sentence, e.g. "Taps and swipes only, no sound."
     pub limit: Option<String>,
@@ -70,7 +70,7 @@ pub struct Route {
 
 impl Route {
     pub fn usb() -> Route {
-        Route { kind: RouteKind::Usb, link: "USB", limit: None, step: None }
+        Route { kind: RouteKind::Usb, link: "Cable", limit: None, step: None }
     }
 
     pub fn wifi() -> Route {
@@ -171,13 +171,13 @@ impl Control {
             (Control::PopOut, true) => "Bring back into Conduit",
             (Control::FullScreen, false) => "Full screen",
             (Control::FullScreen, true) => "Leave full screen",
-            (Control::Stop, _) => if camera { "Stop the camera" } else { "Stop mirroring" },
+            (Control::Stop, _) => if camera { "Close the camera" } else { "Close the phone screen" },
             (Control::Lens, _) => "Switch camera",
             (Control::Torch, false) => "Light on",
             (Control::Torch, true) => "Light off",
-            (Control::Sound, _) => "Play phone sound here",
+            (Control::Sound, _) => "Phone sound here",
             (Control::StayAwake, _) => "Keep the phone awake",
-            (Control::External, _) => "Open in a scrcpy window",
+            (Control::External, _) => "Open in a separate window",
         }
     }
 }
@@ -562,6 +562,7 @@ impl StageModel {
     /// The status line and its dot.
     pub fn status(&self) -> (Tone, String) {
         let over = |verb: &str| match &self.route {
+            Some(r) if r.kind == RouteKind::Usb => format!("{verb}, by cable"),
             Some(r) => format!("{verb} over {}", r.link),
             None => verb.to_owned(),
         };
@@ -744,7 +745,7 @@ mod tests {
     #[test]
     fn status_names_the_route() {
         let mut m = StageModel { phase: Phase::Idle, route: Some(Route::usb()), ..Default::default() };
-        assert_eq!(m.status(), (Tone::Off, "Ready over USB".into()));
+        assert_eq!(m.status(), (Tone::Off, "Ready, by cable".into()));
         m.phase = Phase::Live;
         m.route = Some(Route::companion());
         assert_eq!(m.status(), (Tone::Live, "Live over Wi-Fi".into()));
@@ -816,7 +817,7 @@ mod tests {
     fn connection_reads_the_wireless_state() {
         let s = wireless::StatusInputs { tunnel_active: true, supported: true, peer_known: true, enabled: true, usb_attached: true, ..Default::default() };
         let c = Connection::from_wireless(&s, 1, None);
-        assert_eq!(c.arm.as_deref(), Some("Arm via USB"));
+        assert_eq!(c.arm.as_deref(), Some("Turn on"));
         assert!(c.on && c.can_toggle && c.can_arm && !c.can_disarm && !c.ready);
         assert!(!c.idle_labels.is_empty());
         let armed = wireless::StatusInputs { armed_port: Some(51_234), ..s };

@@ -5,7 +5,7 @@
 use crate::client::HubEvent;
 use crate::ui::Ctx;
 use async_channel::{Receiver, Sender};
-use conduit_ffi::{CameraOrientationListener, CameraOrientationSubscription, CameraOrientationUpdate};
+use conduit_ffi::{CameraOrientationListener, CameraOrientationSubscription, CameraOrientationUpdate, CameraSensors};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -80,7 +80,9 @@ pub struct Physical {
     /// `degrees` after [`SETTLE`].
     settled: Cell<u16>,
     settle_gen: Cell<u64>,
-    sensors: Cell<Option<(u16, u16)>>,
+    sensors: Cell<Option<CameraSensors>>,
+    /// The link over which they were asked for.
+    learnt_over: Cell<Option<u64>>,
     feed: RefCell<Option<Arc<CameraOrientationSubscription>>>,
     /// Tagged with the client's number: what the previous phone sent last is dropped.
     tx: Sender<(u64, CameraOrientationUpdate)>,
@@ -98,6 +100,7 @@ impl Physical {
             settled: Cell::new(0),
             settle_gen: Cell::new(0),
             sensors: Cell::new(None),
+            learnt_over: Cell::new(None),
             feed: RefCell::default(),
             tx,
         });
@@ -122,6 +125,7 @@ impl Physical {
                 }
                 HubEvent::PhoneChanged => {
                     p.sensors.set(None);
+                    p.learnt_over.set(None);
                     p.turned(0);
                 }
                 _ => {}
@@ -148,11 +152,35 @@ impl Physical {
     }
 
     pub fn sensors(&self) -> Option<(u16, u16)> {
-        self.sensors.get()
+        self.sensors.get().map(|s| (s.back_orientation, s.front_orientation))
+    }
+
+    /// The phone's lens when it said that it has just one: `true` is the front one.
+    pub fn only_lens(&self) -> Option<bool> {
+        self.sensors.get().filter(|s| s.has_front != s.has_back).map(|s| s.has_front)
+    }
+
+    /// Asks once per link which lenses the phone has.
+    fn learn(&self) {
+        let link = self.ctx.state.with(|d| d.is_active().then_some(d.session.epoch));
+        if self.sensors.get().is_some() || link.is_none() || self.learnt_over.replace(link) == link {
+            return;
+        }
+        let me = self.me.clone();
+        self.ctx.hub.call(
+            |c| async move { c.get_camera_sensors().await },
+            move |r| {
+                if let (Some(p), Ok(s)) = (me.upgrade(), r) {
+                    p.sensors.set(Some(s));
+                    changed();
+                }
+            },
+        );
     }
 
     /// Asks the phone to report, or to stop. Call it whenever the camera or the link changed.
     pub fn follow(&self, wanted: bool) {
+        self.learn();
         self.ask(wanted);
     }
 
@@ -167,7 +195,7 @@ impl Physical {
                 |c| async move { c.get_camera_sensors().await },
                 move |r| {
                     if let (Some(p), Ok(s)) = (me.upgrade(), r) {
-                        p.sensors.set(Some((s.back_orientation, s.front_orientation)));
+                        p.sensors.set(Some(s));
                     }
                     drop(answer);
                 },

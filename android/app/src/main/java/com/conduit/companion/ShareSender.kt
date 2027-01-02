@@ -1,50 +1,90 @@
 package com.conduit.companion
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
-import java.io.File
+import android.widget.Toast
+import androidx.annotation.StringRes
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Copies picked or shared files into the app's private staging area, announces them to the Mac
- * with `handoff.share`, and leaves the Mac to pull them over the encrypted tunnel. Shared by the
- * Share Sheet target and the in-app "Send files" picker. Blocking: call off the main thread,
- * while the caller still holds the read grants. Nothing about the content is logged.
+ * Sends picked or shared files to the computer and tells the user how it ended. Copies go into the app's private
+ * staging area, are announced with `handoff.share`, and the computer pulls them over the encrypted tunnel
+ * ([ShareRun]). Shared by the Share Sheet target and the in-app "Send files" picker. Nothing about the content is logged.
  */
 object ShareSender {
-    fun sendFiles(context: Context, uris: List<Uri>): Boolean {
-        val staging = ShareHandoff.staging(context)
-        // Reserved so the periodic sweep leaves this half-copied share alone.
-        val id = staging.beginShare()
-        val staged = ArrayList<StagedFile>()
-        val own = ownAuthorities(context)
-        val budget = ShareCopyBudget(freeSpace = staging::usableSpace)
-        try {
-            for ((i, uri) in uris.withIndex()) {
-                if (staged.size >= ShareCodec.MAX_FILES) break
-                val outcome = copyOne(context, own, staging, budget, id, staged.size, uri, i)
-                outcome.file?.let(staged::add)
-                // Out of space or over the intent total: the remaining files would fail too.
-                if (outcome.verdict == CopyVerdict.IntentLimit || outcome.verdict == CopyVerdict.LowSpace) break
+    /**
+     * Sends [uris] in the background and closes [screen]: a computer that fetches 200 photos takes minutes, and an
+     * invisible screen would block the phone meanwhile. [allSent] is what to say when every file arrived.
+     */
+    fun sendAndClose(screen: Activity, uris: List<Uri>, @StringRes allSent: Int) {
+        val app = screen.applicationContext
+        val link = TunnelLink()
+        val notice = ShareNotice(app, uris.size) { link.cancelled = true }
+        val open = AtomicReference<Activity?>(screen)
+        val close = Runnable { open.getAndSet(null)?.finish() }
+        say(app, app.resources.getQuantityString(R.plurals.send_files_sending, uris.size, uris.size), Toast.LENGTH_SHORT)
+        Thread({
+            val own = ownAuthorities(app)
+            // Checked before the first query touches a URI (see isAcceptedSource).
+            val accepted = uris.filter { ShareIntakeGuard.isAcceptedSource(it.scheme, it.authority, own, app.packageName) }.toSet()
+            accepted.forEach { uri -> rights.keep(uri) { app.grantUriPermission(app.packageName, uri, READ) } }
+            // With notifications off, Android shows messages of an app only while a screen of it is open: that way at
+            // least a short send can say how it ended.
+            val mute = !NotificationManagerCompat.from(app).areNotificationsEnabled()
+            main.postDelayed(close, if (mute) MUTE_STAY_MS else 0)
+            try {
+                val report = ShareRun(ShareHandoff.staging(app), link, onProgress = notice::show).send(uris.size) { i ->
+                    uris[i].takeIf { it in accepted }?.let { open(app, it, i) }
+                }
+                if (link.cancelled) {
+                    say(app, app.getString(R.string.share_cancelled, report.sent, report.chosen), Toast.LENGTH_SHORT)
+                } else {
+                    tell(app, report, allSent)
+                }
+            } catch (_: IOException) {
+                say(app, app.getString(R.string.share_failed), Toast.LENGTH_SHORT)
+            } catch (_: RuntimeException) {
+                say(app, app.getString(R.string.share_failed), Toast.LENGTH_SHORT)
+            } finally {
+                notice.end()
+                main.post(close)
+                accepted.forEach { uri -> rights.drop(uri) { app.revokeUriPermission(app.packageName, uri, READ) } }
             }
-            if (staged.isEmpty()) {
-                staging.release(id)
-                return false
-            }
-            staging.register(id, staged)
-            val sent = CompanionService.pushShare(ShareEvent(id, ShareContent.Files(staged.map { it.meta })))
-            if (!sent) staging.release(id)
-            return sent
-        } catch (e: Throwable) {
-            staging.release(id)
-            throw e
+        }, "conduit-share").apply {
+            isDaemon = true
+            start()
         }
     }
 
-    private class Outcome(val file: StagedFile?, val verdict: CopyVerdict)
+    /** The computer that was connected when the user chose the files, and only that one. */
+    private class TunnelLink : ShareLink {
+        private val token = SessionRegistry.shared.token()
+
+        /** The user tapped "Cancel". */
+        @Volatile var cancelled = false
+        override val wanted get() = !cancelled && SessionRegistry.shared.token() == token
+        override val connected get() = CompanionService.isClientConnected
+        override fun announce(event: ShareEvent) = CompanionService.pushShare(event)
+    }
+
+    /**
+     * The right to read a shared file belongs to the screen it was handed to: once the user leaves that by Home or
+     * Back, files not opened yet are refused. So the app passes the right on to itself, where it lasts until it is
+     * taken back (or the phone restarts).
+     */
+    private val rights = SharedHold<Uri>()
+    private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
 
     /** Every authority Conduit's own package declares, so its providers are never a share source. */
     private fun ownAuthorities(context: Context): Set<String> = runCatching {
@@ -58,21 +98,7 @@ object ShareSender {
         ShareIntakeGuard.splitAuthorities(info.providers.orEmpty().map { it.authority })
     }.getOrDefault(emptySet())
 
-    private fun copyOne(
-        context: Context,
-        own: Set<String>,
-        staging: ShareStaging,
-        budget: ShareCopyBudget,
-        shareId: Long,
-        slot: Int,
-        uri: Uri,
-        ordinal: Int,
-    ): Outcome {
-        val skip = Outcome(null, CopyVerdict.Ok)
-        // Only content:// grants from another app's provider are honored: file:// would let a
-        // sender name our private files, and our own authorities would make Conduit a confused
-        // deputy for its own providers (F-17). Checked before the first query touches the URI.
-        if (!ShareIntakeGuard.isAcceptedSource(uri.scheme, uri.authority, own, context.packageName)) return skip
+    private fun open(context: Context, uri: Uri, ordinal: Int): ShareSource {
         val contentResolver = context.contentResolver
         var name: String? = null
         var declared = -1L
@@ -84,29 +110,60 @@ object ShareSender {
                 }
             }
         }
-        val start = budget.beginFile(declared)
-        if (start != CopyVerdict.Ok) return Outcome(null, start)
-        val dest = staging.slotFile(shareId, slot)
-        val result = try {
-            val input = contentResolver.openInputStream(uri) ?: return skip
-            input.use { src -> ShareCopier.copy(src, dest, budget, COPY_BUFFER) }
-        } catch (_: IOException) {
-            dest.delete()
-            return skip
-        } catch (_: SecurityException) {
-            dest.delete()
-            return skip
-        }
-        if (result.verdict != CopyVerdict.Ok) return Outcome(null, result.verdict)
         val rawMime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
         val mime = if (rawMime.isNotEmpty() && rawMime.length <= ShareCodec.MAX_MIME_LEN && rawMime.none { Character.isISOControl(it) }) {
             rawMime
         } else {
             "application/octet-stream"
         }
-        val meta = SharedFileMeta(ShareIntentClassifier.sanitizeName(name, ordinal), mime, result.bytes)
-        return Outcome(StagedFile(meta, File(dest.path)), CopyVerdict.Ok)
+        return ShareSource(ShareIntentClassifier.sanitizeName(name, ordinal), mime, declared) { contentResolver.openInputStream(uri) }
     }
 
-    private const val COPY_BUFFER = 256 * 1024
+    /** The reasons to give, in the order of [ShareReport], each with its number of files. */
+    internal fun reasons(report: ShareReport): List<Pair<Int, Int>> = listOf(
+        R.plurals.share_left_unreadable to report.unreadable,
+        R.plurals.share_left_too_large to report.tooLarge,
+        R.plurals.share_left_no_space to report.noSpace,
+        R.plurals.share_left_cut_off to report.cutOff,
+        R.plurals.share_left_refused to report.refused,
+    ).filter { it.second > 0 }
+
+    private fun tell(app: Context, report: ShareReport, @StringRes allSent: Int) {
+        if (report.sent == report.chosen) {
+            say(app, app.getString(allSent), Toast.LENGTH_SHORT)
+            return
+        }
+        val title = if (report.sent == 0) app.getString(R.string.share_failed)
+        else app.getString(R.string.share_part_sent, report.sent, report.chosen)
+        val why = reasons(report).map { (text, n) -> app.resources.getQuantityString(text, n, n) }
+        // Somebody may delete the photos next, and a message that is gone after three seconds is easily missed.
+        val notices = NotificationManagerCompat.from(app)
+        if (!notices.areNotificationsEnabled()) {
+            say(app, title, Toast.LENGTH_LONG)
+            return
+        }
+        ShareHandoff.ensureChannel(app)
+        val n = NotificationCompat.Builder(app, ShareHandoff.CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(title)
+            .setContentText(why.joinToString(" "))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(why.joinToString("\n")))
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        try {
+            notices.notify(NOTICE_TAG, noticeIds.incrementAndGet(), n)
+        } catch (_: SecurityException) {
+            // Taken back a moment ago.
+        }
+    }
+
+    private fun say(app: Context, text: String, length: Int) {
+        main.post { Toast.makeText(app, text, length).show() }
+    }
+
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    private val noticeIds = AtomicInteger()
+    private const val MUTE_STAY_MS = 10_000L
+    private const val NOTICE_TAG = "share-result"
 }

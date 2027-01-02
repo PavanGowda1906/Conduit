@@ -12,6 +12,12 @@ interface DeviceBackend {
     fun mediaControl(action: Int)
     fun callControl(action: Int)
 
+    /** [CallControls.NONE] while no call is up. */
+    fun callControls(): CallControls
+
+    /** 409 when the call is over, or it can't do this. */
+    fun callCommand(command: CallCommand)
+
     /** The playing app's own controls; [PlayerState.NONE] when nothing plays. */
     fun player(): PlayerState
 
@@ -42,6 +48,8 @@ interface DeviceBackend {
         override fun telemetry(includeArtwork: Boolean): TelemetrySnapshot = unavailable()
         override fun mediaControl(action: Int) = unavailable()
         override fun callControl(action: Int) = unavailable()
+        override fun callControls(): CallControls = unavailable()
+        override fun callCommand(command: CallCommand) = unavailable()
         override fun player(): PlayerState = unavailable()
         override fun playerCommand(command: PlayerCommand) = unavailable()
         override fun playerIcon(packageName: String, icon: Int): ByteArray = unavailable()
@@ -71,6 +79,9 @@ class DefaultDeviceBackend(
         DeviceCodec.CALL_END -> telemetry.call.end()
         else -> throw ProtocolException("unknown call action")
     }
+
+    override fun callControls() = telemetry.callControls.controls()
+    override fun callCommand(command: CallCommand) = telemetry.callControls.run(command)
 
     override fun ringStart(durationMs: Long) = telemetry.ring.start(durationMs)
     override fun ringStop() {

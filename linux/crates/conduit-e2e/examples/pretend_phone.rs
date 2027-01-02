@@ -3,7 +3,7 @@
 //!
 //! `pretend_phone CONFIG_DIR DATA_DIR ADDRESS` pairs that throwaway profile of the app with itself (`CONFIG_DIR` and
 //! `DATA_DIR` are the app's own folders in it), listens on `ADDRESS:27777` and takes orders on stdin:
-//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `hang-up`, `copy TEXT`, `plain-player`,
+//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `answered`, `hang-up`, `copy TEXT`, `plain-player`,
 //! `slow MILLISECONDS`, `drop`, `gone SECONDS`, `forget` (the pairing), `calls`, `state`, `quit`.
 //! Everything it holds is made up here. It prints method names, counts and lengths.
 
@@ -11,10 +11,12 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Duration;
 
-use conduit_e2e::{battery, chat_notification, MockPhone, SECRET};
+use conduit_e2e::{battery, call_notification, chat_notification, MockPhone, SECRET};
 use conduit_platform::secrets::{PairedDevice, SecretStore};
 use conduit_platform::settings::{PhoneEntry, Settings};
+use conduit_protocol::calls::{CallControls, CallRoute};
 use conduit_protocol::device::{CallPhase, TelemetryPush};
+use conduit_protocol::handoff::ScreenshotEvent;
 use conduit_protocol::{AppEntry, CallState, LanStatus, MediaState, PlayerButton, PlayerState, RatingKind};
 
 const PEER: &str = "00000000pretendphone0000000000ff";
@@ -44,20 +46,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (title, text) = said.split_once('|').unwrap_or((said, ""));
                 p.post_notification(chat_notification(id.parse()?, title, text));
             }
+            // Whoever REST names rings: the alert of the phone's own call app says so.
+            "caller" => p.post_notification(call_notification(rest)),
             "battery" => p.push_battery(battery(rest.parse()?, false)),
             "ring" => p.push(TelemetryPush::Ring { is_ringing: true }.to_push()?),
-            "call" | "hang-up" => p.push(
-                TelemetryPush::Call(CallState {
-                    supported: true,
-                    permission_granted: true,
-                    enabled: true,
-                    can_control: true,
-                    phase: if order == "call" { CallPhase::Ringing } else { CallPhase::Idle },
-                    is_incoming: order == "call",
-                    since_ms: 0,
-                })
-                .to_push()?,
-            ),
+            "call" | "hang-up" => {
+                p.push(
+                    TelemetryPush::Call(CallState {
+                        supported: true,
+                        permission_granted: true,
+                        enabled: true,
+                        can_control: true,
+                        phase: if order == "call" { CallPhase::Ringing } else { CallPhase::Idle },
+                        is_incoming: order == "call",
+                        since_ms: 0,
+                    })
+                    .to_push()?,
+                );
+                if order == "hang-up" {
+                    p.with_state(|s| s.call_controls = None);
+                    p.take_back_notification(&call_notification(""));
+                }
+            }
+            // answered [old|two|three]: the call is up, on a phone with nothing allowed yet, or with two or three places for it.
+            "answered" => {
+                let is_old = rest == "old";
+                let mut routes = vec![CallRoute::Earpiece, CallRoute::Speaker];
+                if rest == "three" {
+                    routes.insert(1, CallRoute::Bluetooth);
+                }
+                p.push_call(Some(CallControls {
+                    can_mute: true,
+                    can_hold: !is_old,
+                    can_keypad: !is_old,
+                    can_route: !is_old,
+                    needs_allowing: is_old,
+                    route: (!is_old).then_some(CallRoute::Earpiece),
+                    routes: if is_old { Vec::new() } else { routes },
+                    ..CallControls::default()
+                }));
+            }
+            // The call that was started from the computer is up.
+            "dialled" => {
+                p.push(
+                    TelemetryPush::Call(CallState {
+                        supported: true,
+                        permission_granted: true,
+                        enabled: true,
+                        can_control: true,
+                        phase: CallPhase::OffHook,
+                        is_incoming: false,
+                        since_ms: 0,
+                    })
+                    .to_push()?,
+                );
+            }
+            // photo NAME BYTES: just taken with its camera. It tells of it only if it was asked to.
+            "photo" => {
+                let (name, bytes) = rest.split_once(' ').ok_or("photo NAME BYTES")?;
+                let path = format!("/DCIM/Camera/{name}");
+                let picture: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0].into_iter().chain(std::iter::repeat(7)).take(bytes.parse()?).collect();
+                p.vfs().put_file(&path, &picture)?;
+                let taken = ScreenshotEvent {
+                    media_id: 1,
+                    vfs_path: path,
+                    name: name.into(),
+                    mime: "image/jpeg".into(),
+                    size_bytes: picture.len() as u64,
+                    width: 40,
+                    height: 30,
+                    taken_ms: 1_700_000_000_000,
+                    preview_jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
+                };
+                if p.with_state(|s| s.tells_pictures) {
+                    p.push(taken.to_push()?);
+                }
+            }
             "slow" => p.with_state(|s| s.read_delay = Duration::from_millis(rest.parse().unwrap_or(0))),
             // Another music app: no buttons of its own, so the desktop offers a heart.
             "plain-player" => {
@@ -84,17 +148,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "state" => p.with_state(|s| {
                 println!(
-                    "sessions {} wrong keys {} notifications {} dismissed {} replies {:?} actions {} clipboard {} playing {} ringing {} rating {:?}",
+                    "sessions {} wrong keys {} notifications {} dismissed {} opened {} replies {:?} actions {} clipboard {} playing {} ringing {} pictures {} rating {:?} call {:?}",
                     p.authenticated_sessions(),
                     p.auth_failures(),
                     s.notifications.len(),
                     s.dismissed.len(),
+                    s.opened.len(),
                     s.replies.iter().map(|(_, t)| t.len()).collect::<Vec<_>>(),
                     s.actions.len(),
                     s.clipboard.len(),
                     s.media.is_playing,
                     s.is_ringing,
+                    s.tells_pictures,
                     s.player.as_ref().map(|p| p.rating).unwrap_or_default(),
+                    s.call_commands,
                 );
             }),
             "quit" => break,
@@ -141,6 +208,8 @@ fn start(address: &str, secret: &[u8]) -> Result<MockPhone, Box<dyn std::error::
     phone.with_state(|s| {
         s.clipboard = "Sample clipboard".into();
         s.battery = Some(battery(64, false));
+        // Every alert has a picture, as a chat has its sender's.
+        s.alert_picture = Some(include_bytes!("../../../packaging/icons/hicolor/64x64/apps/io.conduit.Conduit.png").to_vec());
         s.notifications =
             vec![chat_notification(1, "Sample sender", "First sample"), chat_notification(2, "Another", "Second sample")];
         s.media = MediaState {

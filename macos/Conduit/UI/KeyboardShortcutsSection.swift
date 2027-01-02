@@ -103,7 +103,7 @@ final class ShortcutRecorder: ObservableObject {
     }
 }
 
-/// Settings › Keyboard Shortcuts: every bindable action by scope, with search, in-place recording,
+/// Settings › Shortcuts, once opened: every bindable action by scope, with search, in-place recording,
 /// clear and per-row reset, conflict warnings with one-click Reassign, and Reset to Defaults.
 struct KeyboardShortcutsSection: View {
 
@@ -141,18 +141,13 @@ private struct KeyboardShortcutsEditor: View {
         }
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("KEYBOARD SHORTCUTS")
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.onSurfaceVariant)
-                Spacer()
-                PixelPillButton("Reset to Defaults", icon: "restart_alt", role: .tonal, height: 32) {
+            HStack(spacing: 10) {
+                searchField
+                PixelPillButton("Reset all…", icon: "restart_alt", role: .surface, height: 38) {
                     confirmingResetAll = true
                 }
                 .disabled(!store.hasCustomizations)
             }
-
-            searchField
 
             ForEach(groups, id: \.0) { scope, actions in
                 if !actions.isEmpty {
@@ -179,7 +174,7 @@ private struct KeyboardShortcutsEditor: View {
                 }
             }
 
-            Text("Click a shortcut (or focus it and press Space) to record a new one. Esc cancels, Delete clears it. Mirror Mode and PC Mode shortcuts only work while their window is frontmost, so they can reuse keys other apps need.")
+            Text("Click a shortcut (or focus it and press Space) to record a new one. Esc cancels, Delete clears it. Those for the phone's screen and PC Mode only work while their window is in front, so they can reuse keys other apps need.")
                 .font(PixelTypography.labelSmall)
                 .foregroundStyle(palette.onSurfaceVariant)
                 .padding(.horizontal, 4)
@@ -213,14 +208,17 @@ private struct KeyboardShortcutsEditor: View {
                 Button { query = "" } label: {
                     PixelIcon("close", size: 16)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                 .help("Clear search")
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: 44)
-        .pixelSurface(palette.surfaceContainerHigh, in: Capsule())
+        .frame(height: 38)
+        .background(palette.surfaceContainerLow, in: Capsule())
     }
 
     private func scopeHeader(_ scope: ShortcutScope) -> some View {
@@ -350,7 +348,7 @@ private struct KeyboardShortcutsEditor: View {
             .padding(.horizontal, 14)
             .frame(minWidth: 112)
             .frame(height: 34)
-            .background(isRecording ? palette.primaryContainer : palette.surfaceContainerLow, in: Capsule())
+            .background(isRecording ? palette.strong.color : palette.surfaceContainerLow, in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(PixelTactileButtonStyle(pressedScale: 0.96))
@@ -360,7 +358,7 @@ private struct KeyboardShortcutsEditor: View {
     }
 
     private func pillForeground(combo: KeyCombo?, isRecording: Bool, isWarning: Bool) -> Color {
-        if isRecording { return palette.onPrimaryContainer }
+        if isRecording { return palette.strong.text }
         if combo == nil { return palette.onSurfaceVariant }
         return isWarning ? palette.error : palette.onSurface
     }

@@ -544,7 +544,7 @@ public struct ScrcpyConfig: Equatable, Sendable {
     public var avoidsOpus = false
     /// Game Mode and controllers (`ScrcpyInput.wanted`).
     public var input = ScrcpyInput()
-    /// Where the Mirror's window opens; `nil`: scrcpy's choice.
+    /// Where the Mirror's or the camera's window opens; `nil`: scrcpy's choice.
     public var place: ScrcpyWindowPlace?
     /// How far the Mirror's view is turned, clockwise.
     public var quarterTurns = 0

@@ -1,0 +1,6 @@
+controls 0f000100080b
+bare 010100000000
+mute 0001
+unhold 0100
+key 0223
+route 0302

@@ -29,10 +29,10 @@ object A11yText {
 /** UI strings built from the protocol constants they state, so they cannot drift (R-83). */
 object UiText {
     fun pairingLocked(): String =
-        "Pairing closed after ${com.conduit.companion.PairingProtocol.MAX_FAILED_ATTEMPTS} failed attempts."
+        "Pairing stopped after ${com.conduit.companion.PairingProtocol.MAX_FAILED_ATTEMPTS} wrong tries. Get a new code and try again."
 
     fun pairingExpired(): String =
-        "Pairing window expired after ${com.conduit.companion.PairingProtocol.TTL_MS / 1000} seconds."
+        "This code has expired after ${com.conduit.companion.PairingProtocol.TTL_MS / 1000} seconds. Get a new one and try again."
 
     /** The security code read out digit by digit (R-74), e.g. "Security code 1 2 3, 4 5 6". */
     fun sasCode(code: String): String {

@@ -12,6 +12,8 @@
 //! notif.reply      key str | text str
 //! notif.action     key str | index u8
 //! notif.dismiss    key str
+//! notif.open       key str
+//! notif.picture    key str -> PNG (<= 96 KiB), 404 when it has none
 //! notif.clear      (empty)
 //! sys.permissions  -> listener_granted bool | listener_bound bool | post_notifications bool | all_files bool
 //!
@@ -23,6 +25,7 @@
 //! `Debug` output of every type carrying notification content is redacted so titles, bodies and
 //! one-time codes can never reach a log through `{:?}`.
 
+use crate::apps_camera::validate_icon_png;
 use crate::error::ProtocolError;
 use crate::rpc::Push;
 use crate::wire::{put_opt_string, put_string, Reader};
@@ -32,6 +35,10 @@ pub const METHOD_NOTIF_LIST: &str = "notif.list";
 pub const METHOD_NOTIF_REPLY: &str = "notif.reply";
 pub const METHOD_NOTIF_ACTION: &str = "notif.action";
 pub const METHOD_NOTIF_DISMISS: &str = "notif.dismiss";
+/// A tap on the alert: the phone opens what it is about. 409: it opens nothing.
+pub const METHOD_NOTIF_OPEN: &str = "notif.open";
+/// The picture an alert carries, such as the sender's.
+pub const METHOD_NOTIF_PICTURE: &str = "notif.picture";
 pub const METHOD_NOTIF_CLEAR: &str = "notif.clear";
 pub const METHOD_SYS_PERMISSIONS: &str = "sys.permissions";
 
@@ -49,6 +56,7 @@ pub const MAX_BODY_LEN: usize = 4096;
 pub const MAX_ACTION_TITLE_LEN: usize = 256;
 pub const MAX_REPLY_LEN: usize = 4096;
 pub const MAX_ACTIONS: usize = 16;
+pub const MAX_PICTURE_LEN: usize = 96 * 1024;
 /// Upper bound on records in one `notif.list` response (keeps the frame well under `MAX_PAYLOAD`).
 pub const MAX_LIST_LEN: usize = 256;
 
@@ -60,6 +68,8 @@ const FLAG_SILENT: u8 = 0x08;
 /// update), so an identical re-post with a newer `post_time_ms` is a new alert. Older peers ignore
 /// it; when clear, the record's bytes are exactly what they were before the bit existed.
 pub const FLAG_ALERTING: u8 = 0x10;
+/// Bit 5: the phone's own alert for a call that rings or goes on. Older peers ignore it, too.
+pub const FLAG_CALL: u8 = 0x20;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationAction {
@@ -111,6 +121,9 @@ pub struct NotificationRecord {
     /// The post alerted on the phone (wire flag [`FLAG_ALERTING`]); an identical re-post with a
     /// newer post time toasts again. Phones that predate the bit always send `false`.
     pub is_alerting: bool,
+    /// The alert of the app that makes this phone's calls, while one rings or goes on (wire flag [`FLAG_CALL`]).
+    /// Phones that predate the bit always send `false`.
+    pub is_call: bool,
     pub title: String,
     pub text: String,
     pub actions: Vec<NotificationAction>,
@@ -127,6 +140,7 @@ impl fmt::Debug for NotificationRecord {
             .field("is_media", &self.is_media)
             .field("is_silent", &self.is_silent)
             .field("is_alerting", &self.is_alerting)
+            .field("is_call", &self.is_call)
             .field("actions", &self.actions.len())
             .finish_non_exhaustive()
     }
@@ -181,6 +195,9 @@ impl NotificationRecord {
         if self.is_alerting {
             flags |= FLAG_ALERTING;
         }
+        if self.is_call {
+            flags |= FLAG_CALL;
+        }
         out.push(flags);
         put_string(out, &self.title, MAX_TITLE_LEN)?;
         put_string(out, &self.text, MAX_BODY_LEN)?;
@@ -226,6 +243,7 @@ impl NotificationRecord {
             is_media: flags & FLAG_MEDIA != 0,
             is_silent: flags & FLAG_SILENT != 0,
             is_alerting: flags & FLAG_ALERTING != 0,
+            is_call: flags & FLAG_CALL != 0,
             title,
             text,
             actions,
@@ -384,7 +402,15 @@ fn check_key(key: &str) -> Result<(), ProtocolError> {
     Ok(())
 }
 
-/// `notif.dismiss` request body.
+/// `notif.picture` response body: checked, as every picture from the phone is.
+pub fn decode_picture(body: Vec<u8>) -> Result<Vec<u8>, ProtocolError> {
+    if body.len() > MAX_PICTURE_LEN || validate_icon_png(&body).is_err() {
+        return Err(ProtocolError::Malformed("invalid notification picture"));
+    }
+    Ok(body)
+}
+
+/// Request body of `notif.dismiss`, `notif.open` and `notif.picture`.
 pub fn encode_key_request(key: &str) -> Result<Vec<u8>, ProtocolError> {
     check_key(key)?;
     let mut out = Vec::with_capacity(2 + key.len());
@@ -428,6 +454,7 @@ mod tests {
             is_media: false,
             is_silent: false,
             is_alerting: false,
+            is_call: false,
             title: "Ana".into(),
             text: "Code 482913".into(),
             actions: vec![
@@ -494,6 +521,18 @@ mod tests {
     }
 
     #[test]
+    fn call_flag_is_bit5_and_keeps_the_layout() {
+        assert_eq!(FLAG_CALL, 0x20);
+        let plain = sample().encode().expect("encode");
+        let call = NotificationRecord { is_call: true, ..sample() };
+        let bytes = call.encode().expect("encode");
+        let diff: Vec<usize> = (0..bytes.len()).filter(|&i| bytes[i] != plain[i]).collect();
+        assert_eq!((bytes.len(), diff.len()), (plain.len(), 1));
+        assert_eq!(bytes[diff[0]] ^ plain[diff[0]], FLAG_CALL);
+        assert_eq!(NotificationRecord::decode(&bytes).expect("decode"), call);
+    }
+
+    #[test]
     fn push_events_roundtrip() {
         let rec = sample();
         let mut no_tag = sample();
@@ -548,6 +587,17 @@ mod tests {
         assert_eq!(encode_key_request("ab").expect("k"), [2, 0, b'a', b'b']);
         assert_eq!(encode_action_request("ab", 3).expect("a"), [2, 0, b'a', b'b', 3]);
         assert_eq!(encode_reply_request("k", "hi").expect("r"), [1, 0, b'k', 2, 0, b'h', b'i']);
+    }
+
+    #[test]
+    fn a_picture_is_a_small_png() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2];
+        assert_eq!(decode_picture(png.clone()).expect("png"), png);
+        png.resize(MAX_PICTURE_LEN + 1, 0);
+        assert!(decode_picture(png).is_err(), "too large");
+        for bad in [vec![], vec![0xFF, 0xD8, 0xFF, 0xE0], b"<svg/>".to_vec()] {
+            assert!(decode_picture(bad).is_err());
+        }
     }
 
     #[test]

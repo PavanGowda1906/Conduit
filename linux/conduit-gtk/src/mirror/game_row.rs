@@ -1,4 +1,4 @@
-//! The Game Mode switch among the Mirror's switches (the Mac's `GameModeRow` and the rules of its
+//! The Game mode switch among the Mirror's switches (the Mac's `GameModeRow` and the rules of its
 //! `ScrcpyInput.swift`). Conduit's own phone window locks the pointer while it runs, so unlike on the Mac a
 //! running mirror goes on.
 
@@ -23,7 +23,7 @@ struct Facts {
     on: bool,
     /// Why this desktop cannot lock the pointer.
     missing: Option<String>,
-    /// Flex Display is on: the mirror shows a display of its own.
+    /// Flex display is on: the mirror shows a display of its own.
     flex: bool,
     phone_sdk: Option<u32>,
     basic: bool,
@@ -34,7 +34,7 @@ struct Facts {
 /// Why a mirror with these options would open without it.
 fn problem(flex: bool, phone_sdk: Option<u32>) -> Option<&'static str> {
     (flex && phone_sdk.is_some_and(|v| v < SEPARATE_DISPLAY_SDK))
-        .then_some("Game Mode with Flex Display needs Android 15 or newer.")
+        .then_some("Game mode with Flex display needs Android 15 or newer.")
 }
 
 /// The line under the name, and whether the switch does anything here.
@@ -46,14 +46,14 @@ fn words(f: &Facts) -> (String, bool) {
         return (super::window_rows::NEEDS_FULL.into(), f.on);
     }
     if f.external {
-        return ("Works in Conduit's own phone window, not in a scrcpy window".into(), f.on);
+        return ("Works in Conduit's own phone window, not in a separate window".into(), f.on);
     }
     if !f.on {
         return (FOR_GAMES.into(), true);
     }
     let line = match problem(f.flex, f.phone_sdk) {
         Some(why) => why.to_owned(),
-        None => format!("{HOW_TO_LEAVE} {} ends Game Mode.", game::shortcut_text()),
+        None => format!("{HOW_TO_LEAVE} {} ends Game mode.", game::shortcut_text()),
     };
     (line, true)
 }
@@ -73,12 +73,12 @@ impl GameRow {
             let Some(g) = current() else { return };
             let why = problem(l.env.switch(MirrorSwitch::FlexDisplay), g.phone_sdk()).filter(|_| on);
             match why {
-                Some(why) => l.env.notice(&format!("Game Mode is unavailable. {why}")),
+                Some(why) => l.env.notice(&format!("Game mode is unavailable. {why}")),
                 None => g.switch(on),
             }
             l.controller.follow();
         };
-        GameRow { row: SwitchRow::new("sports_esports", "Game Mode", FOR_GAMES, flip) }
+        GameRow { row: SwitchRow::new("sports_esports", "Game mode", FOR_GAMES, flip) }
     }
 
     /// `external`: the mirror is or will be a window of scrcpy's own.
@@ -105,7 +105,7 @@ mod tests {
     // `separateDisplaySdk` cases of the Mac's ScrcpyInputTests.
     #[test]
     fn a_display_of_its_own_needs_android_15() {
-        assert_eq!(problem(true, Some(34)), Some("Game Mode with Flex Display needs Android 15 or newer."));
+        assert_eq!(problem(true, Some(34)), Some("Game mode with Flex display needs Android 15 or newer."));
         assert_eq!(problem(true, Some(35)), None);
         assert_eq!(problem(true, None), None, "not known yet");
         assert_eq!(problem(false, Some(30)), None, "the phone's own screen");
@@ -118,7 +118,7 @@ mod tests {
         let on = Facts { on: true, ..Facts::default() };
         assert_eq!(
             words(&on).0,
-            "Press the Super key to free the pointer. Click the picture to go on. Ctrl+Alt+G ends Game Mode."
+            "Press the Super key to free the pointer. Click the picture to go on. Ctrl+Alt+G ends Game mode."
         );
         let old = Facts { flex: true, phone_sdk: Some(33), ..on.clone() };
         assert!(words(&old).0.contains("needs Android 15"));

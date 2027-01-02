@@ -6,7 +6,7 @@ public struct AlertFields: Equatable, Sendable {
     public let appLabel: String
     public let title: String
     public let text: String
-    /// "Hide Sensitive Apps", or the phone itself, keeps the content off this Mac.
+    /// "Hide sensitive apps", or the phone itself, keeps the content off this Mac.
     public let isHidden: Bool
 
     public init(package: String, appLabel: String, title: String, text: String, isHidden: Bool) {
@@ -123,7 +123,7 @@ public struct EarlierAlerts<Item> {
         public let key: String
         public let item: Item
         public let removedMs: Int64
-        /// It arrived while "Hide Sensitive Apps" was on, so its app is known not to be one of them
+        /// It arrived while "Hide sensitive apps" was on, so its app is known not to be one of them
         /// or its content is already hidden.
         public let isChecked: Bool
     }
@@ -141,7 +141,7 @@ public struct EarlierAlerts<Item> {
         if entries.count > Self.maxCount { entries.removeLast(entries.count - Self.maxCount) }
     }
 
-    /// "Hide Sensitive Apps" was switched on: only the phone's list says which apps it means, and
+    /// "Hide sensitive apps" was switched on: only the phone's list says which apps it means, and
     /// these alerts are no longer on it, so what came in before goes.
     public mutating func forgetUnchecked() { entries.removeAll { !$0.isChecked } }
 
@@ -164,16 +164,31 @@ public protocol ListedAlert {
 /// The phone's alerts as this Mac holds them: the ones on the phone now, and the ones that left it.
 /// Memory only.
 ///
-/// `hiding` is "Hide Sensitive Apps". Which apps it means is decided when an alert is read from the
+/// `hiding` is "Hide sensitive apps". Which apps it means is decided when an alert is read from the
 /// phone, so an alert that came in while it was off is marked, and covered once it is on.
 public struct AlertShelf<Item: ListedAlert> {
     public private(set) var active: [String: Item] = [:]
     public private(set) var earlier = EarlierAlerts<Item>()
     private var unchecked: Set<String> = []
+    /// "Clear all" was pressed: still on the phone, until it is too late to undo it.
+    public private(set) var clearing: Set<String> = []
 
     public init() {}
 
+    /// What the list shows.
+    public var shown: [String: Item] { clearing.isEmpty ? active : active.filter { !clearing.contains($0.key) } }
+
+    /// Ongoing ones stay, as the phone keeps them.
+    public mutating func startClearing() {
+        clearing.formUnion(active.values.filter { !$0.isOngoing }.map(\.key))
+    }
+
+    public mutating func bringBack(_ key: String) { clearing.remove(key) }
+    public mutating func bringBackAll() { clearing = [] }
+
     public mutating func keep(_ item: Item, hiding: Bool) {
+        // Something new in it, which nobody has seen: it isn't cleared.
+        if let old = active[item.key], item.postTimeMs > old.postTimeMs { clearing.remove(item.key) }
         active[item.key] = item
         if hiding || item.redacted || item.isTest {
             unchecked.remove(item.key)
@@ -184,6 +199,7 @@ public struct AlertShelf<Item: ListedAlert> {
 
     /// It left the phone. Ongoing rows and test alerts are not worth keeping.
     public mutating func retire(_ key: String, nowMs: Int64) {
+        clearing.remove(key)
         guard let item = active.removeValue(forKey: key) else { return }
         let isChecked = unchecked.remove(key) == nil
         guard !item.isOngoing, !item.isTest else { return }
@@ -207,7 +223,7 @@ public struct AlertShelf<Item: ListedAlert> {
         }
     }
 
-    /// "Hide Sensitive Apps" was switched on. What came in before is covered at once, whether or not
+    /// "Hide sensitive apps" was switched on. What came in before is covered at once, whether or not
     /// the phone answers now; the next reading brings back what need not be hidden. Returns the keys
     /// of the covered alerts.
     public mutating func coverUnchecked() -> [String] {
@@ -221,11 +237,7 @@ public struct AlertShelf<Item: ListedAlert> {
     public mutating func drop(_ key: String) {
         active[key] = nil
         unchecked.remove(key)
-    }
-
-    public mutating func dropActive() {
-        active = [:]
-        unchecked = []
+        clearing.remove(key)
     }
 
     public mutating func forgetEarlier() { earlier.forgetAll() }

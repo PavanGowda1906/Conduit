@@ -29,7 +29,7 @@ struct ShortcutListView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: PcModeStyle.spaceLG) {
             HStack {
-                Text("Keyboard and Trackpad")
+                Text("Keyboard and trackpad")
                     .font(PcModeStyle.titleMd)
                     .foregroundColor(PcModeStyle.onSurface)
                 Spacer(minLength: 0)
@@ -41,7 +41,7 @@ struct ShortcutListView: View {
                         .frame(height: 28)
                 }
                 .buttonStyle(PcModeFlatButtonStyle(resting: PcModeStyle.containerHigh))
-                .help("Open Conduit Settings; the keys are under Keyboard Shortcuts")
+                .help("Opens Settings, Shortcuts")
             }
             ScrollView(.vertical) {
                 HStack(alignment: .top, spacing: PcModeStyle.spaceXL) {
@@ -78,7 +78,7 @@ struct ShortcutListView: View {
     }
 
     private var pointer: some View {
-        section("Mouse and Trackpad") {
+        section("Mouse and trackpad") {
             ForEach(PcModeShortcutList.pointer, id: \.how) { row in
                 line(row.what) {
                     Text(row.how)

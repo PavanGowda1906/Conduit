@@ -62,7 +62,7 @@ impl TaskClient {
         match self.run(&shell::ignore_orientation_requests(display)?, phone::DEFAULT_TIMEOUT).await {
             Ok(_) => {}
             // Older than Android 12: such an app turns the display, and the desktop still works.
-            Err(PhoneError::Refused(line)) if line.starts_with("Unknown command") => {}
+            Err(PhoneError::Refused(line)) if conduit_scrcpy::shell::is_unknown(&line) => {}
             Err(e) => return Err(e),
         }
         let freeform = match self
@@ -70,7 +70,7 @@ impl TaskClient {
             .await
         {
             Ok(_) => true,
-            Err(PhoneError::Refused(line)) if line.starts_with("Unknown command") => false,
+            Err(PhoneError::Refused(line)) if conduit_scrcpy::shell::is_unknown(&line) => false,
             Err(e) => return Err(e),
         };
         self.by_shell.store(!freeform, Ordering::Relaxed);
@@ -285,6 +285,9 @@ pub fn error_text(e: &PhoneError) -> String {
     match e {
         PhoneError::Adb(conduit_adb::AdbError::Timeout) => "the phone did not answer in time".into(),
         PhoneError::Adb(conduit_adb::AdbError::NotFound) => "adb was not found".into(),
+        PhoneError::Refused(line) if conduit_scrcpy::shell::is_unknown(line) => {
+            "this phone's Android has no way to do this from a computer. Do it on the phone.".into()
+        }
         other => other.to_string(),
     }
 }

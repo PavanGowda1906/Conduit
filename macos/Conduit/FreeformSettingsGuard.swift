@@ -161,7 +161,7 @@ actor FreeformSettingsGuard {
             let send = { (command: [String]) -> (ok: Bool, unknown: Bool) in
                 guard let r = AdbRunner.runBlocking(adbPath: adb, arguments: base + command, timeout: 8) else { return (false, false) }
                 let refusal = PhoneShellOutput.refusal(in: r.output)
-                return (r.succeeded && refusal == nil, refusal?.hasPrefix("Unknown command") == true)
+                return (r.succeeded && refusal == nil, refusal.map(PhoneShellOutput.isUnknown) == true)
             }
             var lit = send(PhoneShellCommand.displayPowerReset)
             if lit.unknown { lit = send(PhoneShellCommand.displayPowerOnLegacy) }

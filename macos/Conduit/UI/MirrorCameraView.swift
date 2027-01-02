@@ -2,8 +2,7 @@ import ConduitHelpers
 import ConduitScrcpy
 import SwiftUI
 
-/// PixelOS Screen Mirror, PC Mode, and upright Phone Camera controls powered by
-/// `ScrcpySessionManager` and `CameraController`.
+/// The Mirror page: the phone's screen, PC Mode and the phone's camera, each with Start or Stop and its Options closed.
 struct MirrorCameraView: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -11,66 +10,23 @@ struct MirrorCameraView: View {
     @State private var scrcpyError: String?
     @State private var containerWidth: CGFloat = 960
 
-    private struct DesktopPreset: Identifiable, Hashable {
-        let id: String
-        let label: String
-        let width: Int
-        let height: Int
-        let dpi: Int
-    }
-
-    private let desktopPresets: [DesktopPreset] = [
-        DesktopPreset(id: "1080p160", label: "1920 × 1080 · 160 dpi", width: 1920, height: 1080, dpi: 160),
-        DesktopPreset(id: "1080p240", label: "1920 × 1080 · 240 dpi", width: 1920, height: 1080, dpi: 240),
-        DesktopPreset(id: "1440p280", label: "2560 × 1440 · 280 dpi", width: 2560, height: 1440, dpi: 280),
-        DesktopPreset(id: "1440p200", label: "2560 × 1440 · 200 dpi", width: 2560, height: 1440, dpi: 200),
-        DesktopPreset(id: "720p160", label: "1280 × 720 · 160 dpi", width: 1280, height: 720, dpi: 160),
-    ]
+    /// The cards whose Options are open; remembered in the defaults.
+    @State private var open = Set(MirrorCard.allCases.filter { UserDefaults.standard.bool(forKey: $0.optionsKey.rawValue) })
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 headerBar
+                notices
 
-                if !env.scrcpy.isAvailable && env.streamRoute != .wirelessH264 {
-                    warningBanner(ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found")
-                }
-                if env.streamRoute == .bridgeScrcpy {
-                    routeBanner("No cable needed: Mirror, PC Mode, App Windows, Camera, sound and keyboard all run over the encrypted \(env.tunnel.routeShortName) connection.")
-                }
-                if env.tunnel.state == .active, env.tunnel.isWifiRoute, case .unavailable(let why) = env.streamRoute {
-                    routeBanner(why)
-                }
-                if env.tunnel.state == .active, env.tunnel.isWifiRoute {
-                    noAdbMirrorRow
-                }
-                if let error = scrcpyError ?? env.scrcpy.lastError {
-                    warningBanner(error)
-                }
-
+                screenCard
+                pcModeCard
+                cameraCard
+            }
+            // Behind the content, not a row in it: a zero-height row would double the spacing.
+            .background {
                 GeometryReader { proxy in
-                    Color.clear.frame(height: 0)
-                        .preference(key: MirrorWidthKey.self, value: proxy.size.width)
-                }
-                .frame(height: 0)
-
-                if containerWidth >= 860 {
-                    HStack(alignment: .top, spacing: 20) {
-                        VStack(spacing: 20) {
-                            screenMirrorCard
-                            pcModeCard
-                        }
-                        .frame(maxWidth: .infinity)
-
-                        phoneCameraCard
-                            .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    VStack(spacing: 20) {
-                        screenMirrorCard
-                        pcModeCard
-                        phoneCameraCard
-                    }
+                    Color.clear.preference(key: MirrorWidthKey.self, value: proxy.size.width)
                 }
             }
             .padding(.horizontal, 28)
@@ -85,443 +41,254 @@ struct MirrorCameraView: View {
             if MirrorAutostart.shouldStart(isWanted: UserDefaults.standard.bool(forKey: DefaultsKey.mirrorStartOnOpen.rawValue),
                                            isIdle: !env.isMirroring && !env.pcMode.isActive && !env.isCameraRunning && !env.screenRecording.isActive,
                                            scrcpyReachesPhone: env.streamRoute.isScrcpy) {
-                env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+                toggleScreen()
             }
         }
     }
 
-    // MARK: - Header
+    private var headerBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Mirror")
+                .font(PixelTypography.headlineMedium)
+                .foregroundStyle(palette.onSurface)
+                .accessibilityAddTraits(.isHeader)
+            Text("Your phone's screen, its apps and its camera on this Mac")
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
+        }
+    }
+
+    // MARK: - What is in the way
 
     @ViewBuilder
-    private var headerBar: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Mirror & Camera")
-                    .font(PixelTypography.headlineMedium)
+    private var notices: some View {
+        if !env.scrcpy.isAvailable, env.streamRoute != .wirelessH264 {
+            notice(ScrcpySessionManager.LaunchError.scrcpyNotFound.errorDescription ?? "scrcpy not found", isError: true) {
+                PixelPillButton("How to fix", role: .surface, height: 32) { env.commands.showSettings(.tools) }
+            }
+            // It needs neither scrcpy nor adb.
+            if env.tunnel.state == .active, env.tunnel.isWifiRoute { simpleMirror }
+        } else if env.tunnel.state != .active, !routeUsable {
+            let step = HomeStep(env)
+            notice(step == .pair ? "No phone yet." : env.tunnel.lastError ?? "Your phone isn't connected.") {
+                if let title = step.leadsOn {
+                    PixelPillButton(title, role: .primary, height: 32) { step.leadOn(env) }
+                }
+            }
+        } else if case .unavailable(let why) = env.streamRoute {
+            notice(why + ".") {
+                PixelPillButton("How to fix", role: .surface, height: 32) { env.commands.showSettings(.wirelessMirroring) }
+            }
+            if env.tunnel.isWifiRoute { simpleMirror }
+        }
+        if let error = scrcpyError ?? env.scrcpy.lastError {
+            notice(error, isError: true) {}
+        }
+    }
+
+    private func notice(_ text: String, isError: Bool = false, @ViewBuilder button: () -> some View) -> some View {
+        HStack(spacing: 10) {
+            PixelIcon(isError ? "warning" : "info", size: 18, isFilled: isError)
+                .foregroundStyle(isError ? palette.onErrorContainer : palette.accent)
+            Text(text)
+                .font(PixelTypography.bodyMedium)
+                .foregroundStyle(isError ? palette.onErrorContainer : palette.onSurface)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            button()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .pixelSurface(isError ? palette.errorContainer : palette.surfaceContainerHigh,
+                      in: RoundedRectangle(cornerRadius: 24, style: .continuous), tone: isError ? .error : .neutral)
+    }
+
+    /// The mirror without adb: the only one after a phone restart, and still behind scrcpy otherwise.
+    private var simpleMirror: some View {
+        HStack(spacing: 12) {
+            PixelPillButton("Open the simple view (beta)", icon: "smartphone", role: .tonal, height: 36) {
+                env.wireless.startMirror()
+            }
+            Text("Comes from the phone app, which asks on the phone each time. To click and type in it, allow Control from the computer there, in Conduit › Setup.")
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: - Phone screen
+
+    private var screenCard: some View {
+        let running = env.isMirroring || env.isMirrorOpening
+        let wireless = env.streamRoute == .wirelessH264 || env.wireless.isActive(.mirror)
+        return card(.screen, state: running ? (env.isMirrorOpening ? .opening : .on) : .off,
+                    canPress: running || routeUsable, press: toggleScreen) {
+            if running, !wireless { StreamNumbersLine(meter: env.streamMeter, key: .screen) }
+            if wireless { wirelessMirrorNote }
+            if !open.contains(.screen), env.screenRecording.isActive || env.screenRecording.lastError != nil { screenRecording }
+        } options: {
+            columns {
+                screenPicture
+            } _: {
+                if !wireless { screenSwitches }
+                screenRecording
+                if env.tunnel.state == .active, env.tunnel.isWifiRoute, routeUsable { simpleMirror }
+            }
+        }
+    }
+
+    private func toggleScreen() {
+        scrcpyError = nil
+        env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
+    }
+
+    private var screenRecording: some View {
+        ScreenRecordingPanel(recorder: env.screenRecording, refusal: env.screenRecording.refusal,
+                             place: "in “\(env.screenRecording.folder.lastPathComponent)” as \(env.screenRecording.format.title)")
+    }
+
+    @ViewBuilder
+    private var screenPicture: some View {
+        choice("Picture quality", value: presetBinding.wrappedValue == nil ? "Your own values" : nil) {
+            segmentedStrip(items: [
+                (ScrcpyQualityPreset?.some(.balanced), "Balanced"),
+                (.some(.sharp), "Sharp"),
+                (.some(.lowLatency), "Least delay"),
+            ], selection: presetBinding)
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            let mbps = Int(Double(env.scrcpy.screenOptions.bitRate ?? 8_000_000) / 1_000_000.0)
+            HStack {
+                Text("Bit rate (Mbit/s)")
+                    .font(PixelTypography.labelMedium)
                     .foregroundStyle(palette.onSurface)
-                Text("The phone's screen in a window, a desktop of its own, and its camera")
+                Spacer()
+                Text("\(mbps)")
+                    .font(PixelTypography.numeric(13, weight: .semibold))
+                    .foregroundStyle(palette.primary)
+                    .pixelNumericTransition(value: mbps)
+            }
+            PixelSlider("Bit rate", value: bitRateMbpsBinding, in: 4...24, step: 4, stopCount: 6, spoken: "\(mbps) megabits per second")
+            // One number under each stop.
+            HStack(spacing: 0) {
+                ForEach([4, 8, 12, 16, 20, 24], id: \.self) { stop in
+                    if stop > 4 { Spacer(minLength: 0) }
+                    Text("\(stop)").frame(width: 20)
+                }
+            }
+            .font(PixelTypography.numeric(11, weight: .regular))
+            .foregroundStyle(palette.onSurfaceVariant)
+            if let note = ScrcpyRouteTuning.bitRateNote(env.scrcpy.screenOptions, route: env.scrcpy.routeNow) {
+                Text(note)
                     .font(PixelTypography.bodyMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        .padding(14)
+        .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            Spacer()
+        chips("Largest size", "mirror.maxSize", [(Int?.none, "Full"), (1920, "1920 px"), (1280, "1280 px"), (1024, "1024 px"), (800, "800 px")],
+              selected: env.scrcpy.screenOptions.maxSize) { env.scrcpy.screenOptions.maxSize = $0 }
+        chips("Pictures per second", "mirror.fps", [(Int?.none, "Auto"), (30, "30"), (60, "60"), (90, "90"), (120, "120")],
+              selected: env.scrcpy.screenOptions.maxFPS) { env.scrcpy.screenOptions.maxFPS = $0 }
+        chips("Video format", "mirror.codec", [(.h264, "H.264"), (.h265, "H.265")],
+              selected: env.scrcpy.screenOptions.codec) { env.scrcpy.screenOptions.codec = $0 }
+        chips("Rotation", "mirror.rotation", [
+            (ScrcpyRotationLock.unlocked, "With the phone"), (.initial, "As it starts"), (.locked(degrees: 0), "0°"),
+            (.locked(degrees: 90), "90°"), (.locked(degrees: 180), "180°"), (.locked(degrees: 270), "270°"),
+        ], selected: env.scrcpy.screenOptions.rotationLock) { env.scrcpy.screenOptions.rotationLock = $0 }
+    }
 
-            HStack(spacing: 6) {
-                PixelIcon("speed", size: 15)
-                    .foregroundStyle(env.scrcpy.isAvailable ? palette.primary : palette.error)
-                Text(env.scrcpy.isAvailable
-                     ? "Renderer: \(env.scrcpy.screenOptions.renderDriver.rawValue.capitalized)"
-                     : "scrcpy missing")
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.onSurface)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(palette.surfaceContainerHigh, in: Capsule())
+    private var screenSwitches: some View {
+        PixelSegmentedGroup {
+            switchRow("Phone sound here", subtitle: "What the phone plays comes out of this Mac", position: .first, isOn: screenToggle(\.audioEnabled))
+            switchRow("Stay awake", subtitle: "The phone doesn't sleep while it is plugged in", position: .middle, isOn: screenToggle(\.stayAwake))
+            switchRow("Turn the phone's screen off", subtitle: "The phone stays dark while you use it here, and unlocked. Counts at once when its screen is open here", position: .middle, isOn: screenOffBinding)
+            switchRow("Always on top", subtitle: "The window stays above those of other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
+            switchRow("No title bar", subtitle: "Only the picture, without a window around it", position: .middle, isOn: screenToggle(\.borderless))
+            GameModeRow(gameMode: env.gameMode, options: env.scrcpy.screenOptions)
+                .disabled(env.screenRecording.isActive)
+            switchRow("Flex Display", subtitle: "A second screen for the phone, in whatever shape you give the window", position: .last, isOn: screenToggle(\.flexDisplay))
         }
     }
 
-    // MARK: - Screen Mirror Card
+    // MARK: - PC Mode
 
-    @ViewBuilder
-    private var screenMirrorCard: some View {
-        let running = env.isMirroring
-        let wireless = env.streamRoute == .wirelessH264 || env.wireless.isActive(.mirror)
-        PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.surfaceContainer)
-                            .frame(width: 44, height: 44)
-                        PixelIcon("screen_share", size: 22, isFilled: running)
-                            .foregroundStyle(palette.primary)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Screen Mirror")
-                            .font(PixelTypography.titleLarge)
-                            .foregroundStyle(palette.onSurface)
-                        Text(wireless
-                             ? "\(PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName)) · without scrcpy"
-                             : "\(scrcpyRoute) · the phone's screen and sound in a window")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                        if running, !wireless { StreamNumbersLine(meter: env.streamMeter, key: .screen) }
-                    }
-
-                    Spacer()
-
-                    if running {
-                        Text("Live")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onPrimaryContainer)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.primaryContainer, in: Capsule())
-                    }
-                }
-
-                // Quality Preset Segmented Strip
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("STREAMING PRESET")
-                        Spacer()
-                        // None of the three is marked then.
-                        if presetBinding.wrappedValue == nil { Text("Your own values") }
-                    }
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.outline)
-
-                    segmentedStrip(items: [
-                        (ScrcpyQualityPreset?.some(.balanced), "Balanced"),
-                        (.some(.sharp), "Sharp"),
-                        (.some(.lowLatency), "Low Latency"),
-                    ], selection: presetBinding)
-                }
-
-                // Bitrate PixelSlider
-                VStack(alignment: .leading, spacing: 8) {
-                    let mbps = Double(env.scrcpy.screenOptions.bitRate ?? 8_000_000) / 1_000_000.0
-                    HStack {
-                        Text("Bit Rate")
-                            .font(PixelTypography.labelMedium)
-                            .foregroundStyle(palette.onSurface)
-                        Spacer()
-                        Text("\(Int(mbps)) Mbps")
-                            .font(PixelTypography.numeric(13, weight: .semibold))
-                            .foregroundStyle(palette.primary)
-                            .pixelNumericTransition(value: Int(mbps))
-                    }
-                    PixelSlider(value: bitRateMbpsBinding, in: 4...24, step: 4, stopCount: 6)
-                    // One number under each stop.
-                    HStack(spacing: 0) {
-                        ForEach([4, 8, 12, 16, 20, 24], id: \.self) { stop in
-                            if stop > 4 { Spacer(minLength: 0) }
-                            Text("\(stop)").frame(width: 20)
-                        }
-                    }
-                    .font(PixelTypography.numeric(11, weight: .regular))
-                    .foregroundStyle(palette.onSurfaceVariant)
-                    if let note = ScrcpyRouteTuning.bitRateNote(env.scrcpy.screenOptions, route: env.scrcpy.routeNow) {
-                        Text(note)
-                            .font(PixelTypography.bodyMedium)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(14)
-                .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-
-                // Max Size, FPS, Codec & Rotation Lock Chips
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("MAX SIZE")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        PixelGlideScope("mirror.maxSize") {
-                        HStack(spacing: 8) {
-                            ForEach([
-                                (Int?.none, "Native"),
-                                (Int?.some(1920), "1920 px"),
-                                (Int?.some(1280), "1280 px"),
-                                (Int?.some(1024), "1024 px"),
-                                (Int?.some(800), "800 px"),
-                            ], id: \.1) { sizeVal, title in
-                                PixelFilterChip(title, isSelected: env.scrcpy.screenOptions.maxSize == sizeVal) {
-                                    env.scrcpy.screenOptions.maxSize = sizeVal
-                                }
-                            }
-                        }
-                        }
-                    }
-
-                    Text("MAX FPS")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            PixelGlideScope("mirror.fps") {
-                            ForEach([
-                                (Int?.none, "Auto FPS"),
-                                (Int?.some(30), "30 fps"),
-                                (Int?.some(60), "60 fps"),
-                                (Int?.some(90), "90 fps"),
-                                (Int?.some(120), "120 fps"),
-                            ], id: \.1) { fpsVal, title in
-                                PixelFilterChip(title, isSelected: env.scrcpy.screenOptions.maxFPS == fpsVal) {
-                                    env.scrcpy.screenOptions.maxFPS = fpsVal
-                                }
-                            }
-                            }
-                        }
-                    }
-
-                    Text("CODEC")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            PixelGlideScope("mirror.codec") {
-                            PixelFilterChip("H.264", isSelected: env.scrcpy.screenOptions.codec == .h264) {
-                                env.scrcpy.screenOptions.codec = .h264
-                            }
-                            PixelFilterChip("H.265", isSelected: env.scrcpy.screenOptions.codec == .h265) {
-                                env.scrcpy.screenOptions.codec = .h265
-                            }
-                            }
-                        }
-                    }
-
-                    Text("ROTATION LOCK")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        PixelGlideScope("mirror.rotation") {
-                        HStack(spacing: 8) {
-                            ForEach([
-                                (ScrcpyRotationLock.unlocked, "Unlocked"),
-                                (.initial, "Initial"),
-                                (.locked(degrees: 0), "0°"),
-                                (.locked(degrees: 90), "90°"),
-                                (.locked(degrees: 180), "180°"),
-                                (.locked(degrees: 270), "270°"),
-                            ], id: \.1) { lockVal, title in
-                                PixelFilterChip(title, isSelected: env.scrcpy.screenOptions.rotationLock == lockVal) {
-                                    env.scrcpy.screenOptions.rotationLock = lockVal
-                                }
-                            }
-                        }
-                        }
-                    }
-                }
-
-                // Segmented Feature Switches
-                if wireless {
-                    wirelessMirrorNote
-                } else {
-                PixelSegmentedGroup {
-                    switchRow("Audio Passthrough", subtitle: "Stream phone audio to Mac", position: .first, isOn: screenToggle(\.audioEnabled))
-                    switchRow("Stay Awake", subtitle: "Keep device awake while plugged in", position: .middle, isOn: screenToggle(\.stayAwake))
-                    switchRow("Turn Screen Off", subtitle: "Phone screen dark while mirroring; it stays unlocked. Applies now if a mirror runs", position: .middle, isOn: screenOffBinding)
-                    switchRow("Always on Top", subtitle: "Float mirror window above other apps", position: .middle, isOn: screenToggle(\.alwaysOnTop))
-                    switchRow("Borderless Window", subtitle: "Hide the window's title bar", position: .middle, isOn: screenToggle(\.borderless))
-                    GameModeRow(gameMode: env.gameMode, options: env.scrcpy.screenOptions)
-                        .disabled(env.screenRecording.isActive)
-                    switchRow("Flex Display", subtitle: "Resizable virtual display mirror", position: .last, isOn: screenToggle(\.flexDisplay))
-                }
-                }
-
-                ScreenRecordingPanel(recorder: env.screenRecording, refusal: env.screenRecording.refusal,
-                                     place: "\(env.screenRecording.format.title) in \(env.screenRecording.folder.lastPathComponent)")
-
-                PixelPillButton(
-                    running ? "Stop Mirror" : (wireless ? "Start Wireless Mirror" : "Start Mirror"),
-                    icon: running ? "close" : "play_arrow",
-                    role: running ? .destructive : .primary,
-                    height: 44,
-                    fillWidth: true
-                ) {
-                    scrcpyError = nil
-                    env.toggleMirror(ScrcpyConfig(mode: .screen(env.scrcpy.screenOptions), windowTitle: "Conduit — Phone"))
-                }
-                .disabled(!running && !routeUsable)
-            }
-        }
-    }
-
-    // MARK: - PC Mode Card
-
-    @ViewBuilder
     private var pcModeCard: some View {
         let pc = env.pcMode
-        let running = pc.isActive
-        PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.surfaceContainer)
-                            .frame(width: 44, height: 44)
-                        PixelIcon("desktop_windows", size: 22, isFilled: running)
-                            .foregroundStyle(palette.primary)
-                    }
+        let state: MirrorCard.State
+        switch pc.phase {
+        case .idle: state = .off
+        case .preparing, .launching: state = .opening
+        case .running: state = .on
+        case .stopping: state = .closing
+        }
+        return card(.pcMode, state: state, line: pc.statusLine, canPress: state != .closing && (state != .off || env.streamRoute.isScrcpy),
+                    press: { env.pcMode.toggle() }) {
+            if pc.display != nil { StreamNumbersLine(meter: env.streamMeter, key: .desktop) }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("PC Mode (Virtual Display)")
-                            .font(PixelTypography.titleLarge)
-                            .foregroundStyle(palette.onSurface)
-                        Text(pc.statusLine ?? "Desktop-sized virtual display with freeform app windows")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                        if pc.display != nil { StreamNumbersLine(meter: env.streamMeter, key: .desktop) }
-                    }
-                    Spacer()
+            if let error = pc.lastError {
+                Text(error)
+                    .font(PixelTypography.bodyMedium)
+                    .foregroundStyle(palette.onErrorContainer)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
 
-                    if pc.display != nil {
-                        Text("Live")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onPrimaryContainer)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(palette.primaryContainer, in: Capsule())
-                    }
+            if pc.pendingRestore != nil, !pc.isActive {
+                // R-31: the phone kept PC Mode's settings; put them back on request.
+                PixelPillButton("Put the phone's settings back", icon: "restart_alt", role: .surface, height: 36) {
+                    env.pcMode.restoreNow()
                 }
+                .help("Turns the phone's screen back on and puts back the window settings PC Mode changed")
+            }
 
-                if let error = pc.lastError {
-                    Text(error)
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onErrorContainer)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(palette.errorContainer, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if !pc.windows.isEmpty {
+                ChipFlow {
+                    ForEach(pc.windows, id: \.taskId) { pcWindowChip($0.package) }
                 }
-
-                if pc.pendingRestore != nil, !running {
-                    // R-31: the phone kept PC Mode's settings; put them back on request.
-                    PixelPillButton("Restore Phone Settings Now", icon: "restart_alt", role: .tonal, height: 36) {
-                        env.pcMode.restoreNow()
-                    }
-                    .help("Turns the phone's screen back on and puts back the window settings PC Mode changed")
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("DISPLAY RESOLUTION")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-
-                    PixelGlideScope("mirror.desktop") {
-                        FlowChipWrap(items: desktopChoices) { choice in
-                            PixelFilterChip(choice.label, isSelected: pc.settings.resolution == choice.resolution) {
-                                env.pcMode.settings.resolution = choice.resolution
-                            }
-                        }
-                    }
-                }
-
+            }
+        } options: {
+            columns {
+                chips("Size", "mirror.desktop", desktopSizes, selected: pc.settings.resolution) { env.pcMode.settings.resolution = $0 }
                 if pc.settings.resolution == .matchScreen {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if let match = env.pcMode.previewPlan(resolution: .matchScreen) {
-                            Text("\(String(match.width)) × \(String(match.height)) · \(match.dpi) dpi on the chosen screen")
-                                .font(PixelTypography.numeric(12, weight: .medium))
-                                .foregroundStyle(palette.onSurfaceVariant)
-                        }
-                        Text("DENSITY")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.outline)
-                        PixelGlideScope("mirror.desktopDensity") {
-                            HStack(spacing: 8) {
-                                ForEach([(DesktopDensity.compact, "Compact"), (.standard, "Default"), (.large, "Large")], id: \.1) { value, title in
-                                    PixelFilterChip(title, isSelected: pc.settings.density == value) {
-                                        env.pcMode.settings.density = value
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    chips("Text and window size", "mirror.desktopDensity", [(DesktopDensity.compact, "Small"), (.standard, "Normal"), (.large, "Large")],
+                          selected: pc.settings.density) { env.pcMode.settings.density = $0 }
                 }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("WINDOW")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-                    PixelGlideScope("mirror.desktopStyle") {
-                        HStack(spacing: 8) {
-                            ForEach([(DesktopWindowStyle.fullScreen, "Full Screen"), (.windowed, "Windowed")], id: \.1) { value, title in
-                                PixelFilterChip(title, isSelected: pc.settings.style == value) {
-                                    env.pcMode.settings.style = value
-                                }
-                            }
-                        }
-                    }
-                }
-
+            } _: {
+                chips("Window", "mirror.desktopStyle", [(DesktopWindowStyle.fullScreen, "Full screen"), (.windowed, "In a window")],
+                      selected: pc.settings.style) { env.pcMode.settings.style = $0 }
                 if NSScreen.screens.count > 1 {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("SCREEN")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.outline)
-                        PixelGlideScope("mirror.desktopScreen") {
-                            FlowChipWrap(items: screenChoices) { choice in
-                                PixelFilterChip(choice.name, isSelected: pc.settings.screenID == choice.screenID) {
-                                    env.pcMode.settings.screenID = choice.screenID
-                                }
-                            }
-                        }
-                    }
+                    chips("Screen", "mirror.desktopScreen", screenChoices, selected: pc.settings.screenID) { env.pcMode.settings.screenID = $0 }
                 }
-
                 PixelSegmentedGroup {
-                    switchRow("PC Mode Audio", subtitle: "Forward audio from virtual display", position: .single, isOn: Binding(
+                    switchRow("Phone sound here", subtitle: "What PC Mode plays comes out of this Mac", position: .single, isOn: Binding(
                         get: { env.pcMode.settings.audioEnabled },
                         set: { env.pcMode.settings.audioEnabled = $0 }
                     ))
                 }
-
-                if !pc.windows.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("OPEN WINDOWS")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.outline)
-                        FlowChipWrap(items: pc.windows.map { PcWindowChip(taskId: $0.taskId, package: $0.package) }) { w in
-                            pcWindowChip(w.package)
-                        }
-                    }
-                }
-
-                if running {
-                    Text("Resolution and window changes apply the next time PC Mode starts.")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                }
-
-                PixelPillButton(
-                    pc.phase == .stopping ? "Stopping…" : (running ? "Stop PC Mode" : "Start PC Mode"),
-                    icon: running ? "close" : "open_in_new",
-                    role: running ? .destructive : .primary,
-                    height: 44,
-                    fillWidth: true
-                ) {
-                    env.pcMode.toggle()
-                }
-                .disabled(pc.phase == .stopping || (!running && !env.streamRoute.isScrcpy))
-                .help("PC Mode creates a virtual display through adb: USB, or Wireless scrcpy over encrypted Wi-Fi")
+                if pc.isActive { caption("Changes count from the next start of PC Mode.") }
             }
         }
     }
 
-    private struct DesktopChoice: Identifiable {
-        let id: String
-        let label: String
-        let resolution: PcModeSettings.Resolution
+    private var desktopSizes: [(PcModeSettings.Resolution, String)] {
+        [(.matchScreen, "Like this screen"),
+         (.fixed(width: 1280, height: 720, dpi: 160), "1280 × 720"),
+         (.fixed(width: 1920, height: 1080, dpi: 160), "1920 × 1080"),
+         (.fixed(width: 1920, height: 1080, dpi: 240), "1920 × 1080, large text"),
+         (.fixed(width: 2560, height: 1440, dpi: 200), "2560 × 1440"),
+         (.fixed(width: 2560, height: 1440, dpi: 280), "2560 × 1440, large text")]
     }
 
-    private struct ScreenChoice: Identifiable {
-        let id: String
-        let name: String
-        let screenID: UInt32?
-    }
-
-    private struct PcWindowChip: Identifiable {
-        let taskId: Int
-        let package: String
-        var id: Int { taskId }
-    }
-
-    /// "Match Screen" followed by the fixed presets.
-    private var desktopChoices: [DesktopChoice] {
-        [DesktopChoice(id: "match", label: "Match Screen", resolution: .matchScreen)]
-            + desktopPresets.map {
-                DesktopChoice(id: $0.id, label: $0.label, resolution: .fixed(width: $0.width, height: $0.height, dpi: $0.dpi))
-            }
-    }
-
-    private var screenChoices: [ScreenChoice] {
-        [ScreenChoice(id: "main", name: "Main Screen", screenID: nil)]
-            + NSScreen.screens.compactMap { screen in
-                PcModeController.screenID(of: screen).map { ScreenChoice(id: String($0), name: screen.localizedName, screenID: $0) }
-            }
+    private var screenChoices: [(UInt32?, String)] {
+        [(nil, "Main screen")] + NSScreen.screens.compactMap { screen in
+            PcModeController.screenID(of: screen).map { ($0, screen.localizedName) }
+        }
     }
 
     @ViewBuilder
@@ -544,203 +311,37 @@ struct MirrorCameraView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(palette.surfaceContainer, in: Capsule())
+        .background(palette.surfaceContainerLow, in: Capsule())
     }
 
-    // MARK: - Phone Camera Card
+    // MARK: - Phone camera
 
-    @ViewBuilder
-    private var phoneCameraCard: some View {
+    private var cameraCard: some View {
         let running = env.isCameraRunning
-        let wireless = env.streamRoute == .wirelessH264 || env.wireless.isActive(.camera)
-        // Changing these relaunches scrcpy, which would end the file.
-        let locked = env.cameraRecording.isActive || env.camera.isRecordingLocked
-        PixelCard(radius: 28, padding: 22, surfaceColor: palette.surfaceContainerLow) {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.surfaceContainer)
-                            .frame(width: 44, height: 44)
-                        PixelIcon("photo_camera", size: 22, isFilled: running)
-                            .foregroundStyle(palette.primary)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Phone Camera")
-                            .font(PixelTypography.titleLarge)
-                            .foregroundStyle(palette.onSurface)
-                        Text(wireless
-                             ? "\(PhoneStreamRoute.wirelessH264.subtitle(over: env.tunnel.routeShortName)) · without scrcpy"
-                             : "\(scrcpyRoute) · the picture stays upright when the phone turns")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.onSurfaceVariant)
-                    }
-
-                    Spacer()
-
-                    if env.cameraRecording.isRecording {
-                        HStack(spacing: 5) {
-                            PixelIcon("fiber_manual_record", size: 14, isFilled: true)
-                            Text("Recording")
-                                .font(PixelTypography.labelSmall)
-                        }
-                        .foregroundStyle(palette.onErrorContainer)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(palette.errorContainer, in: Capsule())
-                    } else if running {
-                        HStack(spacing: 5) {
-                            PixelIcon("videocam", size: 14, isFilled: true)
-                            Text("Streaming")
-                                .font(PixelTypography.labelSmall)
-                        }
-                        .foregroundStyle(palette.onPrimaryContainer)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(palette.primaryContainer, in: Capsule())
-                    }
+        let wireless = env.cameraRoute == .wirelessH264 || env.wireless.isActive(.camera)
+        return card(.camera, state: running ? (env.isCameraOpening ? .opening : .on) : .off,
+                    line: env.cameraRecording.isRecording ? "On, recording" : nil,
+                    canPress: running || routeUsable, press: {
+            scrcpyError = nil
+            env.toggleCamera()
+        }) {
+            if !env.camera.statusLine.isEmpty { caption(env.camera.statusLine) }
+            if !open.contains(.camera), env.cameraRecording.isActive || env.cameraRecording.lastError != nil { cameraRecording }
+        } options: {
+            columns {
+                if wireless {
+                    caption("Lens, turning, zoom, light and photos are in the camera's own window.")
+                } else {
+                    // Changing these starts scrcpy again, which would end the file.
+                    let locked = env.cameraRecording.isActive || env.camera.isRecordingLocked
+                    cameraPicture
+                        .disabled(locked)
+                        .opacity(locked ? 0.45 : 1)
                 }
-
-                // Back / Front Segmented Pill
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("CAMERA LENS")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-
-                    segmentedStrip(items: [
-                        (ScrcpyCameraFacing.back, "Back Camera"),
-                        (ScrcpyCameraFacing.front, "Front Camera"),
-                    ], selection: cameraFacingBinding)
-                }
-                .disabled(locked)
-                .opacity(locked ? 0.45 : 1)
-
-                // Orientation Chips (Auto + 0°/90°/180°/270°)
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("ORIENTATION")
-                            .font(PixelTypography.labelSmall)
-                            .foregroundStyle(palette.outline)
-                        Spacer()
-                        if env.camera.orientationMode == .auto {
-                            Text("Phone turned \(env.camera.physicalDeg)°")
-                                .font(PixelTypography.numeric(11, weight: .semibold))
-                                .foregroundStyle(palette.primary)
-                                .pixelNumericTransition(value: env.camera.physicalDeg)
-                        }
-                    }
-
-                    PixelGlideScope("camera.orientation") {
-                    HStack(spacing: 8) {
-                        ForEach([
-                            ("auto", "Auto"),
-                            ("0", "0°"),
-                            ("90", "90°"),
-                            ("180", "180°"),
-                            ("270", "270°"),
-                        ], id: \.0) { val, title in
-                            PixelFilterChip(title, isSelected: currentOrientationTag == val) {
-                                if val == "auto" {
-                                    env.camera.setOrientationMode(.auto)
-                                } else {
-                                    env.camera.setOrientationMode(.manual(val))
-                                }
-                            }
-                        }
-                    }
-                    }
-
-                    Text("Auto turns the picture with the phone. Pick an angle to keep it.")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                }
-                .disabled(locked)
-
-                // Aspect Ratio Chips
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("ASPECT RATIO")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-
-                    PixelGlideScope("camera.aspect") {
-                    HStack(spacing: 8) {
-                        ForEach([
-                            ("default", "Default"),
-                            ("sensor", "Sensor"),
-                            ("4:3", "4:3"),
-                            ("16:9", "16:9"),
-                        ], id: \.0) { val, title in
-                            PixelFilterChip(title, isSelected: currentAspectTag == val) {
-                                switch val {
-                                case "sensor": env.camera.aspectRatio = .sensor
-                                case "4:3": env.camera.aspectRatio = .fourByThree
-                                case "16:9": env.camera.aspectRatio = .sixteenByNine
-                                default: env.camera.aspectRatio = nil
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
-                .disabled(locked)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("QUALITY")
-                        .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
-                    PixelGlideScope("camera.quality") {
-                        HStack(spacing: 8) {
-                            ForEach(CameraQuality.allCases, id: \.self) { quality in
-                                PixelFilterChip(quality.title, isSelected: env.camera.quality == quality) {
-                                    env.camera.quality = quality
-                                }
-                            }
-                        }
-                    }
-                }
-                .disabled(locked)
-
-                // Zoom Slider
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Zoom")
-                            .font(PixelTypography.labelMedium)
-                            .foregroundStyle(palette.onSurface)
-                        Spacer()
-                        Text(String(format: "%.2fx", env.camera.zoom ?? 1.0))
-                            .font(PixelTypography.numeric(13, weight: .semibold))
-                            .foregroundStyle(palette.primary)
-                        if env.camera.zoom != nil {
-                            PixelPillButton("Reset", role: .surface, height: 26) {
-                                env.camera.zoom = nil
-                            }
-                        }
-                    }
-
-                    PixelSlider(value: zoomSliderBinding, in: 1.0...5.0, step: 0.25, stopCount: 5)
-
-                    HStack {
-                        Text("1.0x")
-                        Spacer()
-                        Text("3.0x")
-                        Spacer()
-                        Text("5.0x")
-                    }
-                    .font(PixelTypography.numeric(11, weight: .regular))
-                    .foregroundStyle(palette.onSurfaceVariant)
-                }
-                .padding(14)
-                .background(palette.surfaceContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .disabled(locked)
-
-                // Torch Quick Tile: the running camera's light, else the phone's flashlight.
-                PixelQuickTile(
-                    title: "Torch (Flashlight)",
-                    subtitle: env.torchStatus,
-                    icon: env.isTorchOn ? "flashlight_on" : "flashlight_off",
-                    isActive: env.isTorchOn
-                ) {
+            } _: {
+                // The running camera's light, else the phone's flashlight.
+                PixelQuickTile(title: "Flashlight", subtitle: env.torchStatus, icon: env.isTorchOn ? "flashlight_on" : "flashlight_off",
+                               isActive: env.isTorchOn) {
                     env.toggleTorch()
                 }
                 .disabled(!env.canToggleTorch)
@@ -748,54 +349,172 @@ struct MirrorCameraView: View {
                       ? "Switch the phone's flashlight on or off"
                       : "Switch the camera light on or off")
 
-                CameraRecordingPanel(recorder: env.cameraRecording, routeAllowsRecording: env.canRecordCamera)
-
-                if !env.camera.statusLine.isEmpty {
-                    Text(env.camera.statusLine)
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                }
-
-                if wireless {
-                    Text("Lens, orientation, zoom, torch and snapshot controls are in the camera window.")
-                        .font(PixelTypography.bodyMedium)
-                        .foregroundStyle(palette.onSurfaceVariant)
-                }
-
-                PixelPillButton(
-                    running
-                        ? (env.cameraRecording.isActive ? "Stop Recording & Camera" : "Stop Camera Preview")
-                        : (wireless ? "Start Wireless Camera" : "Start Camera Preview"),
-                    icon: running ? "close" : "videocam",
-                    role: running ? .destructive : .primary,
-                    height: 44,
-                    fillWidth: true
-                ) {
-                    scrcpyError = nil
-                    env.toggleCamera()
-                }
-                .disabled(!running && !routeUsable)
+                cameraRecording
             }
+        }
+    }
+
+    private var cameraRecording: some View {
+        CameraRecordingPanel(recorder: env.cameraRecording, routeAllowsRecording: env.canRecordCamera,
+                             isTooOld: env.streamRoute.isScrcpy && !env.cameraRoute.isScrcpy)
+    }
+
+    private var cameraPicture: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            choice("Lens") {
+                segmentedStrip(items: [(ScrcpyCameraFacing.back, "Back"), (.front, "Front")], selection: cameraFacingBinding)
+            }
+            chips("Picture quality", "camera.quality", CameraQuality.allCases.map { ($0, $0.title) },
+                  selected: env.camera.quality) { env.camera.quality = $0 }
+            VStack(alignment: .leading, spacing: 8) {
+                chips("Turned", "camera.orientation", [("auto", "Auto"), ("0", "0°"), ("90", "90°"), ("180", "180°"), ("270", "270°")],
+                      selected: currentOrientationTag) { env.camera.setOrientationMode($0 == "auto" ? .auto : .manual($0)) }
+                caption("Auto turns the picture with the phone.")
+            }
+            chips("Shape", "camera.aspect", [("default", "Default"), ("sensor", "Whole sensor"), ("4:3", "4:3"), ("16:9", "16:9")],
+                  selected: currentAspectTag) { choice in
+                switch choice {
+                case "sensor": env.camera.aspectRatio = .sensor
+                case "4:3": env.camera.aspectRatio = .fourByThree
+                case "16:9": env.camera.aspectRatio = .sixteenByNine
+                default: env.camera.aspectRatio = nil
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Zoom")
+                        .font(PixelTypography.labelMedium)
+                        .foregroundStyle(palette.onSurface)
+                    Spacer()
+                    Text(String(format: "%.2fx", env.camera.zoom ?? 1.0))
+                        .font(PixelTypography.numeric(13, weight: .semibold))
+                        .foregroundStyle(palette.primary)
+                    if env.camera.zoom != nil {
+                        PixelPillButton("Reset", role: .surface, height: 28) {
+                            env.camera.zoom = nil
+                        }
+                    }
+                }
+
+                PixelSlider("Zoom", value: zoomSliderBinding, in: 1.0...5.0, step: 0.25, stopCount: 5)
+
+                HStack {
+                    Text("1.0x")
+                    Spacer()
+                    Text("3.0x")
+                    Spacer()
+                    Text("5.0x")
+                }
+                .font(PixelTypography.numeric(11, weight: .regular))
+                .foregroundStyle(palette.onSurfaceVariant)
+            }
+            .padding(14)
+            .background(palette.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }
 
     // MARK: - Reusable Pieces
 
-    private var scrcpyRoute: String {
-        (env.streamRoute == .bridgeScrcpy ? PhoneStreamRoute.bridgeScrcpy : .usbScrcpy).subtitle(over: env.tunnel.routeShortName)
+    /// One card: what it is, Start or Stop, and the rest under Options.
+    private func card(_ card: MirrorCard, state: MirrorCard.State, line: String? = nil, canPress: Bool, press: @escaping () -> Void,
+                      @ViewBuilder always: () -> some View, @ViewBuilder options: @escaping () -> some View) -> some View {
+        let isOff = state == .off
+        return PixelCard(radius: 24, padding: 20, surfaceColor: palette.surfaceContainerHigh) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
+                    PixelIcon(card.icon, size: 22, isFilled: !isOff)
+                        .foregroundStyle(isOff ? palette.primary : palette.strong.text)
+                        .frame(width: 44, height: 44)
+                        .background(isOff ? palette.surfaceContainerLow : palette.strong.color, in: Circle())
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(card.title)
+                            .font(PixelTypography.titleLarge)
+                            .foregroundStyle(palette.onSurface)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(line ?? card.line(state))
+                            .font(PixelTypography.bodyMedium)
+                            .foregroundStyle(palette.onSurfaceVariant)
+                    }
+                    .help(routeUsable ? env.tunnel.isWifiRoute ? "Over \(env.tunnel.routeShortName)" : "Over the cable" : "")
+
+                    Spacer(minLength: 12)
+
+                    PixelPillButton(isOff ? "Start" : "Stop", icon: isOff ? "play_arrow" : "stop_circle", role: isOff ? .primary : .surface, height: 40, action: press)
+                        .disabled(!canPress)
+                        .accessibilityLabel("\(isOff ? "Start" : "Stop") \(card.title)")
+                }
+                always()
+                OpensBelow(title: "Options", detail: card.holds, isOpen: Binding(
+                    get: { open.contains(card) },
+                    set: { isOpen in
+                        UserDefaults.standard.set(isOpen, forKey: card.optionsKey.rawValue)
+                        if isOpen { open.insert(card) } else { open.remove(card) }
+                    }
+                ), content: options)
+            }
+        }
+        .animation(PixelMotion.defaultEffects, value: state)
+    }
+
+    /// Side by side in a wide window.
+    @ViewBuilder
+    private func columns(@ViewBuilder _ first: () -> some View, @ViewBuilder _ second: () -> some View) -> some View {
+        let first = VStack(alignment: .leading, spacing: 18, content: first).frame(maxWidth: .infinity, alignment: .leading)
+        let second = VStack(alignment: .leading, spacing: 18, content: second).frame(maxWidth: .infinity, alignment: .leading)
+        if containerWidth >= 860 {
+            HStack(alignment: .top, spacing: 28) { first; second }
+        } else {
+            VStack(spacing: 18) { first; second }
+        }
+    }
+
+    private func choice(_ title: String, value: String? = nil, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                Spacer()
+                if let value { Text(value) }
+            }
+            .font(PixelTypography.labelMedium)
+            .foregroundStyle(palette.onSurfaceVariant)
+            content()
+        }
+    }
+
+    /// `glide`: names the group its highlight glides in.
+    private func chips<Value: Equatable>(_ title: String, _ glide: String, _ values: [(Value, String)], selected: Value,
+                                        pick: @escaping (Value) -> Void) -> some View {
+        choice(title) {
+            PixelGlideScope(glide) {
+                ChipFlow {
+                    ForEach(values, id: \.1) { value, name in
+                        PixelFilterChip(name, isSelected: value == selected) { pick(value) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(PixelTypography.labelMedium)
+            .foregroundStyle(palette.onSurfaceVariant)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func segmentedStrip<T: Hashable>(items: [(T, String)], selection: Binding<T>) -> some View {
         PixelSegmentedButtons(
             items.map { PixelSegment($0.0, $0.1) },
             selection: selection,
-            trackColor: palette.surfaceContainer
+            trackColor: palette.surfaceContainerLow
         )
     }
 
     @ViewBuilder
     private func switchRow(_ title: String, subtitle: String, position: PixelSegmentPosition, isOn: Binding<Bool>) -> some View {
-        PixelGroupRow(position: position, baseColor: palette.surfaceContainer, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+        PixelGroupRow(position: position, baseColor: palette.surfaceContainerLow, padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -807,24 +526,9 @@ struct MirrorCameraView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
-                PixelSwitch(isOn: isOn)
+                PixelSwitch(title, isOn: isOn)
             }
         }
-    }
-
-    @ViewBuilder
-    private func warningBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
-            PixelIcon("warning", size: 18, isFilled: true)
-                .foregroundStyle(palette.onErrorContainer)
-            Text(message)
-                .font(PixelTypography.bodyMedium)
-                .foregroundStyle(palette.onErrorContainer)
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .pixelSurface(palette.errorContainer, in: RoundedRectangle(cornerRadius: 18, style: .continuous), tone: .error)
     }
 
     // MARK: - Bindings
@@ -910,7 +614,7 @@ struct MirrorCameraView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Android asks for permission on the phone every time mirroring starts.")
             Text(env.wireless.isActive(.mirror) && !env.wireless.inputAvailable
-                 ? "View-only: turn on Conduit Input in the phone's Accessibility settings to tap and swipe from the Mac."
+                 ? "You can only watch. To tap and swipe from the Mac, open Conduit › Setup on the phone and allow Control from the computer."
                  : "Click to tap, hold for long press, drag or scroll to swipe, right-click for Back.")
             if let line = env.wireless.statusLine {
                 Text(line).foregroundStyle(palette.primary)
@@ -919,43 +623,31 @@ struct MirrorCameraView: View {
         .font(PixelTypography.bodyMedium)
         .foregroundStyle(palette.onSurfaceVariant)
     }
-
-    /// The no-adb mirror, offered by hand on any Wi-Fi route until it measures up to scrcpy:
-    /// after a phone restart it is the only mirror, and with scrcpy armed it is the comparison.
-    private var noAdbMirrorRow: some View {
-        HStack(spacing: 10) {
-            PixelPillButton("Try the no-adb mirror (beta)", icon: "screen_share", role: .tonal, height: 36) {
-                env.wireless.startMirror()
-            }
-            Text("Live touch, scrolling and typing from this Mac's keyboard. Needs Conduit Input on the phone for control.")
-                .font(PixelTypography.labelMedium)
-                .foregroundStyle(palette.onSurfaceVariant)
-        }
-    }
-
-    private func routeBanner(_ text: String) -> some View {
-        HStack(spacing: 10) {
-            PixelIcon("lock", size: 18, isFilled: true)
-                .foregroundStyle(palette.onPrimaryContainer)
-            Text(text)
-                .font(PixelTypography.bodyMedium)
-                .foregroundStyle(palette.onPrimaryContainer)
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .pixelSurface(palette.primaryContainer, in: RoundedRectangle(cornerRadius: 20, style: .continuous), tone: .primary)
-    }
 }
 
-private struct FlowChipWrap<Item: Identifiable, Content: View>: View {
-    let items: [Item]
-    let content: (Item) -> Content
+/// As many beside each other as fit.
+private struct ChipFlow: Layout {
+    private static let gap: CGFloat = 8
 
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 8)], alignment: .leading, spacing: 8) {
-            ForEach(items) { item in
-                content(item)
-            }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = frames(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: frames.map(\.maxX).max() ?? 0, height: frames.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func frames(_ views: Subviews, width: CGFloat) -> [CGRect] {
+        var next = CGPoint.zero, height: CGFloat = 0
+        return views.map { view in
+            let size = view.sizeThatFits(.unspecified)
+            if next.x > 0, next.x + size.width > width { next = CGPoint(x: 0, y: next.y + height + Self.gap); height = 0 }
+            defer { next.x += size.width + Self.gap }
+            height = max(height, size.height)
+            return CGRect(origin: next, size: size)
         }
     }
 }

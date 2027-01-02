@@ -2,22 +2,22 @@ import ConduitHelpers
 import ServiceManagement
 import SwiftUI
 
-/// Settings › This Mac and Local Tools: what is missing on this Mac and what to do, and where adb and scrcpy are.
+/// Settings › This Mac: what is missing on this Mac and what to do, and where adb and scrcpy are.
 struct ThisMacSection: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
     @State private var adb: String?
+    @Binding var showsPrograms: Bool
 
     var body: some View {
         let health = MacHealth(facts)
         VStack(alignment: .leading, spacing: 10) {
-            header("THIS MAC")
             PixelSegmentedGroup {
                 PixelGroupRow(position: .first) {
                     HStack(spacing: 14) {
                         badge("laptop_mac", on: health.missing.isEmpty)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("This Mac")
+                            Text("What this Mac needs")
                                 .font(PixelTypography.titleMedium)
                                 .foregroundStyle(palette.onSurface)
                             Text(health.summary)
@@ -25,24 +25,30 @@ struct ThisMacSection: View {
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }
                         Spacer()
-                        PixelPillButton("Check again", icon: "refresh", role: .tonal, height: 34, action: check)
+                        PixelPillButton("Check again", icon: "refresh", role: .surface, height: 34, action: check)
                     }
                 }
-                .settingsRow("This Mac")
-                ForEach(health.items) { item in
-                    PixelGroupRow(position: item.id == health.items.last?.id ? .last : .middle) { row(item) }
+                .settingsRow("What this Mac needs")
+                // "Open at login" has its switch above: here only while macOS waits for a yes.
+                let items = health.items.filter { $0.kind != .openAtLogin || $0.state == .missing }
+                ForEach(items) { item in
+                    PixelGroupRow(position: item.id == items.last?.id ? .last : .middle) { row(item) }
                 }
             }
-            header("LOCAL TOOLS")
-                .padding(.top, 8)
             PixelSegmentedGroup {
-                ToolPathRow(tool: .scrcpy, inUse: env.scrcpy.scrcpyPath, icon: "screen_share", position: .first,
-                            note: "Conduit brings its own, which can also turn the picture and switch the phone's screen off")
-                    .settingsRow("scrcpy")
-                ToolPathRow(tool: .adb, inUse: env.scrcpy.adbPath, icon: "usb", position: .last,
-                            note: "Leave it empty to find it in the usual places")
-                    .settingsRow("adb")
+                PixelGroupRow(position: showsPrograms ? .first : .single) {
+                    OpensBelow(title: "Programs Conduit uses", detail: "It finds them by itself", isOpen: $showsPrograms) {}
+                }
+                if showsPrograms {
+                    ToolPathRow(tool: .scrcpy, inUse: env.scrcpy.scrcpyPath, icon: "screen_share", position: .middle,
+                                note: "Shows the phone's screen, PC Mode and the camera. Conduit brings its own, which can do more")
+                        .settingsRow("scrcpy")
+                    ToolPathRow(tool: .adb, inUse: env.scrcpy.adbPath, icon: "usb", position: .last,
+                                note: "Talks to the phone over the cable. Leave this empty to find it in the usual places")
+                        .settingsRow("adb")
+                }
             }
+            .padding(.top, 8)
         }
         .onAppear(perform: check)
     }
@@ -64,7 +70,11 @@ struct ThisMacSection: View {
 
     private func check() {
         env.remotePc.refreshPermissions()
-        Task { adb = await Task.detached(priority: .utility) { TunnelModel.locateADB() }.value }
+        Task {
+            adb = await Task.detached(priority: .utility) { TunnelModel.locateADB() }.value
+            // What is missing is not to be looked for.
+            if adb == nil || env.scrcpy.scrcpyPath == nil { showsPrograms = true }
+        }
     }
 
     private func fix(_ kind: MacHealth.Kind) {
@@ -96,7 +106,7 @@ struct ThisMacSection: View {
             }
             Spacer()
             if let title = item.fix {
-                PixelPillButton(title, icon: "open_in_new", role: .tonal, height: 34) { fix(item.kind) }
+                PixelPillButton(title, icon: "open_in_new", role: .surface, height: 34) { fix(item.kind) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -106,15 +116,9 @@ struct ThisMacSection: View {
         switch state {
         case .ready: return "check_circle"
         case .missing: return "warning"
-        case .notNeeded: return "circle"
+        case .notNeeded: return "remove"
         case .unknown: return "info"
         }
-    }
-
-    private func header(_ text: String) -> some View {
-        Text(text)
-            .font(PixelTypography.labelSmall)
-            .foregroundStyle(palette.onSurfaceVariant)
     }
 
     private func badge(_ icon: String, on: Bool) -> some View {
@@ -159,7 +163,7 @@ private struct ToolPathRow: View {
                             .onSubmit(apply)
                             .onChange(of: text) { _ in problem = nil }
                             .accessibilityLabel("Path of \(tool.rawValue)")
-                        PixelPillButton("Apply", role: .tonal, height: 34, action: apply)
+                        PixelPillButton("Apply", role: .surface, height: 34, action: apply)
                             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines) == saved)
                     }
                     Text(line)
@@ -210,10 +214,10 @@ struct InterfaceFontRow: View {
                     .frame(width: 40, height: 40)
                     .background(palette.surfaceContainerLow, in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Interface Font")
+                    Text("Interface font")
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
-                    Text("For labels and headings. Numbers keep their own. Pop-up panels follow after a restart")
+                    Text("For labels and headings. Pop-up panels follow after a restart")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }
@@ -223,7 +227,7 @@ struct InterfaceFontRow: View {
                                       fillWidth: false, height: 34, trackColor: palette.surfaceContainerLow)
             }
         }
-        .settingsRow("Interface Font")
+        .settingsRow("Interface font")
     }
 }
 
@@ -239,7 +243,7 @@ struct PermissionFixButton: View {
     var body: some View {
         // Only the phone in use, and only when the cable proves it.
         let serial = SessionSecretStore.roster.addressable(env.tunnel.cable)
-        PixelPillButton(isBusy ? "Asking…" : "Fix over USB", icon: "usb", role: .tonal, height: 32) {
+        PixelPillButton(isBusy ? "Asking…" : "Fix over USB", icon: "usb", role: .surface, height: 32) {
             if let serial { fix(serial) }
         }
         .disabled(isBusy || serial == nil)

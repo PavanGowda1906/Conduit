@@ -55,11 +55,20 @@ class HandoffCodecTest {
             "/DCIM/Camera/IMG_20261201_120000.jpg",
             "/dcim/camera/nested/a.jpg",
             "/Pictures/Camera/a.jpg",
+            "/DCIM/100ANDRO/DSC_0001.JPG",
+            "/DCIM/101_PANA/P1010001.JPG",
+            "/DCIM/OpenCamera/IMG_1.jpg",
+            "/DCIM/Screenshot/a.png",
         )) {
             assertTrue(good, HandoffCodec.isHandoffImagePath(good))
         }
         for (bad in listOf(
             "/DCIM/WhatsApp/a.jpg",
+            "/DCIM/a.jpg",
+            "/DCIM/10ANDROI/a.jpg",
+            "/DCIM/100-DROI/a.jpg",
+            "/Pictures/100ANDRO/a.jpg",
+            "/Download/Screenshots/a.png",
             "/DCIM/Screenshots/",
             "/DCIM/Screenshots",
             "/Pictures/Screenshots//a.png",

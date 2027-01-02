@@ -59,9 +59,9 @@ struct TaskbarView: View {
         }
         .contextMenu {
             Button("Overview") { model.actions?.toggleOverview() }
-            Button("Show Desktop") { model.actions?.showDesktop() }
+            Button("Show desktop") { model.actions?.showDesktop() }
             Divider()
-            Button("Keyboard Shortcuts") { model.actions?.showShortcutList() }
+            Button("Keyboard shortcuts") { model.actions?.showShortcutList() }
         }
         .environment(\.colorScheme, .dark)
     }
@@ -88,7 +88,7 @@ struct TaskbarView: View {
             .buttonStyle(PcModeFlatButtonStyle(resting: model.isDrawerOpen ? PcModeStyle.active : PcModeStyle.containerHigh,
                                                showsHover: !model.isDrawerOpen))
             .help(model.drawerHelp)
-            .accessibilityLabel("App Drawer")
+            .accessibilityLabel("All apps")
             .taskbarAnchor(.drawer)
 
             HStack(spacing: 0) {
@@ -178,7 +178,7 @@ struct TaskbarView: View {
                         .frame(width: Metrics.layoutButton.width, height: Metrics.layoutButton.height)
                 }
                 .buttonStyle(PcModeFlatButtonStyle(resting: isActive ? PcModeStyle.active : .clear, showsHover: !isActive))
-                .help(isActive ? "\(layout.title) (click again for Floating)" : layout.title)
+                .help(isActive ? "\(layout.title). Click again to let windows float" : layout.title)
                 .accessibilityLabel(layout.title)
                 .accessibilityAddTraits(isActive ? .isSelected : [])
             }
@@ -227,8 +227,8 @@ struct TaskbarTrayZone: View {
             }
             .buttonStyle(PcModeFlatButtonStyle(resting: model.isQuickSettingsOpen ? PcModeStyle.active : PcModeStyle.containerHigh,
                                                showsHover: !model.isQuickSettingsOpen))
-            .help("Quick Settings")
-            .accessibilityLabel("Quick Settings")
+            .help("Quick settings")
+            .accessibilityLabel("Quick settings")
             .accessibilityAddTraits(model.isQuickSettingsOpen ? .isSelected : [])
             .taskbarAnchor(.quickSettings)
         }
@@ -246,8 +246,8 @@ struct TaskbarTrayZone: View {
                 .frame(width: TaskbarView.Metrics.button, height: TaskbarView.Metrics.button)
         }
         .buttonStyle(PcModeFlatButtonStyle(resting: isOn ? PcModeStyle.active : PcModeStyle.containerHigh, showsHover: !isOn))
-        .help(isOn ? "End Game Mode" : "Start Game Mode")
-        .accessibilityLabel("Game Mode")
+        .help(isOn ? "End game mode" : "Start game mode")
+        .accessibilityLabel("Game mode")
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
@@ -279,7 +279,7 @@ struct TaskbarTrayZone: View {
             : model.unreadCount > 0 ? "\(model.unreadCount) unread notifications" : "Notifications")
     }
 
-    /// `USB · 2 ms │ 82%`; parts that are unknown are left out.
+    /// `Cable │ 82%`; parts that are unknown are left out.
     private var statusPill: some View {
         HStack(spacing: PcModeStyle.spaceMD) {
             if let route = model.routeText {
@@ -291,6 +291,7 @@ struct TaskbarTrayZone: View {
                         .foregroundColor(PcModeStyle.onSurface)
                         .lineLimit(1)
                 }
+                .help(model.routeHelp ?? route)
             }
             if model.routeText != nil && model.batteryPercent != nil {
                 Rectangle()
@@ -417,8 +418,8 @@ private struct TaskbarAppButton: View {
 
     private var help: String {
         if entry.item.taskIds.count > 1 { return "\(entry.label) (\(entry.item.taskIds.count) windows)" }
-        if entry.item.isMinimized { return "\(entry.label) (minimized, click to restore)" }
-        return entry.item.isFocused ? "\(entry.label) (click to minimize)" : entry.label
+        if entry.item.isMinimized { return "\(entry.label), minimized, click to restore" }
+        return entry.item.isFocused ? "\(entry.label), click to minimize" : entry.label
     }
 
     private var accessibilityText: String {
@@ -434,14 +435,14 @@ private struct TaskbarAppButton: View {
             .disabled(!running)
         Button("Minimize") { actions?.toggleMinimize(entry.item) }
             .disabled(!running || entry.item.isMinimized)
-        Button(entry.isMaximized ? "Restore Size" : "Maximize") { actions?.toggleMaximize(entry.item) }
+        Button(entry.isMaximized ? "Restore size" : "Maximize") { actions?.toggleMaximize(entry.item) }
             .disabled(!running)
         Divider()
-        Button("Snap Left") { actions?.snap(.left, item: entry.item) }
+        Button("Left half") { actions?.snap(.left, item: entry.item) }
             .disabled(!running)
-        Button("Snap Right") { actions?.snap(.right, item: entry.item) }
+        Button("Right half") { actions?.snap(.right, item: entry.item) }
             .disabled(!running)
-        Button("Monocle") { actions?.monocle(entry.item) }
+        Button("Only this window") { actions?.monocle(entry.item) }
             .disabled(!running)
         Divider()
         if entry.item.isPinned {
@@ -453,7 +454,7 @@ private struct TaskbarAppButton: View {
             Button("Pin") { actions?.togglePin(entry.item.package) }
         }
         if let isOnDesktop {
-            Button(isOnDesktop ? "Remove from Desktop" : "Add to Desktop") { actions?.toggleDesktopIcon(entry.item.package) }
+            Button(isOnDesktop ? "Remove from desktop" : "Add to desktop") { actions?.toggleDesktopIcon(entry.item.package) }
         }
         Divider()
         Button("Close") { actions?.closeTopWindow(of: entry.item) }

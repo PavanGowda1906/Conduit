@@ -206,6 +206,17 @@ impl BatchView {
             if !r.failed() {
                 root.append(&receipt_actions(handoff, r, || {}));
             }
+        } else if !b.is_running() {
+            let (files, failure) = handoff.copied(b);
+            if let Some(why) = &failure {
+                let why = text(why, &["cg-label", "px-warn"]);
+                why.set_wrap(true);
+                root.append(&why);
+            }
+            if !files.is_empty() {
+                let total = files.len();
+                root.append(&receipt_actions(handoff, &Receipt { files, total, failure: None, can_open: false }, || {}));
+            }
         }
         let v = BatchView { root, graph, summary, files };
         v.set(b);

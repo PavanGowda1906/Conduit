@@ -42,10 +42,28 @@ public enum ClipboardSync {
         return rep.representation(using: .png, properties: [:])
     }
 
+    /// What went over last, in either direction. A clipboard manager writes a copy again a moment later, and
+    /// that must not go over (back) again.
+    public struct Last: Sendable {
+        let digest: SHA256.Digest
+        let at: ContinuousClock.Instant
+
+        public init(digest: SHA256.Digest, at: ContinuousClock.Instant = .now) {
+            self.digest = digest
+            self.at = at
+        }
+
+        /// A few seconds only: over plain Wi-Fi this Mac never hears that the phone's clipboard has changed
+        /// since, so the same text copied again later is one the user wants there.
+        static let counts: Duration = .seconds(5)
+    }
+
     /// After the off-main encode: send only if the pasteboard is still the one that was read, the
-    /// phone is still connected, and it is not what was last sent.
+    /// phone is still connected, and it is not what just went over.
     public static func shouldSend(readAtChangeCount: Int, changeCountNow: Int, connected: Bool,
-                                  digest: SHA256.Digest, lastSent: SHA256.Digest?) -> Bool {
-        readAtChangeCount == changeCountNow && connected && digest != lastSent
+                                  digest: SHA256.Digest, last: Last?, now: ContinuousClock.Instant = .now) -> Bool {
+        guard readAtChangeCount == changeCountNow, connected else { return false }
+        guard let last, digest == last.digest else { return true }
+        return now - last.at >= Last.counts
     }
 }

@@ -15,7 +15,7 @@
 //! The URI carries the one-time token: it stays in wiped buffers and is never logged.
 
 use crate::error::TransportError;
-use crate::hooks::{adb_command, valid_package, valid_usb_serial, HookError};
+use crate::hooks::{adb_command, valid_package, valid_usb_serial, HookError, ASK_COMPANION};
 use crate::pairing::pair_at;
 use conduit_protocol::{PairedCredentials, PairingUri};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -81,14 +81,14 @@ pub fn parse_forward_port(output: &str) -> Option<u16> {
 }
 
 /// Runs adb with `args`; stdout is returned in a buffer that is wiped on drop.
-async fn adb_stdout(adb_path: &str, args: &[&str]) -> Result<Zeroizing<Vec<u8>>, HookError> {
+async fn adb_stdout(limit: Duration, adb_path: &str, args: &[&str]) -> Result<Zeroizing<Vec<u8>>, HookError> {
     let mut cmd = adb_command(adb_path);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(ADB_TIMEOUT, cmd.output())
+    let out = tokio::time::timeout(limit, cmd.output())
         .await
         .map_err(|_| HookError::Timeout)?
         .map_err(|e| HookError::Spawn(e.kind()))?;
@@ -109,7 +109,7 @@ pub async fn request_usb_pair_offer(adb_path: &str, serial: &str, package: &str)
         return Err(HookError::InvalidArgument("package"));
     }
     let uri = format!("content://{package}.state/{USB_PAIR_PATH}");
-    let out = adb_stdout(adb_path, &["-s", serial, "shell", "content", "query", "--uri", &uri]).await?;
+    let out = adb_stdout(ASK_COMPANION, adb_path, &["-s", serial, "shell", "content", "query", "--uri", &uri]).await?;
     Ok(match std::str::from_utf8(&out) {
         Ok(text) => parse_usb_pair_output(text),
         Err(_) => UsbPairOffer::Unsupported,
@@ -138,7 +138,7 @@ pub async fn pair_over_usb(
         return Err(TransportError::Hook(HookError::InvalidArgument("pairing host")));
     }
     let remote = format!("tcp:{}", parsed.port);
-    let out = adb_stdout(adb_path, &["-s", serial, "forward", "tcp:0", &remote])
+    let out = adb_stdout(ADB_TIMEOUT, adb_path, &["-s", serial, "forward", "tcp:0", &remote])
         .await
         .map_err(TransportError::Hook)?;
     let local = std::str::from_utf8(&out)
@@ -148,7 +148,7 @@ pub async fn pair_over_usb(
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), local);
     let result = pair_at(&parsed, addr, host_name).await;
     let local_spec = format!("tcp:{local}");
-    let _ = adb_stdout(adb_path, &["-s", serial, "forward", "--remove", &local_spec]).await;
+    let _ = adb_stdout(ADB_TIMEOUT, adb_path, &["-s", serial, "forward", "--remove", &local_spec]).await;
     result
 }
 

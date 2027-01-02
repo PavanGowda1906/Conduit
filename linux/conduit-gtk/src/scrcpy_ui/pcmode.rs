@@ -93,7 +93,7 @@ const ACTION_LIMIT: Duration = Duration::from_secs(2);
 const REOPEN: usize = 6;
 const CAME_FULL_SCREEN: &str =
     "This app was already open on the phone, so it fills the screen. Close it and open it again to get a window.";
-const FULL_SCREEN_ONLY: &str = "This phone opens apps full screen in PC Mode. Apps as windows are sure to work from Android 13.";
+const FULL_SCREEN_ONLY: &str = "This phone opens apps full screen in PC Mode.";
 
 /// Stream options for a plan; the bit rate follows its pixels and the route.
 pub fn desktop_options(plan: &DesktopDisplayPlan, s: &PcModeSettings, route: route::Route) -> DesktopOptions {
@@ -1149,7 +1149,7 @@ impl PcMode {
         let why = self.fallback.borrow().clone().filter(|_| !self.embedded.get());
         if why.is_some() && *self.told.borrow() != why {
             if let Some(why) = &why {
-                self.notify(&format!("PC Mode opened in a scrcpy window. {why}"));
+                self.notify(&format!("PC Mode opened in a plain window. {why}"));
             }
             *self.told.borrow_mut() = why;
         }
@@ -1281,7 +1281,7 @@ impl PcMode {
         }
         let Some(serial) = self.owner().and_then(|o| o.stream_target()) else {
             *self.last_error.borrow_mut() =
-                Some("Connect your phone over USB or Wireless scrcpy, then use Restore Now.".into());
+                Some("Plug in the cable, or turn on Screen over Wi-Fi. Then use Restore now.".into());
             self.emit();
             return;
         };
@@ -1587,6 +1587,27 @@ impl PcMode {
         });
     }
 
+    /// Brings `w` to the front, then runs `then`, also when that failed; with `false` if PC Mode is over.
+    pub fn focus_then(&self, w: &PhoneTask, then: impl FnOnce(bool) + 'static) {
+        /// `act` lets go of its answer when there is no session, or another one.
+        struct Then<F: FnOnce(bool)>(Option<F>);
+        impl<F: FnOnce(bool)> Drop for Then<F> {
+            fn drop(&mut self) {
+                if let Some(f) = self.0.take() {
+                    f(false);
+                }
+            }
+        }
+        let mut then = Then(Some(then));
+        let (w, frames) = (w.clone(), self.frames());
+        self.phone_tiler.borrow_mut().note_focused(w.task_id, Instant::now());
+        self.act(Some(ActionSlot::Front), move |c, d| async move { c.focus(&w, d, &frames).await }, move |_, _| {
+            if let Some(f) = then.0.take() {
+                f(true);
+            }
+        });
+    }
+
     /// Hides `w` behind the desktop; the other visible windows come back above it.
     pub fn minimize(&self, w: &PhoneTask) {
         let (id, frames) = (w.task_id, self.frames());
@@ -1747,7 +1768,7 @@ impl PcMode {
         let window = self.window.borrow().clone().filter(|_| self.embedded.get());
         match window {
             Some(c) => c.run(combo),
-            None => self.notify(&format!("{name} works in Conduit's own PC Mode window, not over scrcpy's")),
+            None => self.notify(&format!("{name} doesn't work in the plain PC Mode window")),
         }
     }
 
@@ -1756,7 +1777,7 @@ impl PcMode {
         let window = self.window.borrow().clone().filter(|_| self.embedded.get());
         match window {
             Some(c) => c.toggle_panel(p),
-            None => self.notify(&format!("{name} opens in Conduit's own PC Mode window, not over scrcpy's")),
+            None => self.notify(&format!("{name} doesn't open in the plain PC Mode window")),
         }
     }
 
@@ -1926,7 +1947,7 @@ impl PcMode {
             });
         }
         let dialog = adw::AlertDialog::new(Some(&heading), Some(body));
-        dialog.add_responses(&[("cancel", "Cancel"), ("apply", "Turn It Anyway")]);
+        dialog.add_responses(&[("cancel", "Cancel"), ("apply", "Turn it anyway")]);
         dialog.set_response_appearance("apply", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -2107,8 +2128,8 @@ impl PcMode {
     /// How the session reaches the phone.
     pub fn link_text(&self) -> String {
         match self.session_serial() {
-            Some(s) if s.is_bridge() => format!("Connected over encrypted {}", self.ctx.state.with(|d| d.air_name())),
-            Some(_) => "Connected over USB".into(),
+            Some(s) if s.is_bridge() => format!("Connected over {}", self.ctx.state.with(|d| d.air_name())),
+            Some(_) => "Connected by cable".into(),
             None => "Not connected".into(),
         }
     }

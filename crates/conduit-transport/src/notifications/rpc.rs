@@ -3,8 +3,8 @@
 use crate::error::TransportError;
 use crate::manager::TransportHandle;
 use conduit_protocol::notif::{
-    encode_action_request, encode_key_request, encode_reply_request, METHOD_NOTIF_ACTION,
-    METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_REPLY,
+    decode_picture, encode_action_request, encode_key_request, encode_reply_request, METHOD_NOTIF_ACTION,
+    METHOD_NOTIF_DISMISS, METHOD_NOTIF_LIST, METHOD_NOTIF_OPEN, METHOD_NOTIF_PICTURE, METHOD_NOTIF_REPLY,
     METHOD_SYS_PERMISSIONS,
 };
 use conduit_protocol::{NotificationSnapshot, PermissionsState};
@@ -28,6 +28,16 @@ impl TransportHandle {
 
     pub async fn notif_dismiss(&self, key: &str) -> Result<(), TransportError> {
         self.call_ok(METHOD_NOTIF_DISMISS, encode_key_request(key)?).await.map(drop)
+    }
+
+    /// A tap on the alert, on the phone.
+    pub async fn notif_open(&self, key: &str) -> Result<(), TransportError> {
+        self.call_ok(METHOD_NOTIF_OPEN, encode_key_request(key)?).await.map(drop)
+    }
+
+    /// The alert's own picture as PNG, such as the sender's. `Remote(404)`: it has none, or the phone app is older.
+    pub async fn notif_picture(&self, key: &str) -> Result<Vec<u8>, TransportError> {
+        Ok(decode_picture(self.call_ok(METHOD_NOTIF_PICTURE, encode_key_request(key)?).await?)?)
     }
 
     pub async fn sys_permissions(&self) -> Result<PermissionsState, TransportError> {

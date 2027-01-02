@@ -5,9 +5,10 @@ use crate::manager::TransportHandle;
 use crate::session_feed::{run_session_feed, SessionDown, SessionFeed};
 use conduit_protocol::Push;
 use crate::state::ConnectionState;
+use conduit_protocol::calls::{METHOD_CALL_COMMAND, METHOD_CALL_CONTROLS};
 use conduit_protocol::device::{
     decode_clip_text, encode_action_body, encode_bool_body, encode_clip_text, encode_ring_start,
-    CallAction, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY,
+    CallAction, CallPhase, MediaAction, TelemetryPush, FOCUS_REQUIRED_BODY,
     METHOD_CALL_CONTROL, METHOD_CLIP_GET_IMAGE, METHOD_CLIP_GET_TEXT, METHOD_CLIP_SET_IMAGE,
     METHOD_CLIP_SET_TEXT, METHOD_MEDIA_CONTROL, METHOD_RING_START, METHOD_RING_STOP,
     METHOD_TELEMETRY_GET, METHOD_THEME_GET, METHOD_THEME_SET,
@@ -18,7 +19,7 @@ use conduit_protocol::player::{
 };
 use conduit_protocol::rpc::{STATUS_FORBIDDEN, STATUS_NOT_FOUND, STATUS_OK};
 use conduit_protocol::{
-    BatteryState, CallState, ClipImage, ClipKind, MacTheme, MediaState, PhoneTheme, PlayerAction, PlayerArtwork,
+    BatteryState, CallCommand, CallControls, CallState, ClipImage, ClipKind, MacTheme, MediaState, PhoneTheme, PlayerAction, PlayerArtwork,
     PlayerCommand, PlayerState, TelemetrySnapshot,
 };
 use std::future::Future;
@@ -109,6 +110,16 @@ impl TransportHandle {
         self.call_ok(METHOD_CALL_CONTROL, encode_action_body(action.code())).await.map(drop)
     }
 
+    /// What the phone lets the computer do with the call that is up. Older companions answer `404`.
+    pub async fn call_controls(&self) -> Result<CallControls, TransportError> {
+        Ok(CallControls::decode(&self.call_ok(METHOD_CALL_CONTROLS, Vec::new()).await?)?)
+    }
+
+    /// `Remote(409)` when the call is over, or the phone can't do this with it.
+    pub async fn call_command(&self, command: CallCommand) -> Result<(), TransportError> {
+        self.call_ok(METHOD_CALL_COMMAND, command.encode()?).await.map(drop)
+    }
+
     /// Rings the phone at alarm volume; `duration_ms` is clamped to 1 s ..= 30 s.
     pub async fn ring_start(&self, duration_ms: u32) -> Result<(), TransportError> {
         self.call_ok(METHOD_RING_START, encode_ring_start(duration_ms)).await.map(drop)
@@ -140,6 +151,8 @@ pub enum TelemetryEvent {
     /// The playing app's own controls. Never arrives from a phone without them.
     Player(PlayerState),
     Call(CallState),
+    /// While a call is up. Never arrives from an older phone app.
+    CallControls(CallControls),
     Ring { is_ringing: bool },
     /// Phone Material You palette: after every (re)sync and whenever the phone's theme changes.
     Theme(PhoneTheme),
@@ -245,6 +258,7 @@ impl<F: FnMut(TelemetryEvent) + Send> SessionFeed for Telemetry<F> {
         match ev {
             TelemetryPush::Battery(b) => (self.sink)(TelemetryEvent::Battery(b)),
             TelemetryPush::Call(c) => (self.sink)(TelemetryEvent::Call(c)),
+            TelemetryPush::CallControls(c) => (self.sink)(TelemetryEvent::CallControls(c)),
             TelemetryPush::Ring { is_ringing } => (self.sink)(TelemetryEvent::Ring { is_ringing }),
             TelemetryPush::Media(m) => self.on_media(handle, m).await,
             TelemetryPush::Player(s) => self.on_player(handle, s),
@@ -305,7 +319,14 @@ impl<F: FnMut(TelemetryEvent) + Send> Telemetry<F> {
             }
             self.art.seed(&snap.media);
             self.media = Some(snap.media.clone());
+            let is_calling = snap.call.phase != CallPhase::Idle;
             (self.sink)(TelemetryEvent::Snapshot(snap));
+            // In the middle of a call. Its changes come by themselves.
+            if is_calling {
+                if let Ok(c) = handle.call_controls().await {
+                    (self.sink)(TelemetryEvent::CallControls(c));
+                }
+            }
         }
         if self.art.by_id {
             // After the track, like the pushes: the picture belongs to what was sent last.

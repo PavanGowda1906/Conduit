@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import ConduitHelpers
 
 /// Callbacks for toast buttons. Each returns `nil` on success or a short, content-free error.
 @MainActor
@@ -7,16 +8,21 @@ protocol ToastActionHandler: AnyObject {
     func toastReply(key: String, text: String) async -> String?
     func toastInvoke(key: String, index: UInt8) async -> String?
     func toastDismissOnPhone(key: String) async -> String?
-    func toastOpenOnPhone(package: String) async -> String?
+    func toastOpenOnPhone(_ item: NotificationItem) async -> String?
+    func toastMute(package: String)
+    /// The picture the alert carries, nil when it has none.
+    func toastPicture(key: String) async -> NSImage?
 }
 
-/// Stacks non-activating PixelOS floating panels in the top-right corner of the main screen.
+/// Stacks the cards of the phone's alerts in the top-right corner of the main screen.
 /// Panels never activate the app or steal focus unless the user clicks into the reply field.
 @MainActor
 final class FloatingToastController {
     weak var handler: ToastActionHandler?
+    /// The icon of a phone app, once it is known, and the way to ask the phone for it (set by `AppEnvironment`).
+    static var appIcon: (_ package: String) -> NSImage? = { _ in nil }
+    static var fetchAppIcon: (_ package: String) async -> NSImage? = { _ in nil }
 
-    static let width: CGFloat = 368
     private static let margin: CGFloat = 14
     private static let spacing: CGFloat = 10
     private static let maxVisible = 4
@@ -26,9 +32,10 @@ final class FloatingToastController {
     private var themeCancellable: AnyCancellable?
 
     init() {
-        themeCancellable = LookStore.panelChanges.sink { [weak self] _ in
+        // The cards follow the theme by themselves; light or dark is the window's.
+        themeCancellable = PixelThemeStore.shared.objectWillChange.sink { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.panels.forEach { $0.applyTheme() }
+                self?.panels.forEach { $0.appearance = PixelThemeStore.shared.nsAppearance }
             }
         }
     }
@@ -90,19 +97,13 @@ final class FloatingToastController {
         let visible = screen.visibleFrame
         var top = visible.maxY - Self.margin
         for panel in panels {
-            let size = panel.frame.size
+            let size = panel.cardSize
             let frame = NSRect(x: visible.maxX - Self.margin - size.width, y: top - size.height,
                                width: size.width, height: size.height)
             top = frame.minY - Self.spacing
             if let only, only !== panel { continue }
-            if animated && panel.frame.origin != frame.origin {
-                // Window frames can't take CA springs; use an emphasized-decelerate curve sized
-                // from the default spatial token for the stack push-down / recoil.
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = PixelMotion.reduceMotion ? 0.12 : 0.32
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.05, 0.7, 0.1, 1.0)
-                    panel.animator().setFrame(frame, display: true)
-                }
+            if animated {
+                panel.move(to: frame)
             } else {
                 panel.setFrame(frame, display: true)
             }
@@ -112,233 +113,72 @@ final class FloatingToastController {
 
 // MARK: - Panel
 
-/// One notification toast. The shell (blur, mask, hover pause, timer) is `ConduitToastPanel`
-/// (R-39); the controller owns the stack layout and the exit animation.
-private final class ToastPanel: ConduitToastPanel {
-    private(set) var item: NotificationItem
+/// One alert's card in its window. The shell (surface, hover pause, timer) is `ConduitToastPanel` (R-39), what
+/// it looks like is `AlertToastView`; the controller owns the stack and the way out.
+private final class ToastPanel: ConduitToastPanel, AlertToastActions {
+    var item: NotificationItem { model.item }
     /// Set while the exit spring runs so repeated dismissals don't stack animations.
     var isExiting = false
     private weak var controller: FloatingToastController?
-
-    private let tonalTintView = NSView()
-    private let stack = NSStackView()
-    private let badgeView = NSView()
-    private let badgeImageView = NSImageView()
-    private let appLabel = NSTextField(labelWithString: "")
-    private let closeButton = PillToastButton(title: "✕", target: nil, action: #selector(closeTapped), style: .ghost)
-    private let titleLabel = NSTextField(wrappingLabelWithString: "")
-    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
-    private let statusLabel = NSTextField(labelWithString: "")
-    private let actionRow = NSStackView()
-    private let phoneRow = NSStackView()
-    private let replyContainer = NSView()
-    private let replyField = NSTextField()
-    private let sendButton = PillToastButton(title: "Send", target: nil, action: #selector(sendReply), style: .primary)
-    private let openPhoneButton = PillToastButton(title: "Open on Phone", target: nil, action: #selector(openOnPhone), style: .tonal)
-    private let dismissButton = PillToastButton(title: "Dismiss", target: nil, action: #selector(dismissOnPhone), style: .tonal)
-    private var busy = false
+    private let model: AlertToastModel
+    private var isMenuOpen = false
 
     init(item: NotificationItem, controller: FloatingToastController) {
-        self.item = item
         self.controller = controller
-        super.init(contentRect: NSRect(x: 0, y: 0, width: FloatingToastController.width, height: 100))
-        buildViews()
-        render()
-        applyTheme()
+        model = AlertToastModel(item: item)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: ToastMetrics.width, height: 100))
+        appearance = PixelThemeStore.shared.nsAppearance
+        findIcon()
+        findPicture()
+        show(card: AlertToastView(model: model, actions: self))
+        place = { [weak self] in
+            guard let self else { return }
+            self.controller?.panelDidResize(self)
+        }
+        restartTimer()
     }
 
     override var canBecomeKey: Bool { true }
 
-    // The base's single surface (blur or glass) + flat Monet 28pt tonal surface.
-    private func buildViews() {
-        tonalTintView.wantsLayer = true
-        tonalTintView.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(tonalTintView)
-        NSLayoutConstraint.activate([
-            tonalTintView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            tonalTintView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            tonalTintView.topAnchor.constraint(equalTo: content.topAnchor),
-            tonalTintView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-        ])
-
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.widthAnchor.constraint(equalToConstant: FloatingToastController.width),
-        ])
-
-        badgeView.wantsLayer = true
-        badgeView.layer?.cornerRadius = 12
-        badgeView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            badgeView.widthAnchor.constraint(equalToConstant: 24),
-            badgeView.heightAnchor.constraint(equalToConstant: 24),
-        ])
-        badgeImageView.translatesAutoresizingMaskIntoConstraints = false
-        badgeView.addSubview(badgeImageView)
-        NSLayoutConstraint.activate([
-            badgeImageView.centerXAnchor.constraint(equalTo: badgeView.centerXAnchor),
-            badgeImageView.centerYAnchor.constraint(equalTo: badgeView.centerYAnchor),
-            badgeImageView.widthAnchor.constraint(equalToConstant: 14),
-            badgeImageView.heightAnchor.constraint(equalToConstant: 14),
-        ])
-
-        appLabel.font = PixelFonts.uiNSFont(size: 12, weight: .semibold)
-        closeButton.target = self
-        closeButton.toolTip = "Hide this alert"
-        let header = NSStackView(views: [badgeView, appLabel, NSView(), closeButton])
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 8
-        stack.addArrangedSubview(header)
-        header.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
-
-        titleLabel.font = PixelFonts.uiNSFont(size: 14, weight: .semibold)
-        titleLabel.maximumNumberOfLines = 2
-        bodyLabel.font = PixelFonts.uiNSFont(size: 13, weight: .regular)
-        bodyLabel.maximumNumberOfLines = 4
-        for label in [titleLabel, bodyLabel] {
-            label.lineBreakMode = .byTruncatingTail
-            label.preferredMaxLayoutWidth = FloatingToastController.width - 36
-            stack.addArrangedSubview(label)
-        }
-
-        // Inline pill reply row
-        replyContainer.wantsLayer = true
-        replyContainer.layer?.cornerRadius = 18
-        replyContainer.translatesAutoresizingMaskIntoConstraints = false
-        replyContainer.isHidden = true
-
-        replyField.placeholderString = "Reply…"
-        replyField.font = PixelFonts.uiNSFont(size: 12, weight: .regular)
-        replyField.isBordered = false
-        replyField.drawsBackground = false
-        replyField.focusRingType = .none
-        replyField.target = self
-        replyField.action = #selector(sendReply)
-        replyField.translatesAutoresizingMaskIntoConstraints = false
-
-        sendButton.target = self
-        sendButton.translatesAutoresizingMaskIntoConstraints = false
-        replyContainer.addSubview(replyField)
-        replyContainer.addSubview(sendButton)
-        NSLayoutConstraint.activate([
-            replyContainer.heightAnchor.constraint(equalToConstant: 36),
-            replyField.leadingAnchor.constraint(equalTo: replyContainer.leadingAnchor, constant: 14),
-            replyField.centerYAnchor.constraint(equalTo: replyContainer.centerYAnchor),
-            replyField.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
-            sendButton.trailingAnchor.constraint(equalTo: replyContainer.trailingAnchor, constant: -4),
-            sendButton.centerYAnchor.constraint(equalTo: replyContainer.centerYAnchor),
-        ])
-        stack.addArrangedSubview(replyContainer)
-        replyContainer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -36).isActive = true
-
-        for row in [actionRow, phoneRow] {
-            row.orientation = .horizontal
-            row.spacing = 8
-            stack.addArrangedSubview(row)
-        }
-        openPhoneButton.target = self
-        dismissButton.target = self
-        phoneRow.addArrangedSubview(openPhoneButton)
-        phoneRow.addArrangedSubview(dismissButton)
-
-        statusLabel.font = PixelFonts.uiNSFont(size: 11, weight: .medium)
-        statusLabel.isHidden = true
-        stack.addArrangedSubview(statusLabel)
-    }
-
     func update(_ item: NotificationItem) {
-        self.item = item
-        render()
-        applyTheme()
-    }
-
-    func applyTheme() {
-        let theme = PixelThemeStore.shared
-        appearance = theme.nsAppearance
-        let p = LookStore.shared.panelPalette(theme.currentAppKitPalette)
-
-        tonalTintView.layer?.backgroundColor = tint(p, pixel: 0.94)
-        badgeView.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
-        badgeImageView.image = PixelIcon.nsImage(
-            item.redacted ? "lock" : (item.otp != nil ? "security" : "notifications_active"),
-            size: 14,
-            filled: true,
-            color: item.otp != nil ? p.nsPrimaryContainer : p.nsOnSurfaceVariant
-        )
-
-        appLabel.textColor = p.nsOnSurfaceVariant
-        titleLabel.textColor = item.redacted ? p.nsOnSurfaceVariant : p.nsOnSurface
-        bodyLabel.textColor = p.nsOnSurfaceVariant
-        statusLabel.textColor = p.nsOnSurfaceVariant
-
-        replyContainer.layer?.backgroundColor = p.nsSurfaceContainerLow.cgColor
-        replyField.textColor = p.nsOnSurface
-
-        closeButton.applyPalette(p)
-        sendButton.applyPalette(p)
-        openPhoneButton.applyPalette(p)
-        dismissButton.applyPalette(p)
-        for view in actionRow.arrangedSubviews {
-            (view as? PillToastButton)?.applyPalette(p)
-        }
-    }
-
-    private func render() {
-        appLabel.stringValue = item.appLabel.isEmpty ? item.package : item.appLabel
-        if item.redacted {
-            titleLabel.stringValue = "Hidden for privacy"
-            bodyLabel.stringValue = "Content from this app is not shown on the Mac."
-        } else {
-            titleLabel.stringValue = item.title
-            bodyLabel.stringValue = item.text
-        }
-        titleLabel.isHidden = titleLabel.stringValue.isEmpty
-        bodyLabel.isHidden = bodyLabel.stringValue.isEmpty
-
-        actionRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if let otp = item.otp {
-            actionRow.addArrangedSubview(
-                PillToastButton(title: "Copy \(otp)", target: self, action: #selector(copyOTP), style: .primary)
-            )
-        }
-        if item.actions.contains(where: { $0.hasReply }) {
-            actionRow.addArrangedSubview(
-                PillToastButton(title: "Reply", target: self, action: #selector(showReply), style: .tonal)
-            )
-        }
-        for action in item.actions.filter({ !$0.hasReply }).prefix(2) {
-            let b = PillToastButton(title: String(action.title.prefix(18)), target: self, action: #selector(invokeAction(_:)), style: .tonal)
-            b.tag = Int(action.index)
-            actionRow.addArrangedSubview(b)
-        }
-        actionRow.isHidden = actionRow.arrangedSubviews.isEmpty
-        resizeToFit()
+        let isSameCode = item.otp == model.item.otp
+        model.item = item
+        if !isSameCode { model.isCopied = false }
+        findIcon()
+        findPicture()
+        fitCard()
         restartTimer()
     }
 
-    private func resizeToFit() {
-        stack.layoutSubtreeIfNeeded()
-        let height = ceil(stack.fittingSize.height)
-        var f = frame
-        f.origin.y += f.height - height
-        f.size = NSSize(width: FloatingToastController.width, height: height)
-        setFrame(f, display: true)
-        invalidateShadow()
-        controller?.panelDidResize(self)
+    private func findIcon() {
+        let package = item.package
+        model.icon = FloatingToastController.appIcon(package)
+        guard model.icon == nil else { return }
+        Task { [weak self] in
+            guard let icon = await FloatingToastController.fetchAppIcon(package), let self, self.item.package == package else { return }
+            self.model.icon = icon
+        }
     }
 
-    // MARK: Auto-dismiss (paused while hovered or replying)
+    /// The next message of a group can be somebody else's.
+    private func findPicture() {
+        let item = item
+        guard !item.redacted, !item.isTest else { return model.picture = nil }
+        Task { [weak self] in
+            let picture = await self?.controller?.handler?.toastPicture(key: item.key)
+            guard let self, self.item == item else { return }
+            self.model.picture = picture
+        }
+    }
 
-    override var canAutoDismiss: Bool { !busy && replyContainer.isHidden }
+    // MARK: Auto-dismiss (paused while hovered, replying or in the menu)
+
+    override var canAutoDismiss: Bool { !model.isBusy && !model.isReplying && !isMenuOpen }
+
+    override func hoverChanged(_ inside: Bool) {
+        model.isHovered = inside
+        super.hoverChanged(inside)
+    }
 
     /// The default lifetime: longer for a code.
     private func restartTimer() {
@@ -346,17 +186,13 @@ private final class ToastPanel: ConduitToastPanel {
     }
 
     /// The controller runs the exit spring and re-stacks the rest.
-    override func autoDismissFired() {
-        controller?.panelDidFinish(self)
-    }
+    override func autoDismissFired() { hide() }
 
     // MARK: Actions
 
-    @objc private func closeTapped() {
-        controller?.panelDidFinish(self)
-    }
+    func hide() { controller?.panelDidFinish(self) }
 
-    @objc private func copyOTP() {
+    func copyCode() {
         guard let otp = item.otp else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -365,63 +201,66 @@ private final class ToastPanel: ConduitToastPanel {
         pb.declareTypes([.string, concealed], owner: nil)
         pb.setString(otp, forType: .string)
         pb.setString("", forType: concealed)
-        showStatus("Code copied")
+        model.isCopied = true
         restartTimer(seconds: 2)
     }
 
-    @objc private func showReply() {
-        replyContainer.isHidden = false
+    func startReply() {
+        model.status = nil
+        model.isReplying = true
         stopTimer()
-        resizeToFit()
         makeKey()
-        makeFirstResponder(replyField)
     }
 
-    @objc private func sendReply() {
-        let text = replyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !busy else { return }
-        run(status: "Sending…") { handler, item in
+    func endReply() {
+        model.isReplying = false
+        restartTimer(seconds: resumeAfterHover)
+    }
+
+    func sendReply() {
+        let text = model.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        run("Sending…") { handler, item in
             await handler.toastReply(key: item.key, text: text)
         } onSuccess: { [weak self] in
-            self?.replyField.stringValue = ""
-            self?.showStatus("Sent")
-            self?.finish(after: 0.8)
+            self?.model.reply = ""
+            self?.model.isReplying = false
+            self?.finish(saying: "Sent")
         }
     }
 
-    @objc private func invokeAction(_ sender: NSButton) {
-        let index = UInt8(clamping: sender.tag)
-        run(status: nil) { handler, item in
+    func invoke(_ index: UInt8) {
+        run(nil) { handler, item in
             await handler.toastInvoke(key: item.key, index: index)
-        } onSuccess: { [weak self] in self?.finish(after: 0) }
+        } onSuccess: { [weak self] in self?.hide() }
     }
 
-    @objc private func openOnPhone() {
-        run(status: "Opening on phone…") { handler, item in
-            await handler.toastOpenOnPhone(package: item.package)
-        } onSuccess: { [weak self] in self?.finish(after: 0.5) }
+    func open() {
+        run("Opening on phone…") { handler, item in
+            await handler.toastOpenOnPhone(item)
+        } onSuccess: { [weak self] in self?.finish(saying: "Open on the phone") }
     }
 
-    @objc private func dismissOnPhone() {
-        run(status: nil) { handler, item in
+    func dismissOnPhone() {
+        run(nil) { handler, item in
             await handler.toastDismissOnPhone(key: item.key)
-        } onSuccess: { [weak self] in self?.finish(after: 0) }
+        } onSuccess: { [weak self] in self?.hide() }
     }
 
-    private func run(status: String?,
+    private func run(_ waiting: String?,
                      _ op: @escaping @MainActor (ToastActionHandler, NotificationItem) async -> String?,
                      onSuccess: @escaping @MainActor () -> Void) {
-        guard let handler = controller?.handler, !busy else { return }
-        busy = true
+        guard let handler = controller?.handler, !model.isBusy else { return }
+        model.isBusy = true
         stopTimer()
-        if let status { showStatus(status) }
+        model.status = waiting.map(ToastStatus.working)
         let item = self.item
         Task { [weak self] in
             let error = await op(handler, item)
             guard let self else { return }
-            self.busy = false
+            self.model.isBusy = false
             if let error {
-                self.showStatus(error)
+                self.model.status = .problem(error)
                 self.restartTimer(seconds: 5)
             } else {
                 onSuccess()
@@ -429,89 +268,57 @@ private final class ToastPanel: ConduitToastPanel {
         }
     }
 
-    private func finish(after seconds: Double) {
-        let work = { [weak self] in
-            guard let self else { return }
-            self.controller?.panelDidFinish(self)
-        }
-        if seconds <= 0 { work(); return }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            work()
+    /// Says how it went for a moment, then goes.
+    private func finish(saying text: String) {
+        model.status = .done(text)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            self?.hide()
         }
     }
 
-    private func showStatus(_ text: String) {
-        statusLabel.stringValue = text
-        if statusLabel.isHidden {
-            statusLabel.isHidden = false
-            resizeToFit()
-        }
-    }
+    // MARK: Menu
 
+    func showMenu(under button: CGRect, hidden: [AlertToastPlan.Choice]) {
+        let menu = NSMenu()
+        for choice in hidden {
+            switch choice {
+            case .reply: menu.addItem(CardMenuItem("Reply") { [weak self] in self?.startReply() })
+            case .app(let index, let title): menu.addItem(CardMenuItem(title) { [weak self] in self?.invoke(index) })
+            case .openOnPhone: break
+            }
+        }
+        if model.plan.opensFromMenu || hidden.contains(.openOnPhone) {
+            menu.addItem(CardMenuItem("Open on phone") { [weak self] in self?.open() })
+        }
+        let package = item.package
+        if AndroidName.isValidPackage(package) {
+            menu.addItem(.separator())
+            menu.addItem(CardMenuItem("No floating alerts from \(model.appName)") { [weak self] in
+                self?.controller?.handler?.toastMute(package: package)
+                self?.hide()
+            })
+        }
+        isMenuOpen = true
+        stopTimer()
+        // Comes back once the menu is closed. The card's coordinates start at its top.
+        menu.popUp(positioning: nil, at: NSPoint(x: button.minX, y: content.bounds.height - button.maxY - 6), in: content)
+        isMenuOpen = false
+        restartTimer(seconds: resumeAfterHover)
+    }
 }
 
-/// Material 3 pill button styled with the active `PixelPalette`.
-private final class PillToastButton: NSButton {
-    enum Style {
-        case primary
-        case tonal
-        case ghost
-    }
+private final class CardMenuItem: NSMenuItem {
+    private let run: () -> Void
 
-    private let buttonStyle: Style
-
-    init(title: String, target: AnyObject?, action: Selector, style: Style) {
-        self.buttonStyle = style
-        super.init(frame: .zero)
-        self.title = title
-        self.target = target
-        self.action = action
-        isBordered = false
-        wantsLayer = true
-        font = PixelFonts.uiNSFont(size: 12, weight: .semibold)
-        setContentHuggingPriority(.required, for: .horizontal)
-        applyPalette(PixelThemeStore.shared.currentAppKitPalette)
+    init(_ title: String, run: @escaping () -> Void) {
+        self.run = run
+        super.init(title: title, action: #selector(chosen), keyEquivalent: "")
+        target = self
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
+    required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func applyPalette(_ palette: PixelPalette) {
-        let h = intrinsicContentSize.height
-        layer?.cornerRadius = h / 2.0
-        switch buttonStyle {
-        case .primary:
-            layer?.backgroundColor = palette.nsPrimaryContainer.cgColor
-            contentTintColor = palette.nsOnPrimaryContainer
-            attributedTitle = NSAttributedString(string: title, attributes: [
-                .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: palette.nsOnPrimaryContainer,
-            ])
-        case .tonal:
-            layer?.backgroundColor = palette.nsSurfaceContainerLow.cgColor
-            contentTintColor = palette.nsOnSurface
-            attributedTitle = NSAttributedString(string: title, attributes: [
-                .font: font ?? NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: palette.nsOnSurface,
-            ])
-        case .ghost:
-            layer?.backgroundColor = palette.nsSurfaceContainerLow.withAlphaComponent(0.75).cgColor
-            contentTintColor = palette.nsOnSurfaceVariant
-            attributedTitle = NSAttributedString(string: title, attributes: [
-                .font: font ?? NSFont.systemFont(ofSize: 11, weight: .semibold),
-                .foregroundColor: palette.nsOnSurfaceVariant,
-            ])
-        }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let s = super.intrinsicContentSize
-        if buttonStyle == .ghost {
-            return NSSize(width: 26, height: 26)
-        }
-        return NSSize(width: s.width + 24, height: max(s.height + 10, 28))
-    }
+    @objc private func chosen() { run() }
 }

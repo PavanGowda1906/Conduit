@@ -234,7 +234,7 @@ final class PairingQRPanelController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        panel.title = "Pair Phone via QR"
+        panel.title = "Pair a phone"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
@@ -317,10 +317,10 @@ private struct PairingQRPanelContent: View {
                     .foregroundStyle(palette.onPrimaryContainer)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text("Pair via QR")
+                Text("Pair a phone")
                     .font(PixelTypography.titleLarge)
                     .foregroundStyle(palette.onSurface)
-                Text("Encrypted Wi-Fi · Protocol v3 PFS")
+                Text("Encrypted, straight to this Mac")
                     .font(PixelTypography.labelMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
             }

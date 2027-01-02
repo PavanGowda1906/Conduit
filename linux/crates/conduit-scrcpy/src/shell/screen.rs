@@ -47,7 +47,9 @@ macro_rules! light {
             "if ! dumpsys power | grep 'mWakefulness=Awake' >/dev/null; then ",
             $asleep,
             "; exit 0; fi; ",
-            "n=0; while dumpsys SurfaceFlinger | grep 'powerMode=Off' >/dev/null; do ",
+            // A phone that folds has two panels, and one of them is always off: only all of them off is dark.
+            "P=$(dumpsys SurfaceFlinger --display-id | grep -c '(HWC display '); [ $P -ge 1 ] || P=1; ",
+            "n=0; while [ $(dumpsys SurfaceFlinger | grep -cE 'powerMode=(Off|0)') -ge $P ]; do ",
             "n=$((n+1)); [ $n -ge 10 ] && { echo 'Error: the phone panel is still off'; exit 0; }; sleep 0.2; done; ",
             "L=$(settings get system screen_brightness); ",
             "case $L in ''|*[!0-9]*) echo 'Error: unknown brightness'; exit 0;; esac; ",
@@ -84,12 +86,16 @@ mod tests {
         awake: bool,
         /// Polls of SurfaceFlinger that still answer `powerMode=Off`.
         off_polls: u32,
+        /// 2: it folds, and the other panel is always off. 0: Android 9, which can't list them.
+        panels: u32,
+        /// How it writes a dark panel; Android 9 and 10: 0.
+        off: &'static str,
         brightness: &'static str,
         /// `dumpsys power` answers, one per call; the last one repeats.
         since_wake: &'static [&'static str],
     }
 
-    const PHONE: Phone = Phone { awake: true, off_polls: 0, brightness: "94", since_wake: &["437522"] };
+    const PHONE: Phone = Phone { awake: true, off_polls: 0, panels: 1, off: "Off", brightness: "94", since_wake: &["437522"] };
 
     const FAKE: &str = r#"
 sleep() { echo "sleep $1" >> calls; }
@@ -103,8 +109,12 @@ dumpsys() {
   power) echo "  mWakefulness=$AWAKE"
     w=$(head -1 wake); [ $(wc -l < wake) -gt 1 ] && { tail -n +2 wake > w2; mv w2 wake; }
     echo "  mLastWakeTime=1000 ($w ms ago)"; echo "  mLastSleepTime=900 (999999 ms ago)";;
-  SurfaceFlinger) o=$(cat off)
-    if [ $o -gt 0 ]; then echo $((o-1)) > off; echo "powerMode=Off"; else echo "powerMode=On"; fi;;
+  SurfaceFlinger) if [ "$2" = --display-id ]; then
+      # Android 9 doesn't know the word and answers with everything.
+      if [ $PANELS -ge 1 ]; then for i in $(seq $PANELS); do echo "Display 46$i (HWC display $i): port=$i"; done; else echo "powerMode=On"; fi; return; fi
+    [ $PANELS = 2 ] && echo "powerMode=Off"
+    o=$(cat off)
+    if [ $o -gt 0 ]; then echo $((o-1)) > off; echo "powerMode=$OFF"; else echo "powerMode=On"; fi;;
   esac
 }
 "#;
@@ -122,6 +132,8 @@ dumpsys() {
         let out = std::process::Command::new("/bin/sh")
             .args(["-c", &format!("{FAKE}\n{}", command.render())])
             .env("AWAKE", if phone.awake { "Awake" } else { "Asleep" })
+            .env("PANELS", phone.panels.to_string())
+            .env("OFF", phone.off)
             .current_dir(&dir)
             .output()
             .unwrap();
@@ -162,6 +174,23 @@ dumpsys() {
             calls,
             ["sleep 0.2", "sleep 0.2", "put screen_brightness 95", "sleep 0.4", "put screen_brightness 94"]
         );
+    }
+
+    #[test]
+    fn android_9_and_10_write_a_dark_panel_as_a_number() {
+        let (calls, output) = run(light_screen(true), &Phone { off_polls: 99, panels: 0, off: "0", ..PHONE });
+        assert!(refusal(&output).is_some() && !calls.iter().any(|c| c.starts_with("put")));
+        assert_eq!(run(light_screen(true), &Phone { off_polls: 1, off: "0", ..PHONE }).0.len(), 4);
+    }
+
+    #[test]
+    fn a_phone_that_folds_has_a_panel_that_is_always_off() {
+        let lit = ["put screen_brightness 95", "sleep 0.4", "put screen_brightness 94"];
+        assert_eq!(run(light_screen(true), &Phone { panels: 2, ..PHONE }).0, lit);
+        for panels in [0, 2] {
+            let (calls, _) = run(light_screen(true), &Phone { off_polls: 1, panels, ..PHONE });
+            assert_eq!(calls, [&["sleep 0.2"], &lit[..]].concat());
+        }
     }
 
     #[test]

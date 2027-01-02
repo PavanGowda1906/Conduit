@@ -15,6 +15,7 @@ enum class PhoneSurface(val code: Int) {
 object SurfacesWire {
     const val METHOD_STATE = "surfaces.state"
     const val TOPIC_REQUEST = "surfaces.request"
+    const val TOPIC_LENS = "surfaces.lens"
     const val MAX_WHY_LEN = 256
 
     data class State(
@@ -24,15 +25,22 @@ object SurfacesWire {
         val running: Set<PhoneSurface>,
         /** The computer's words on why something cannot start now. */
         val why: String,
+        /** The running camera's; null when it cannot be switched now, or the computer does not say. */
+        val lens: CameraLens? = null,
     )
 
     /** Bits this version does not know and trailing bytes come from a newer computer. */
     fun decodeState(body: ByteArray): State {
         val r = WireReader(body)
-        return State(surfaces(r.u8()), surfaces(r.u8()), r.string(MAX_WHY_LEN))
+        return State(surfaces(r.u8()), surfaces(r.u8()), r.string(MAX_WHY_LEN), if (r.hasRemaining()) lens(r.u8()) else null)
     }
 
     private fun surfaces(bits: Int) = PhoneSurface.entries.filterTo(LinkedHashSet()) { bits and it.bit != 0 }
+
+    /** 0: not now. */
+    private fun lens(code: Int) = CameraLens.entries.firstOrNull { it.code + 1 == code }
+
+    fun encodeLens(lens: CameraLens): ByteArray = WireWriter(1).u8(lens.code + 1).bytes()
 
     fun encodeRequest(surface: PhoneSurface, on: Boolean): ByteArray = WireWriter(2).u8(surface.code).bool(on).bytes()
 }
@@ -75,6 +83,9 @@ class SurfacesLink(
     /** Asks for [surface] to be open or closed there. Safe on the main thread. */
     fun request(surface: PhoneSurface, on: Boolean) =
         executor.execute { send(SurfacesWire.TOPIC_REQUEST, SurfacesWire.encodeRequest(surface, on)) }
+
+    /** Asks for the camera that is shown there to be the one with [lens]. Safe on the main thread. */
+    fun request(lens: CameraLens) = executor.execute { send(SurfacesWire.TOPIC_LENS, SurfacesWire.encodeLens(lens)) }
 
     companion object {
         val shared = SurfacesLink(

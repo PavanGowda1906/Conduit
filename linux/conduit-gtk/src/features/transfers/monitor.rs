@@ -88,6 +88,7 @@ impl Row {
                 incoming: i.direction == TransferDirection::ToMac,
                 total: i.total_bytes,
                 done: i.done_bytes,
+                waiting: i.waiting,
             },
             state: match i.state {
                 TransferState::Running => FileState::Running,
@@ -255,7 +256,7 @@ impl Monitor {
     pub fn record_pending(&mut self, now_ms: i64, feed: &dyn Feed) {
         let Some(r) = self.pending.take() else { return };
         let file = |(i, p): (usize, &PathBuf)| Row {
-            file: Snapshot { id: i as u64, name: file_name(p), incoming: true, total: 0, done: 0 },
+            file: Snapshot { id: i as u64, name: file_name(p), incoming: true, ..Snapshot::default() },
             state: FileState::Done,
         };
         let files = r.files.iter().enumerate().map(file).collect();
@@ -297,7 +298,7 @@ pub(crate) mod tests {
     }
 
     pub fn row(id: u64, done: u64, total: u64, state: FileState) -> Row {
-        Row { file: Snapshot { id, name: format!("f{id}.bin"), incoming: true, total, done }, state }
+        Row { file: Snapshot { id, name: format!("f{id}.bin"), incoming: true, total, done, waiting: false }, state }
     }
 
     pub fn receipt(files: &[&str], total: usize, failure: Option<&str>) -> Receipt {

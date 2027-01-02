@@ -276,7 +276,7 @@ fn toggle_clipboard_sync(ctx: &Ctx) {
     let on = !ctx.settings.borrow().clipboard_autosync;
     ctx.update_settings(move |s| s.clipboard_autosync = on);
     ctx.hub.set_clipboard_autosync(on);
-    ctx.toasts.tell(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
+    ctx.toasts.tell(if on { "Shared clipboard on" } else { "Shared clipboard off" });
 }
 
 pub fn toggle_mount(ctx: &Ctx) {
@@ -284,13 +284,13 @@ pub fn toggle_mount(ctx: &Ctx) {
     match mount.status() {
         MountStatus::Mounted(_) => {
             mount.unmount_by_user();
-            ctx.toasts.tell("Phone files unmounted");
+            ctx.toasts.tell("The phone's files are hidden from Files");
         }
         MountStatus::Unmounted => {
             mount.mount();
             match mount.error() {
                 Some(e) if mount.status() == MountStatus::Unmounted => ctx.toasts.tell(&e),
-                _ => ctx.toasts.tell("Mounting phone files…"),
+                _ => ctx.toasts.tell("Showing the phone's files in Files…"),
             }
         }
         MountStatus::Mounting | MountStatus::Unmounting => {}
@@ -315,7 +315,7 @@ fn mirror_button(ctx: &Ctx, control: Control) -> bool {
 /// What the button of the same name beside the phone's picture does, or why it can't.
 fn mirror_control(ctx: &Ctx, control: Control) {
     if let Err(why) = crate::mirror::press(control) {
-        let name = if control == Control::Rotate { "Rotate" } else { "Game Mode" };
+        let name = if control == Control::Rotate { "Rotate" } else { "Game mode" };
         ctx.toasts.tell(&format!("{name} is unavailable. {why}"));
     }
 }
@@ -466,7 +466,6 @@ fn pc_overview(ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shortcuts::catalog::PC_LAYOUT_LABELS;
     use crate::shortcuts::coordinator;
     use conduit_scrcpy::tasks::PixelRect;
 
@@ -505,10 +504,9 @@ mod tests {
 
     #[test]
     fn layout_shortcuts_match_the_tile_engine() {
-        assert_eq!(TileLayout::ALL.len(), PC_LAYOUT_LABELS.len());
         for (i, layout) in TileLayout::ALL.iter().enumerate() {
-            assert_eq!(layout.short_label(), PC_LAYOUT_LABELS[i]);
             let a = ShortcutAction::pc_layout(i).expect("layout action");
+            assert_eq!(a.title(), crate::pcmode::layouts::title(Some(*layout)));
             assert_eq!(a.pc_layout_index().and_then(|j| TileLayout::ALL.get(j)), Some(layout));
         }
     }

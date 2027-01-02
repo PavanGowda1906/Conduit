@@ -9,16 +9,22 @@
 //!
 //! In-app toasts are Lens glass (`cg-toasts`, styled from the design system's `@cg_*` colours):
 //! a floating tinted slab with a rim light and a soft shadow. A phone alert's toast carries the
-//! app tile, the app, the title and one line of body (a one-time code is masked only while Privacy Blur is on).
+//! sender's picture or the app's icon, the text, a code to copy and what the app offers ([`card`]; a one-time code
+//! is masked only while Privacy Blur is on).
 //!
 //! Privacy: notification text and OTPs go to the notification server / toast only, never to a
 //! log. Reply text is passed straight to the core and dropped.
 
+mod card;
+
+pub use card::AlertLooks;
+
 use crate::client::{error_text, ClientHub};
 use crate::design::{self, icon::sym, widgets::lens::centre_in_tile};
+use crate::features::calls::sound::rules::{Place, Standing};
 use crate::features::notifications::{drawn_code, drawn_text, is_local_key};
 use crate::features::transfers::is_private;
-use conduit_ffi::NotificationItem;
+use conduit_ffi::{CallControlsInfo, CallRoute, NotificationItem};
 use conduit_platform::notify::{Alert, Notifier, NotifierEvent};
 use conduit_platform::settings::Settings;
 use adw::prelude::*;
@@ -28,7 +34,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Action key: open the main window (the freedesktop "default" action is a click on the bubble).
+/// Action key: a click on the bubble. It opens on the phone what the alert is about, a test alert Conduit's window.
 pub const ACTION_DEFAULT: &str = "default";
 /// Action key: copy the one-time code.
 pub const ACTION_COPY_OTP: &str = "copy-otp";
@@ -36,7 +42,7 @@ pub const ACTION_COPY_OTP: &str = "copy-otp";
 pub const ACTION_PHONE_PREFIX: &str = "act:";
 /// Action key: write a reply in a small window (a daemon with its own reply field gets that instead).
 pub const ACTION_REPLY: &str = "reply";
-/// Action key: open the app on the phone's own screen.
+/// Action key: the same as a button, for those who don't think of clicking the bubble.
 pub const ACTION_OPEN_PHONE: &str = "open-phone";
 /// Action key: dismiss the alert on the phone.
 pub const ACTION_DISMISS: &str = "dismiss";
@@ -59,6 +65,9 @@ pub struct AlertPlan {
     /// The phone action that accepts free text, if any.
     pub reply_index: Option<u8>,
     pub otp: Option<String>,
+    /// Hidden for privacy: only the app is named.
+    pub hidden: bool,
+    pub posted_ms: i64,
 }
 
 /// Builds the alert for `item`. Redacted items show only the app name. Open on Phone and Dismiss are
@@ -69,9 +78,11 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
     } else {
         item.app_label.clone()
     };
-    let mut actions = vec![(ACTION_DEFAULT.to_owned(), "Open Conduit".to_owned())];
+    let opens = !is_local_key(&item.key);
+    let click = if opens { "Open on Phone" } else { "Open Conduit" };
+    let mut actions = vec![(ACTION_DEFAULT.to_owned(), click.to_owned())];
     let mut ends = vec![(ACTION_DISMISS.to_owned(), "Dismiss".to_owned())];
-    if !is_local_key(&item.key) {
+    if opens {
         ends.insert(0, (ACTION_OPEN_PHONE.to_owned(), "Open on Phone".to_owned()));
     }
     if item.redacted {
@@ -83,6 +94,8 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
             actions,
             reply_index: None,
             otp: None,
+            hidden: true,
+            posted_ms: item.post_time_ms,
         };
     }
     if let Some(otp) = &item.otp {
@@ -109,12 +122,14 @@ pub fn plan_alert(item: &NotificationItem) -> AlertPlan {
         actions,
         reply_index,
         otp: item.otp.clone(),
+        hidden: false,
+        posted_ms: item.post_time_ms,
     }
 }
 
 /// The buttons for one notification server: without Reply where it has its own reply field, and at
-/// most `limit` of them (the click on the bubble is not one). The app's own actions go first, then
-/// Dismiss, which the bubble's close button is close to.
+/// most `limit` of them (the click on the bubble is not one). Open on Phone goes first, which that click
+/// does, then the app's own actions, then Dismiss, which the bubble's close button is close to.
 fn daemon_actions(mut actions: Vec<(String, String)>, own_reply: bool, limit: Option<usize>) -> Vec<(String, String)> {
     if own_reply {
         actions.retain(|(k, _)| k != ACTION_REPLY);
@@ -123,7 +138,8 @@ fn daemon_actions(mut actions: Vec<(String, String)>, own_reply: bool, limit: Op
     while actions.iter().filter(|(k, _)| k != ACTION_DEFAULT).count() > limit {
         let spare = actions
             .iter()
-            .rposition(|(k, _)| k.starts_with(ACTION_PHONE_PREFIX))
+            .rposition(|(k, _)| k == ACTION_OPEN_PHONE)
+            .or_else(|| actions.iter().rposition(|(k, _)| k.starts_with(ACTION_PHONE_PREFIX)))
             .or_else(|| actions.iter().rposition(|(k, _)| k == ACTION_DISMISS))
             .or_else(|| actions.iter().rposition(|(k, _)| k != ACTION_DEFAULT));
         let Some(i) = spare else { break };
@@ -154,13 +170,16 @@ struct Live {
 /// A button whose work is not done here (`features::start` answers it).
 pub enum AlertCommand {
     CopyCode(String),
-    /// Open this app on the phone.
-    OpenOnPhone(String),
+    /// Open on the phone what the alert is about.
+    OpenOnPhone { key: String, package: String },
     /// Drop a test alert, which the phone does not know.
     DropLocal(String),
 }
 
 pub type AlertHandler = Rc<dyn Fn(AlertCommand)>;
+
+/// Finds the pictures of an alert, and answers soon: the alert waits for them.
+pub type AlertPainter = Rc<dyn Fn(&NotificationItem, Box<dyn FnOnce(AlertLooks)>)>;
 
 pub struct Toasts {
     app: adw::Application,
@@ -174,10 +193,16 @@ pub struct Toasts {
     in_window: RefCell<Vec<(String, glib::WeakRef<adw::Toast>)>>,
     alert_view: RefCell<Option<AlertView>>,
     alert_handler: RefCell<Option<AlertHandler>>,
+    alert_painter: RefCell<Option<AlertPainter>>,
+    /// Alerts whose pictures are on their way, by key: the turn of the newest.
+    waiting: RefCell<HashMap<String, u64>>,
+    turn: Cell<u64>,
     /// What the button of a message outside the window does ([`Toasts::offer`]).
     offers: RefCell<HashMap<u32, Rc<dyn Fn()>>>,
     /// The last notification of [`Toasts::tell`], or 0.
     told: Cell<u32>,
+    /// A ringing call has its own notice: the phone app's alert would say it twice.
+    call_rings: Cell<bool>,
 }
 
 /// Another place that shows alerts (PC Mode's window). `true`: the user sees it there, so it is not
@@ -200,8 +225,12 @@ impl Toasts {
             in_window: RefCell::default(),
             alert_view: RefCell::new(None),
             alert_handler: RefCell::new(None),
+            alert_painter: RefCell::new(None),
+            waiting: RefCell::default(),
+            turn: Cell::new(0),
             offers: RefCell::default(),
             told: Cell::new(0),
+            call_rings: Cell::new(false),
         })
     }
 
@@ -211,6 +240,10 @@ impl Toasts {
 
     pub fn set_alert_handler(&self, handler: AlertHandler) {
         *self.alert_handler.borrow_mut() = Some(handler);
+    }
+
+    pub fn set_alert_painter(&self, painter: AlertPainter) {
+        *self.alert_painter.borrow_mut() = Some(painter);
     }
 
     /// A window's overlay for in-app toasts, the main window's first.
@@ -303,14 +336,14 @@ impl Toasts {
             }
         };
         match action {
-            ACTION_DEFAULT => self.app.activate(),
+            ACTION_DEFAULT if is_local_key(&at.key) => self.app.activate(),
             ACTION_COPY_OTP => {
                 if let Some(code) = at.otp {
                     ask(AlertCommand::CopyCode(code));
                 }
             }
             ACTION_REPLY => self.ask_reply(at, "", None),
-            ACTION_OPEN_PHONE => ask(AlertCommand::OpenOnPhone(at.package)),
+            ACTION_DEFAULT | ACTION_OPEN_PHONE => ask(AlertCommand::OpenOnPhone { key: at.key, package: at.package }),
             ACTION_DISMISS if is_local_key(&at.key) => ask(AlertCommand::DropLocal(at.key)),
             ACTION_DISMISS => {
                 let weak = Rc::downgrade(self);
@@ -399,6 +432,9 @@ impl Toasts {
             if s.screenshot_popups && crate::features::notifications::repeats_screenshot(&item.package) {
                 return;
             }
+            if item.is_call && self.call_rings.get() {
+                return;
+            }
             // Per-app mute from the Alerts page: the alert is still listed, just not floated.
             if crate::features::notifications::muted_apps(&s.extra).contains(&item.package) {
                 return;
@@ -408,6 +444,28 @@ impl Toasts {
         if view.is_some_and(|v| v(item)) {
             return;
         }
+        let painter = self.alert_painter.borrow().clone();
+        let Some(paint) = painter else { return self.show_alert(item, AlertLooks::default()) };
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        self.waiting.borrow_mut().insert(item.key.clone(), turn);
+        let (weak, item) = (Rc::downgrade(self), item.clone());
+        let shown = item.clone();
+        paint(
+            &item,
+            Box::new(move |looks| {
+                let Some(this) = weak.upgrade() else { return };
+                // The phone took it back, or a newer one of the same came meanwhile.
+                if this.waiting.borrow().get(&shown.key) != Some(&turn) {
+                    return;
+                }
+                this.waiting.borrow_mut().remove(&shown.key);
+                this.show_alert(&shown, looks);
+            }),
+        );
+    }
+
+    fn show_alert(self: &Rc<Self>, item: &NotificationItem, looks: AlertLooks) {
         let plan = plan_alert(item);
         let live = Live {
             key: item.key.clone(),
@@ -420,12 +478,12 @@ impl Toasts {
         };
         let notifier = self.notifier.borrow().clone();
         match notifier {
-            Some(n) => self.alert_daemon(n, live, plan),
-            None => self.alert_inline(live, plan),
+            Some(n) => self.alert_daemon(n, live, plan, &looks),
+            None => self.alert_inline(live, plan, &looks),
         }
     }
 
-    fn alert_daemon(self: &Rc<Self>, n: Arc<Notifier>, live: Live, plan: AlertPlan) {
+    fn alert_daemon(self: &Rc<Self>, n: Arc<Notifier>, live: Live, plan: AlertPlan, looks: &AlertLooks) {
         let replaces = self
             .live
             .borrow()
@@ -438,6 +496,7 @@ impl Toasts {
             app_name: plan.app_name,
             summary: plan.summary,
             body: plan.body,
+            icon_png: looks.face().map(|t| t.save_to_png_bytes().to_vec()),
             actions,
             inline_reply: plan.reply_index.is_some(),
             replaces_id: replaces.unwrap_or(0),
@@ -458,7 +517,7 @@ impl Toasts {
         );
     }
 
-    fn alert_inline(self: &Rc<Self>, live: Live, plan: AlertPlan) {
+    fn alert_inline(self: &Rc<Self>, live: Live, plan: AlertPlan, looks: &AlertLooks) {
         let Some(overlay) = self.overlay().upgrade() else {
             return;
         };
@@ -480,36 +539,16 @@ impl Toasts {
         let toast = adw::Toast::new(&first_line(&line, 120));
         toast.set_use_markup(false);
         toast.set_timeout(if plan.otp.is_some() { 15 } else { 6 });
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        content.append(&alert_title(&plan));
-        let buttons = gtk::FlowBox::new();
-        buttons.add_css_class("cg-toast-actions");
-        buttons.set_selection_mode(gtk::SelectionMode::None);
-        buttons.set_max_children_per_line(3);
-        buttons.set_column_spacing(8);
-        buttons.set_row_spacing(8);
-        buttons.set_halign(gtk::Align::Start);
-        for (action, label) in plan.actions.iter().filter(|(k, _)| k != ACTION_DEFAULT) {
-            let b = gtk::Button::with_label(&match &plan.otp {
-                Some(code) if action == ACTION_COPY_OTP => format!("Copy {}", drawn_code(code, is_private())),
-                _ => label.clone(),
-            });
-            let (this, toast, action, live) = (Rc::downgrade(self), toast.downgrade(), action.clone(), live.clone());
-            b.connect_clicked(move |_| {
-                if let Some(t) = toast.upgrade() {
-                    t.dismiss();
-                }
-                if let Some(this) = this.upgrade() {
-                    this.press(&action, live.clone());
-                }
-            });
-            buttons.append(&b);
-            if let Some(cell) = b.parent() {
-                cell.set_focusable(false);
+        let (this, shown, at) = (Rc::downgrade(self), toast.downgrade(), live.clone());
+        let press = Rc::new(move |action: &str| {
+            if let Some(t) = shown.upgrade() {
+                t.dismiss();
             }
-        }
-        content.append(&buttons);
-        toast.set_custom_title(Some(&content));
+            if let Some(this) = this.upgrade() {
+                this.press(action, at.clone());
+            }
+        });
+        toast.set_custom_title(Some(&card::window_card(&plan, looks, press)));
         self.drop_in_window(|key| key == live.key);
         self.in_window.borrow_mut().push((live.key, toast.downgrade()));
         overlay.add_toast(toast);
@@ -532,6 +571,7 @@ impl Toasts {
 
     /// Another phone is the active one: close every bubble of the previous one.
     pub fn retract_all(&self) {
+        self.waiting.borrow_mut().clear();
         self.drop_in_window(|_| true);
         let ids: Vec<u32> = self.live.borrow_mut().drain().map(|(id, _)| id).collect();
         let Some(n) = self.notifier.borrow().clone() else { return };
@@ -547,6 +587,7 @@ impl Toasts {
 
     /// The phone removed an alert: close its bubble.
     pub fn retract(&self, key: &str) {
+        self.waiting.borrow_mut().remove(key);
         self.drop_in_window(|k| k == key);
         let id = self
             .live
@@ -659,67 +700,6 @@ fn show_in(overlay: &glib::WeakRef<adw::ToastOverlay>, text: &str) {
     }
 }
 
-/// The drawn content of a phone alert toast: app tile, app, title and one line of body (the
-/// one-time code masked; "Copy code" copies it in full).
-fn alert_title(plan: &AlertPlan) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    row.add_css_class("cg-toast-alert");
-    let symbol = if plan.otp.is_some() { sym::LOCK } else { sym::ALERTS };
-    if design::mac::enabled() {
-        let tile = design::mac::AppTile::new(34);
-        if plan.otp.is_some() {
-            tile.set_symbol(design::mac::ic::LOCK, design::mac::Plate::Gray);
-        } else {
-            tile.set_letter(&plan.app_name);
-        }
-        row.append(&tile);
-    } else {
-        let tile = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        tile.add_css_class("cg-icon-tile");
-        if plan.otp.is_some() {
-            tile.add_css_class("cg-accent");
-        }
-        tile.set_size_request(36, 36);
-        tile.set_valign(gtk::Align::Center);
-        let glyph = design::icon(symbol, 18, plan.otp.is_some());
-        tile.append(&glyph);
-        centre_in_tile(&tile, &glyph);
-        row.append(&tile);
-    }
-    let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    col.set_valign(gtk::Align::Center);
-    let label = |s: &str, classes: &[&str]| {
-        let l = gtk::Label::new(Some(s));
-        l.set_xalign(0.0);
-        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        l.set_max_width_chars(46);
-        l.set_use_markup(false);
-        for c in classes {
-            l.add_css_class(c);
-        }
-        l
-    };
-    let drawn = |s: &str| drawn_text(s, plan.otp.as_deref(), is_private());
-    col.append(&label(
-        &format!("{} · now", plan.app_name),
-        &["cg-caption", "cg-ink-muted", "cg-toast-meta"],
-    ));
-    if plan.summary != plan.app_name {
-        col.append(&label(
-            &first_line(&drawn(&plan.summary), 120),
-            &["cg-row-title", "cg-ink-strong", "cg-toast-title"],
-        ));
-    }
-    if !plan.body.trim().is_empty() {
-        col.append(&label(
-            &first_line(&drawn(&plan.body), 160),
-            &["cg-caption", "cg-ink-body", "cg-toast-line"],
-        ));
-    }
-    row.append(&col);
-    row
-}
-
 /// CSS class on the window's toast overlay.
 const OVERLAY_CLASS: &str = "cg-toasts";
 
@@ -752,7 +732,13 @@ toastoverlay.cg-toasts > toast button {
   font-weight: 600;
 }
 toastoverlay.cg-toasts > toast .cg-toast-actions > flowboxchild { padding: 0; }
-toastoverlay.cg-toasts > toast .cg-toast-actions button { min-height: 34px; padding: 0 14px; }
+toastoverlay.cg-toasts > toast .cg-toast-actions button, toastoverlay.cg-toasts > toast .cg-toast-code button { min-height: 32px; padding: 0 13px; }
+toastoverlay.cg-toasts > toast button.cg-toast-main { background-color: @cg_accent; color: @cg_on_accent; }
+toastoverlay.cg-toasts > toast button.cg-toast-main:hover { background-color: alpha(@cg_accent, 0.88); }
+.cg-toast-alert { padding: 9px 0; }
+.cg-toast-face { border-radius: 11px; }
+.cg-toast-code { padding: 6px 6px 6px 14px; border-radius: 15px; background-color: alpha(@cg_ink, 0.07); }
+.cg-toast-digits { font-size: 23px; font-weight: 600; letter-spacing: 2.5px; font-feature-settings: "tnum"; color: @cg_ink_strong; }
 toastoverlay.cg-toasts > toast button:hover { background-color: @cg_accent_soft_hover; }
 toastoverlay.cg-toasts > toast button.circular {
   min-width: 40px;
@@ -807,8 +793,8 @@ pub fn first_line(s: &str, max: usize) -> String {
 // ---- Calls: incoming-call alert and ongoing-call notice ------------------------------------------
 //
 // Opt-in call awareness (`features::calls` decides what to show; this section only presents it).
-// The phone reports phase and direction only, never a caller name or number (the companion's
-// `CallStateMonitor` never reads one), so no surface here can carry or log caller identity.
+// The phone reports phase and direction only. Who is calling comes from the call's alert and is shown
+// here, never logged.
 //
 // * Ringing: a critical, persistent daemon notification with Answer / Decline when a daemon
 //   answers, else a persistent Lens banner in the window with the same two pills.
@@ -821,6 +807,18 @@ pub fn first_line(s: &str, max: usize) -> String {
 pub const ACTION_CALL_ANSWER: &str = "call-answer";
 /// Action key: decline the ringing call, or end the current one.
 pub const ACTION_CALL_END: &str = "call-end";
+const ACTION_CALL_MUTE: &str = "call-mute";
+const ACTION_CALL_UNMUTE: &str = "call-unmute";
+const ACTION_CALL_HERE: &str = "call-here";
+const ACTION_CALL_THERE: &str = "call-there";
+const ACTION_CALL_STOP_RECORDING: &str = "call-stop-recording";
+/// Action keys: where the call is heard.
+const ACTION_CALL_ROUTES: [(CallRoute, &str); 4] = [
+    (CallRoute::Earpiece, "call-to-phone"),
+    (CallRoute::Bluetooth, "call-to-bluetooth"),
+    (CallRoute::Headset, "call-to-headset"),
+    (CallRoute::Speaker, "call-to-speaker"),
+];
 
 /// Seconds an in-window ongoing-call banner stays up.
 const CALL_BANNER_SECS: u32 = 10;
@@ -842,9 +840,23 @@ pub struct CallCard {
     pub kind: CallKind,
     /// The phone holds Answer-phone-calls permission (Answer / End work).
     pub can_control: bool,
-    /// The phone's model name (never a caller).
     pub phone: String,
+    /// Who is calling, if the phone's own alert says so and it may be shown.
+    pub caller: Option<String>,
     pub started_ms: i64,
+    /// It rang here or was started here: then it stays on screen until it ends, as on the Mac.
+    pub rang_here: bool,
+    /// While it is up: what the phone lets this computer do with it. `None` from an older phone app.
+    pub controls: Option<CallControlsInfo>,
+    /// Its sound on this computer.
+    pub sound: Standing,
+}
+
+impl CallCard {
+    /// The same call, whatever was learned about it meanwhile.
+    fn is_same_call(&self, other: &CallCard) -> bool {
+        self.kind == other.kind && self.phone == other.phone && self.started_ms == other.started_ms
+    }
 }
 
 /// A user request from a call surface.
@@ -853,6 +865,36 @@ pub enum CallCommand {
     Answer,
     /// Decline while ringing, hang up otherwise (the phone's `endCall`).
     End,
+    Mute(bool),
+    Hold(bool),
+    Key(char),
+    Route(CallRoute),
+    /// With this computer's microphone and speakers.
+    TalkHere,
+    TalkOnPhone,
+    StopRecording,
+}
+
+/// Two places need one button only, which goes to the other one; more need a list.
+pub fn speaker_switches_to(c: &CallControlsInfo) -> Option<CallRoute> {
+    match c.routes[..] {
+        [a, b] if c.can_route && (a == CallRoute::Speaker || b == CallRoute::Speaker) => {
+            let other = if a == CallRoute::Speaker { b } else { a };
+            Some(if c.route == Some(CallRoute::Speaker) { other } else { CallRoute::Speaker })
+        }
+        _ => None,
+    }
+}
+
+/// `On hold · Muted`, or nothing.
+pub fn call_standing(c: Option<&CallControlsInfo>) -> Vec<&'static str> {
+    let on = |f: fn(&CallControlsInfo) -> bool, words| c.is_some_and(f).then_some(words);
+    [on(|c| c.is_on_hold, "On hold"), on(|c| c.is_muted, "Muted")].into_iter().flatten().collect()
+}
+
+/// Where it is, when that is here.
+pub fn call_place(c: &CallCard) -> Option<&'static str> {
+    (c.sound.place == Place::Here).then_some("On this computer")
 }
 
 /// Daemon text and actions for a call (pure, unit-tested).
@@ -862,6 +904,7 @@ pub struct CallPlan {
     pub body: String,
     /// `(key, label)` pairs; `default` first.
     pub actions: Vec<(String, String)>,
+    /// Stays on screen until it ends or is closed.
     pub critical: bool,
 }
 
@@ -878,25 +921,56 @@ pub fn call_headline(kind: CallKind) -> &'static str {
 pub fn plan_call(card: &CallCard, since: &str) -> CallPlan {
     let mut actions = vec![(ACTION_DEFAULT.to_owned(), "Open Conduit".to_owned())];
     let phone = if card.phone.trim().is_empty() { "the phone" } else { card.phone.as_str() };
-    let body = match (card.kind, card.can_control) {
-        (CallKind::Incoming, true) => format!("Ringing on {phone}"),
-        (CallKind::Incoming, false) => format!("Ringing on {phone}. Answer it on the phone."),
-        (_, true) => format!("On {phone} since {since}"),
-        (_, false) => format!("On {phone} since {since}. End it on the phone."),
+    let headline = call_headline(card.kind);
+    let state = match (card.kind, &card.caller) {
+        (CallKind::Incoming, None) => format!("Ringing on {phone}"),
+        (CallKind::Incoming, Some(_)) => format!("{headline} on {phone}"),
+        (_, None) => format!("On {phone} since {since}"),
+        (_, Some(_)) => format!("{headline} on {phone} since {since}"),
+    };
+    let state = std::iter::once(state.as_str())
+        .chain(call_standing(card.controls.as_ref()))
+        .chain(call_place(card))
+        .chain(card.sound.recording_since.map(|_| "Recording"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let body = match (card.can_control, card.kind) {
+        (true, _) => state,
+        (false, CallKind::Incoming) => format!("{state}. Answer it on the phone."),
+        (false, _) => format!("{state}. End it on the phone."),
     };
     if card.can_control {
         if card.kind == CallKind::Incoming {
             actions.push((ACTION_CALL_ANSWER.to_owned(), "Answer".to_owned()));
             actions.push((ACTION_CALL_END.to_owned(), "Decline".to_owned()));
         } else {
+            // GNOME shows three.
+            if let Some(c) = card.controls.as_ref() {
+                if c.can_mute {
+                    let (key, label) = if c.is_muted { (ACTION_CALL_UNMUTE, "Unmute") } else { (ACTION_CALL_MUTE, "Mute") };
+                    actions.push((key.to_owned(), label.to_owned()));
+                }
+                if let Some((to, key)) = speaker_switches_to(c).and_then(|to| ACTION_CALL_ROUTES.into_iter().find(|(r, _)| *r == to)) {
+                    actions.push((key.to_owned(), if to == CallRoute::Speaker { "Speaker" } else { "Speaker off" }.to_owned()));
+                }
+            }
+            if card.sound.place != Place::Phone {
+                actions.push((ACTION_CALL_THERE.to_owned(), "Back to phone".to_owned()));
+            }
             actions.push((ACTION_CALL_END.to_owned(), "End call".to_owned()));
         }
     }
+    if card.sound.is_recording() {
+        actions.push((ACTION_CALL_STOP_RECORDING.to_owned(), "Stop recording".to_owned()));
+    }
+    if card.sound.can_talk && card.sound.place == Place::Phone {
+        actions.push((ACTION_CALL_HERE.to_owned(), "Talk on this computer".to_owned()));
+    }
     CallPlan {
-        summary: call_headline(card.kind).to_owned(),
+        summary: card.caller.clone().unwrap_or_else(|| headline.to_owned()),
         body,
         actions,
-        critical: card.kind == CallKind::Incoming,
+        critical: card.kind == CallKind::Incoming || card.kind == CallKind::Ongoing && card.rang_here || card.sound.is_active(),
     }
 }
 
@@ -905,7 +979,12 @@ pub fn parse_call_action(key: &str) -> Option<CallCommand> {
     match key {
         ACTION_CALL_ANSWER => Some(CallCommand::Answer),
         ACTION_CALL_END => Some(CallCommand::End),
-        _ => None,
+        ACTION_CALL_MUTE => Some(CallCommand::Mute(true)),
+        ACTION_CALL_UNMUTE => Some(CallCommand::Mute(false)),
+        ACTION_CALL_HERE => Some(CallCommand::TalkHere),
+        ACTION_CALL_THERE => Some(CallCommand::TalkOnPhone),
+        ACTION_CALL_STOP_RECORDING => Some(CallCommand::StopRecording),
+        _ => ACTION_CALL_ROUTES.into_iter().find(|(_, k)| *k == key).map(|(to, _)| CallCommand::Route(to)),
     }
 }
 
@@ -956,6 +1035,12 @@ pub struct CallPresenter {
     /// Bumped on every change; a daemon `show` that finishes late for an old card is closed.
     gen: std::cell::Cell<u64>,
     daemon_id: std::cell::Cell<Option<u32>>,
+    /// The user closed it: it does not come back for this call.
+    closed: std::cell::Cell<bool>,
+    /// One of its buttons was just pressed: servers that don't know `resident` close it then.
+    pressed: std::cell::Cell<bool>,
+    /// When the notification was last put up.
+    shown_at: std::cell::Cell<i64>,
     listening: std::cell::Cell<bool>,
     toast: RefCell<Option<adw::Toast>>,
     tick: RefCell<Option<glib::SourceId>>,
@@ -969,6 +1054,9 @@ impl CallPresenter {
             card: RefCell::new(None),
             gen: std::cell::Cell::new(0),
             daemon_id: std::cell::Cell::new(None),
+            closed: std::cell::Cell::new(false),
+            pressed: std::cell::Cell::new(false),
+            shown_at: std::cell::Cell::new(0),
             listening: std::cell::Cell::new(false),
             toast: RefCell::new(None),
             tick: RefCell::new(None),
@@ -981,9 +1069,19 @@ impl CallPresenter {
         if *self.card.borrow() == card {
             return;
         }
+        let is_news = !matches!((self.card.borrow().as_ref(), card.as_ref()), (Some(old), Some(new)) if new.is_same_call(old));
+        let was_active = self.card.borrow().as_ref().is_some_and(|c| c.sound.is_active());
+        let is_news = is_news || !was_active && card.as_ref().is_some_and(|c| c.sound.is_active());
+        *self.card.borrow_mut() = card.clone();
+        self.pressed.set(false);
+        self.toasts.call_rings.set(card.as_ref().is_some_and(|c| c.kind == CallKind::Incoming));
+        if is_news {
+            self.closed.set(false);
+        } else if self.closed.get() {
+            return;
+        }
         let gen = self.gen.get() + 1;
         self.gen.set(gen);
-        *self.card.borrow_mut() = card.clone();
         self.clear_banner();
         let notifier = self.toasts.notifier.borrow().clone();
         match (card, notifier) {
@@ -998,6 +1096,7 @@ impl CallPresenter {
 
     fn show_daemon(self: &Rc<Self>, n: Arc<Notifier>, card: CallCard, gen: u64) {
         self.listen(&n);
+        self.shown_at.set(now_ms());
         let plan = plan_call(&card, &local_clock(card.started_ms));
         let alert = Alert {
             app_name: "Conduit".to_owned(),
@@ -1010,6 +1109,7 @@ impl CallPresenter {
                 conduit_platform::notify::Urgency::Low
             },
             persistent: true,
+            resident: true,
             replaces_id: self.daemon_id.get().unwrap_or(0),
             ..Default::default()
         };
@@ -1065,17 +1165,25 @@ impl CallPresenter {
         });
     }
 
-    fn on_daemon_event(&self, ev: NotifierEvent) {
+    fn on_daemon_event(self: &Rc<Self>, ev: NotifierEvent) {
         match ev {
             NotifierEvent::Action { id, key } if self.daemon_id.get() == Some(id) => {
                 if key == ACTION_DEFAULT {
                     self.toasts.app.activate();
                 } else if let Some(cmd) = parse_call_action(&key) {
+                    self.pressed.set(true);
                     (self.on_command)(cmd);
                 }
             }
             NotifierEvent::Closed { id } if self.daemon_id.get() == Some(id) => {
                 self.daemon_id.set(None);
+                self.closed.set(!self.pressed.take());
+                // A microphone or a recording that is on stays in sight. Not for a server that closes everything at once.
+                let card = self.card.borrow().clone().filter(|c| c.sound.is_active() && now_ms() - self.shown_at.get() > 3_000);
+                if let (Some(c), Some(n)) = (card, self.toasts.notifier.borrow().clone()) {
+                    self.closed.set(false);
+                    self.show_daemon(n, c, self.gen.get());
+                }
             }
             _ => {}
         }
@@ -1110,7 +1218,7 @@ impl CallPresenter {
             return;
         };
         install_call_css();
-        let headline = call_headline(card.kind);
+        let headline = card.caller.as_deref().unwrap_or(call_headline(card.kind));
         let toast = adw::Toast::new(&format!("{headline} on {}", card.phone));
         toast.set_use_markup(false);
         if card.kind == CallKind::Incoming {
@@ -1133,6 +1241,7 @@ impl CallPresenter {
             let Some(this) = weak.upgrade() else { return };
             let mine = this.toast.borrow().as_ref() == Some(t);
             if mine {
+                this.closed.set(true);
                 this.toast.borrow_mut().take();
                 let tick = this.tick.borrow_mut().take();
                 if let Some(src) = tick {
@@ -1202,16 +1311,21 @@ fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) ->
         }
         l
     };
+    let place = match card.caller {
+        Some(_) => format!("{} on {}", call_headline(card.kind), card.phone),
+        None => card.phone.clone(),
+    };
     let meta = if card.can_control {
-        card.phone.clone()
+        place
     } else if card.kind == CallKind::Incoming {
-        format!("{} · answer on the phone", card.phone)
+        format!("{place} · answer on the phone")
     } else {
-        format!("{} · controls on the phone", card.phone)
+        format!("{place} · controls on the phone")
     };
     col.append(&label(&meta, &["cg-caption", "cg-ink-muted", "cg-toast-meta"]));
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    line.append(&label(call_headline(card.kind), &["cg-row-title", "cg-ink-strong", "cg-toast-title"]));
+    let title = card.caller.as_deref().unwrap_or(call_headline(card.kind));
+    line.append(&label(title, &["cg-row-title", "cg-ink-strong", "cg-toast-title"]));
     let timer = (card.kind == CallKind::Ongoing).then(|| {
         let t = label(&call_elapsed(card.started_ms, now_ms()), &["cg-row-title", "cg-numeric", "cg-ink-muted", "cg-toast-meta", "mac-tnum"]);
         line.append(&t);
@@ -1231,6 +1345,13 @@ fn call_banner(card: &CallCard, send: impl Fn(CallCommand) + Clone + 'static) ->
             b.set_sensitive(false);
             s(CallCommand::End);
         });
+        if let Some(c) = card.controls.as_ref().filter(|c| c.can_mute && card.kind == CallKind::Ongoing) {
+            let (symbol, label, on) = if c.is_muted { ("mic_off", "Unmute", false) } else { ("mic", "Mute", true) };
+            let mute = call_pill(symbol, label, "cg-call-mute");
+            let s = send.clone();
+            mute.connect_clicked(move |_| s(CallCommand::Mute(on)));
+            buttons.append(&mute);
+        }
         if card.kind == CallKind::Incoming {
             let answer = call_pill("call", "Answer", "cg-call-answer");
             answer.connect_clicked(move |b| {
@@ -1311,7 +1432,21 @@ mod call_tests {
     use super::*;
 
     fn card(kind: CallKind, can_control: bool) -> CallCard {
-        CallCard { kind, can_control, phone: "Sample phone".into(), started_ms: 0 }
+        CallCard { kind, can_control, phone: "Sample phone".into(), caller: None, started_ms: 0, rang_here: false, controls: None, sound: Standing::default() }
+    }
+
+    #[test]
+    fn a_known_caller_is_the_headline() {
+        let ana = |kind, can_control| CallCard { caller: Some("Ana".into()), ..card(kind, can_control) };
+        let says = |kind, can_control| {
+            let p = plan_call(&ana(kind, can_control), "14:02");
+            (p.summary, p.body)
+        };
+        assert_eq!(says(CallKind::Incoming, true), ("Ana".into(), "Incoming call on Sample phone".into()));
+        assert_eq!(says(CallKind::Incoming, false).1, "Incoming call on Sample phone. Answer it on the phone.");
+        assert_eq!(says(CallKind::Ongoing, true), ("Ana".into(), "On a call on Sample phone since 14:02".into()));
+        assert!(ana(CallKind::Incoming, true).is_same_call(&card(CallKind::Incoming, true)), "the name came late");
+        assert!(!ana(CallKind::Ongoing, true).is_same_call(&card(CallKind::Incoming, true)));
     }
 
     #[test]
@@ -1333,6 +1468,48 @@ mod call_tests {
         assert!(!p.critical);
         assert_eq!(p.body, "On Sample phone since 14:02");
         assert_eq!(p.actions.last().map(|(k, _)| k.as_str()), Some(ACTION_CALL_END));
+    }
+
+    #[test]
+    fn a_call_that_rang_here_stays_and_can_be_muted() {
+        use CallRoute::*;
+        let controls = |route, routes: &[CallRoute]| CallControlsInfo {
+            can_mute: true,
+            can_hold: true,
+            can_keypad: true,
+            can_route: true,
+            needs_allowing: false,
+            is_muted: false,
+            is_on_hold: false,
+            route: Some(route),
+            routes: routes.to_vec(),
+        };
+        let up = |c| CallCard { rang_here: true, controls: Some(c), ..card(CallKind::Ongoing, true) };
+        let labels = |c| plan_call(&up(c), "14:02").actions.into_iter().skip(1).map(|(_, l)| l).collect::<Vec<_>>();
+        assert!(plan_call(&up(controls(Earpiece, &[Earpiece])), "14:02").critical);
+        assert_eq!(labels(controls(Earpiece, &[Earpiece, Speaker])), ["Mute", "Speaker", "End call"]);
+        assert_eq!(labels(controls(Speaker, &[Earpiece, Speaker])), ["Mute", "Speaker off", "End call"]);
+        assert_eq!(labels(controls(Speaker, &[Earpiece, Bluetooth, Speaker])), ["Mute", "End call"], "that needs a list");
+        assert_eq!(speaker_switches_to(&CallControlsInfo { can_route: false, ..controls(Earpiece, &[Earpiece, Speaker]) }), None);
+        let still = CallControlsInfo { is_muted: true, is_on_hold: true, ..controls(Earpiece, &[]) };
+        assert_eq!(plan_call(&up(still), "14:02").body, "On Sample phone since 14:02 · On hold · Muted");
+        // While this computer has it, and while it is recorded.
+        let mut here = up(CallControlsInfo { can_route: false, ..controls(Earpiece, &[]) });
+        (here.rang_here, here.sound) = (false, Standing { can_record: true, can_talk: true, ..Standing::default() });
+        let labels_of = |c: &CallCard| plan_call(c, "14:02").actions.into_iter().skip(1).map(|(_, l)| l).collect::<Vec<_>>();
+        assert_eq!(labels_of(&here), ["Mute", "End call", "Talk on this computer"]);
+        assert!(!plan_call(&here, "14:02").critical);
+        (here.sound.place, here.sound.recording_since) = (Place::Here, Some(5));
+        assert_eq!(labels_of(&here), ["Mute", "Back to phone", "End call", "Stop recording"]);
+        let plan = plan_call(&here, "14:02");
+        assert!(plan.critical && plan.body == "On Sample phone since 14:02 · On this computer · Recording", "{}", plan.body);
+        for (key, cmd) in [("call-here", CallCommand::TalkHere), ("call-there", CallCommand::TalkOnPhone), ("call-stop-recording", CallCommand::StopRecording)] {
+            assert_eq!(parse_call_action(key), Some(cmd));
+        }
+        assert!(up(controls(Speaker, &[])).is_same_call(&card(CallKind::Ongoing, true)), "no new alert for a pressed button");
+        for (key, cmd) in [("call-mute", CallCommand::Mute(true)), ("call-unmute", CallCommand::Mute(false)), ("call-to-speaker", CallCommand::Route(Speaker))] {
+            assert_eq!(parse_call_action(key), Some(cmd));
+        }
     }
 
     #[test]
@@ -1360,6 +1537,7 @@ mod tests {
             post_time_ms: 1,
             is_ongoing: false,
             is_silent: false,
+            is_call: false,
             is_sensitive: false,
             redacted: false,
             title: "Ana".into(),
@@ -1438,7 +1616,7 @@ mod tests {
         assert_eq!(daemon_actions(all.clone(), false, None), all);
         // Its own reply field stands in for the button.
         assert!(!keys(&daemon_actions(all.clone(), true, None)).contains(&"reply"));
-        assert_eq!(keys(&daemon_actions(all, false, Some(3))), ["default", "copy-otp", "reply", "open-phone"]);
+        assert_eq!(keys(&daemon_actions(all, false, Some(3))), ["default", "copy-otp", "reply", "dismiss"]);
         let mut plain = item();
         (plain.otp, plain.actions) = (None, vec![]);
         assert_eq!(keys(&daemon_actions(plan_alert(&plain).actions, false, Some(3))), ["default", "open-phone", "dismiss"]);

@@ -97,7 +97,7 @@ pub struct RouteInputs {
     pub built_in: bool,
     /// Why scrcpy can't start (`None` = it can: scrcpy and adb present, a USB or bridge target).
     pub scrcpy_blocker: Option<String>,
-    /// The user chose "scrcpy window" for the camera. (A webcam device alone is no reason: the in-app
+    /// The user chose "scrcpy window" for the camera, and the phone's Android has a camera for scrcpy. (A webcam device alone is no reason: the in-app
     /// view feeds it from its own stream, `video::webcam`.)
     pub camera_prefer_scrcpy: bool,
 }

@@ -100,14 +100,22 @@ pub(crate) fn adb_command(adb_path: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// How long the companion may take to answer a question asked with the phone's `content` tool. That starts a Java
+/// program on the phone: 2.6 to 5.2 s on a POCO M3. Has to fit into `TransportConfig::hook_timeout` with `am` after it.
+pub(crate) const ASK_COMPANION: Duration = Duration::from_secs(12);
+
 async fn adb_output(adb_path: &str, args: &[&str]) -> Option<std::process::Output> {
+    adb_output_within(Duration::from_secs(5), adb_path, args).await
+}
+
+async fn adb_output_within(limit: Duration, adb_path: &str, args: &[&str]) -> Option<std::process::Output> {
     let mut cmd = adb_command(adb_path);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    tokio::time::timeout(Duration::from_secs(5), cmd.output()).await.ok()?.ok()
+    tokio::time::timeout(limit, cmd.output()).await.ok()?.ok()
 }
 
 /// Picks the USB phone that runs the companion: the one Android device whose
@@ -273,7 +281,7 @@ impl AdbCliHooks {
         let uri = format!("content://{}.state/state", self.package);
         args.extend(["shell".to_string(), "content".into(), "query".into(), "--uri".into(), uri]);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        companion_state_from(adb_output(&self.adb_path, &refs).await)
+        companion_state_from(adb_output_within(ASK_COMPANION, &self.adb_path, &refs).await)
     }
 }
 
@@ -291,6 +299,13 @@ pub(crate) use conduit_protocol::is_valid_package as valid_package;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_phone_has_time_to_say_that_it_is_on() {
+        let whole = crate::config::TransportConfig::new(1, vec![0; 32]).hook_timeout;
+        assert!(ASK_COMPANION >= Duration::from_secs(10), "twice what a slow phone took");
+        assert!(ASK_COMPANION + Duration::from_secs(2) < whole, "and the service is started after the answer");
+    }
 
     #[test]
     fn parses_companion_state() {

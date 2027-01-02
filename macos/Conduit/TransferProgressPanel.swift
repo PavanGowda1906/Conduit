@@ -14,8 +14,10 @@ struct TransferReceipt: Equatable {
 
     var title: String {
         if files.isEmpty { return "Couldn't receive from phone" }
-        return failure == nil ? "Saved to Downloads/Conduit" : "Partly saved to Downloads/Conduit"
+        return (failure == nil ? "Saved to " : "Partly saved to ") + place
     }
+
+    var place: String { files.first.map(HandoffDestination.place(of:)) ?? "" }
 
     var detail: String {
         if files.isEmpty { return failure ?? "Transfer failed" }
@@ -163,7 +165,7 @@ final class TransferMonitor: ObservableObject {
         let newRows = items.map { item in
             Row(
                 snapshot: TransferSnapshot(id: item.id, name: item.name, toMac: item.direction == .toMac,
-                                           totalBytes: item.totalBytes, doneBytes: item.doneBytes),
+                                           totalBytes: item.totalBytes, doneBytes: item.doneBytes, isWaiting: item.waiting),
                 state: Self.state(item.state)
             )
         }
@@ -192,7 +194,7 @@ final class TransferMonitor: ObservableObject {
         for row in current {
             let s = row.snapshot
             let file = TransferActivity.File(id: s.id, name: s.name, toMac: s.toMac, totalBytes: s.totalBytes,
-                                             doneBytes: s.doneBytes, state: row.state)
+                                             doneBytes: s.doneBytes, state: row.state, isWaiting: s.isWaiting)
             if let i = b.files.firstIndex(where: { $0.id == s.id }) { b.files[i] = file } else { b.files.append(file) }
         }
         let smooth = TransferSpeedGraph.smoothed(meter.series)
@@ -302,6 +304,7 @@ struct TransferActivityView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Hide until these transfers finish")
+                .accessibilityLabel("Hide until these transfers finish")
             }
 
             if !running.isEmpty || (monitor.meter.series.max() ?? 0) > 1 {
@@ -344,6 +347,7 @@ struct TransferActivityView: View {
             let n = monitor.rows.count
             return peak > 1 ? "Peak \(TransferRateMeter.formatRate(peak))" : (n == 1 ? "1 file" : "\(n) files")
         }
+        if running.allSatisfy(\.isWaiting) { return "Waiting for the phone…" }
         let done = running.reduce(UInt64(0)) { $0 + $1.doneBytes }
         let total = running.reduce(UInt64(0)) { $0 + $1.totalBytes }
         return "\(TransferRateMeter.formatRate(monitor.meter.currentSpeed)) · "
@@ -485,6 +489,7 @@ struct TransferRowView: View {
         let direction = s.toMac ? "To Mac" : "To phone"
         let sizes = "\(FormatHelpers.formatBytes(s.doneBytes)) of \(FormatHelpers.formatBytes(s.totalBytes))"
         guard row.state == .running else { return "\(direction) · \(sizes)" }
+        if s.isWaiting { return "\(direction) · \(sizes) · waiting for the phone" }
         var parts = [direction, sizes]
         if let speed = meter.speed(of: s.id) { parts.append(TransferRateMeter.formatRate(speed)) }
         if let left = meter.secondsRemaining(s) { parts.append(TransferRateMeter.formatRemaining(left)) }
@@ -576,6 +581,7 @@ struct TransferPillView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Hide until these transfers finish")
+                .accessibilityLabel("Hide until these transfers finish")
             }
             if let receipt {
                 if !receipt.files.isEmpty {
@@ -605,7 +611,7 @@ struct TransferPillView: View {
     /// Bytes done over bytes total across the running transfers; 1 once all have ended.
     static func fraction(_ running: [TransferSnapshot]) -> Double {
         let total = running.reduce(UInt64(0)) { $0 + $1.totalBytes }
-        guard total > 0 else { return 1 }
+        guard total > 0 else { return running.contains(where: \.isWaiting) ? 0 : 1 }
         return min(1, Double(running.reduce(UInt64(0)) { $0 + $1.doneBytes }) / Double(total))
     }
 
@@ -622,6 +628,7 @@ struct TransferPillView: View {
             let n = monitor.rows.count
             return n == 1 ? "1 file" : "\(n) files"
         }
+        if running.allSatisfy(\.isWaiting) { return "Waiting for the phone…" }
         let speed = monitor.meter.currentSpeed
         guard speed > 1 else { return "Starting" }
         let left = running.reduce(UInt64(0)) { $0 + ($1.totalBytes >= $1.doneBytes ? $1.totalBytes - $1.doneBytes : 0) }

@@ -23,9 +23,12 @@ struct SettingsSearchField: View {
                 Button { query = "" } label: {
                     PixelIcon("close", size: 16)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
                 .help("Clear search")
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 16)
@@ -54,13 +57,13 @@ struct SettingsSearchResults: View {
                     PixelGroupRow(position: .position(index: index, count: found.count), useHighestOnHover: true,
                                   padding: EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)) {
                         HStack(spacing: 14) {
-                            PixelIcon(entry.part.icon, size: 18)
+                            PixelIcon(entry.group.icon, size: 18)
                                 .foregroundStyle(palette.onSurfaceVariant)
                             Text(entry.title)
                                 .font(PixelTypography.labelLarge)
                                 .foregroundStyle(palette.onSurface)
                             Spacer()
-                            Text(entry.part.title)
+                            Text(entry.group.title)
                                 .font(PixelTypography.labelMedium)
                                 .foregroundStyle(palette.onSurfaceVariant)
                         }

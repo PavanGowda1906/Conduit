@@ -1,8 +1,10 @@
 package com.conduit.companion
 
+import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
+import android.app.Person
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
@@ -14,6 +16,8 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.Ranking
 import android.service.notification.StatusBarNotification
+import android.telecom.TelecomManager
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.os.BundleCompat
 import java.util.concurrent.ConcurrentHashMap
@@ -61,6 +65,7 @@ class NotificationRelayService : NotificationListenerService() {
             return
         }
         val record = NotificationFilter.guarded { toRecord(sbn) } ?: return
+        if (record.isCall && record.title.isNotBlank()) callAlert.phoneSaid()
         val isNew = activeKeys.add(sbn.key)
         dispatch(if (isNew) NotificationEvent.Added(record) else NotificationEvent.Updated(record))
     }
@@ -79,7 +84,10 @@ class NotificationRelayService : NotificationListenerService() {
     private fun toRecord(sbn: StatusBarNotification): NotificationRecord {
         val n = sbn.notification
         val extras = n.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE_BIG) ?: extras.getCharSequence(Notification.EXTRA_TITLE)
+        // A call alert in Android 12's own look shows this person in place of its title.
+        val caller = BundleCompat.getParcelable(extras, NotificationCompat.EXTRA_CALL_PERSON, Person::class.java)?.name
+        val title = caller?.takeIf { it.isNotBlank() }
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE_BIG) ?: extras.getCharSequence(Notification.EXTRA_TITLE)
         val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT)
         val actions = n.actions.orEmpty().take(NotificationCodec.MAX_ACTIONS).mapIndexed { i, a ->
             NotificationAction(i, a.title?.toString().orEmpty(), a.remoteInputs?.any { it.allowFreeFormInput } == true)
@@ -102,8 +110,24 @@ class NotificationRelayService : NotificationListenerService() {
             ),
             isSilent = isSilent(sbn),
             isAlerting = NotificationFilter.isAlerting(n.flags),
+            isCall = n.category == NotificationFilter.CATEGORY_CALL && NotificationFilter.isPhoneCall(
+                n.category, NotificationFilter.isOngoing(n.flags), n.fullScreenIntent != null, isPhoneApp(sbn),
+            ),
         )
     }
+
+    /** The app the user makes calls with, or one that came with the phone: many makers draw calls in an app of its own. */
+    private fun isPhoneApp(sbn: StatusBarNotification): Boolean {
+        val dialer = runCatching { getSystemService(TelecomManager::class.java)?.defaultDialerPackage }.getOrNull()
+        if (sbn.packageName == dialer) return true
+        val flags = appInfo(sbn)?.flags ?: return false
+        return flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+    }
+
+    /** The builder embeds the poster's ApplicationInfo, which works without package visibility. */
+    private fun appInfo(sbn: StatusBarNotification): ApplicationInfo? =
+        BundleCompat.getParcelable(sbn.notification.extras, EXTRA_APP_INFO, ApplicationInfo::class.java)
+            ?: runCatching { packageManager.getApplicationInfo(sbn.packageName, 0) }.getOrNull()
 
     /**
      * The system refreshes the ranking map before every `onNotificationPosted` and before
@@ -123,11 +147,7 @@ class NotificationRelayService : NotificationListenerService() {
     }
 
     private fun label(sbn: StatusBarNotification): String = labels.getOrPut(sbn.packageName) {
-        val pm = packageManager
-        // The builder embeds the poster's ApplicationInfo, which works without package visibility.
-        val info = BundleCompat.getParcelable(sbn.notification.extras, EXTRA_APP_INFO, ApplicationInfo::class.java)
-            ?: runCatching { pm.getApplicationInfo(sbn.packageName, 0) }.getOrNull()
-        info?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() } ?: sbn.packageName
+        appInfo(sbn)?.let { runCatching { packageManager.getApplicationLabel(it).toString() }.getOrNull() } ?: sbn.packageName
     }
 
     private fun find(key: String): StatusBarNotification? =
@@ -143,7 +163,7 @@ class NotificationRelayService : NotificationListenerService() {
             .sortedByDescending { it.postTime }
             .take(NotificationCodec.MAX_LIST_LEN)
             .mapNotNull { NotificationFilter.guarded { toRecord(it) } }
-        return NotificationSnapshot(bound, records)
+        return NotificationSnapshot(bound, listOfNotNull(callAlert.current) + records.take(NotificationCodec.MAX_LIST_LEN - 1))
     }
 
     internal fun reply(key: String, text: String): Int {
@@ -168,14 +188,38 @@ class NotificationRelayService : NotificationListenerService() {
         return send(action.actionIntent, null)
     }
 
-    /** A tap on the notification: fires its content intent and, like the shade, clears auto-cancel ones. */
+    /**
+     * A tap on the notification: fires its content intent and, like the shade, clears auto-cancel ones. Where Android
+     * would drop it without a word the answer is "conflict", and the computer opens the app over adb instead.
+     */
     internal fun open(key: String): Int {
+        if (key == CallAlert.KEY) return showCall()
         val sbn = find(key) ?: return Rpc.STATUS_NOT_FOUND
+        val me = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+        val inFront = me.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        if (!mayOpenApps(Build.VERSION.SDK_INT, ConduitInputAccessibilityService.instance != null, inFront)) return Rpc.STATUS_CONFLICT
         val status = send(sbn.notification.contentIntent, null)
         if (status == Rpc.STATUS_OK && sbn.notification.flags and Notification.FLAG_AUTO_CANCEL != 0 && sbn.isClearable) {
             cancelNotification(key)
         }
         return status
+    }
+
+    /** The phone's own call screen. Android brings it to the front itself. */
+    private fun showCall(): Int = runCatching {
+        getSystemService(TelecomManager::class.java).showInCallScreen(false)
+        Rpc.STATUS_OK
+    }.getOrDefault(Rpc.STATUS_CONFLICT)
+
+    /** The sender's picture of a chat, else the large icon the app gave it. */
+    internal fun picture(key: String): ByteArray? {
+        val n = find(key)?.notification ?: return null
+        val drawable = runCatching {
+            val chat = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+            // In a group the large icon is the group's.
+            chat?.messages?.lastOrNull()?.person?.icon?.loadDrawable(this) ?: n.getLargeIcon()?.loadDrawable(this)
+        }.getOrNull() ?: return null
+        return AlertPicture.png(drawable)
     }
 
     internal fun dismiss(key: String): Int {
@@ -210,6 +254,10 @@ class NotificationRelayService : NotificationListenerService() {
     companion object {
         private const val EXTRA_APP_INFO = "android.appInfo"
 
+        /** From Android 10 only an app in front, or one whose accessibility service runs, brings another to the front. */
+        internal fun mayOpenApps(sdk: Int, inputService: Boolean, inFront: Boolean): Boolean =
+            sdk < Build.VERSION_CODES.Q || inputService || inFront
+
         @Volatile
         private var instance: NotificationRelayService? = null
 
@@ -238,6 +286,13 @@ class NotificationRelayService : NotificationListenerService() {
             pushExecutor.execute { coalescer.submit(event) }
         }
 
+        /** Stands in for the phone's own call alert where the phone keeps that to itself. */
+        internal val callAlert = CallAlert(
+            send = { if (bound) dispatch(it) },
+            // Without Notification access no alert can come, which says nothing about the phone.
+            learn = { said -> instance?.takeIf { bound }?.let { CallAwarenessPrefs(it).alertSaysIt = said } },
+        )
+
         fun isGranted(context: Context): Boolean =
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
@@ -259,13 +314,14 @@ class NotificationRelayService : NotificationListenerService() {
         override fun action(key: String, index: Int) = svc()?.action(key, index) ?: Rpc.STATUS_UNAVAILABLE
         override fun dismiss(key: String) = svc()?.dismiss(key) ?: Rpc.STATUS_UNAVAILABLE
         override fun open(key: String) = svc()?.open(key) ?: Rpc.STATUS_UNAVAILABLE
+        override fun picture(key: String) = svc()?.picture(key)
         override fun clearAll() = svc()?.clearAll() ?: Rpc.STATUS_UNAVAILABLE
 
         override fun permissions() = PermissionsState(
             notificationListenerGranted = isGranted(context),
             notificationListenerBound = bound,
             postNotificationsGranted = NotificationManagerCompat.from(context).areNotificationsEnabled(),
-            allFilesAccess = AndroidVfsBackend.hasAllFilesAccess(),
+            allFilesAccess = AndroidVfsBackend.hasAllFilesAccess(context),
         )
     }
 }

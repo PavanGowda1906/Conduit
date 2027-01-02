@@ -1,5 +1,6 @@
 import AppKit
 import ConduitHelpers
+import ConduitScrcpy
 
 /// Finds scrcpy's video window with `CGWindowListCopyWindowInfo`, off the main actor. Reads only
 /// window ids, owners, layers, bounds and on-screen state; never `kCGWindowName`, which would need
@@ -12,6 +13,19 @@ enum ScrcpyWindowLocator {
             let candidates = list.compactMap(candidate(from:))
             return ScrcpyWindowPick.pick(candidates, pid: pid)
         }.value
+    }
+
+    /// Where its window is, for the one that takes its place.
+    @MainActor
+    static func place(pid: pid_t, borderless: Bool = false) async -> ScrcpyWindowPlace? {
+        // The window list counts from the top-left corner of the first screen, like scrcpy.
+        guard let window = await locate(pid: pid), let first = NSScreen.screens.first else { return nil }
+        let screens = NSScreen.screens.map {
+            CGRect(x: $0.frame.minX, y: first.frame.maxY - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height)
+        }
+        let titled: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        let titleBar = borderless ? 0 : NSWindow.frameRect(forContentRect: .zero, styleMask: titled).height
+        return ScrcpyWindowPlace(bounds: window.bounds, screens: screens, titleBar: titleBar)
     }
 
     /// The window's frame in AppKit coordinates (origin at the bottom-left of the primary screen).

@@ -35,6 +35,7 @@ class CompanionSessionTest {
     private class FakeBackend : NotificationBackend {
         var snapshot = NotificationSnapshot(false, emptyList())
         val calls = mutableListOf<String>()
+        val pictures = mutableMapOf<String, ByteArray>()
         var missingMethod = false
         override fun snapshot() = if (missingMethod) throw NoSuchMethodError("not on this Android") else snapshot
         override fun reply(key: String, text: String): Int {
@@ -52,6 +53,10 @@ class CompanionSessionTest {
         override fun open(key: String): Int {
             calls += "open:$key"
             return Rpc.STATUS_OK
+        }
+        override fun picture(key: String): ByteArray? {
+            calls += "picture:$key"
+            return pictures[key]
         }
         override fun clearAll(): Int {
             calls += "clear"
@@ -233,6 +238,22 @@ class CompanionSessionTest {
         val (s, perms) = call(6, "sys.permissions")
         assertEquals(200, s)
         assertArrayEquals(byteArrayOf(1, 1, 0, 0), perms)
+    }
+
+    @Test
+    fun `an alert's picture is a small PNG or not there`() {
+        authenticate()
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1)
+        backend.pictures["k1"] = png
+        backend.pictures["jpeg"] = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+        backend.pictures["large"] = png.copyOf(NotificationCodec.MAX_PICTURE_LEN + 1)
+        val (status, body) = call(1, "notif.picture", str("k1"))
+        assertEquals(200, status)
+        assertArrayEquals(png, body)
+        listOf("none", "jpeg", "large").forEachIndexed { i, key ->
+            assertEquals(key, 404, call(2L + i, "notif.picture", str(key)).first)
+        }
+        assertEquals(400, call(9, "notif.picture", str("")).first)
     }
 
     @Test

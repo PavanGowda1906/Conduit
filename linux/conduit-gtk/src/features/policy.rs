@@ -113,13 +113,22 @@ pub fn is_risky_to_open(name: &str) -> bool {
     RISKY_EXTENSIONS.contains(&ext.as_str())
 }
 
+/// A picture that was just taken on the phone: the folder says which kind it is, "Screenshots" or the camera's.
+pub fn is_photo(vfs_path: &str) -> bool {
+    !vfs_path.rsplit_once('/').map_or("", |(folder, _)| folder).to_ascii_lowercase().contains("screenshot")
+}
+
+pub fn new_picture(vfs_path: &str) -> &'static str {
+    if is_photo(vfs_path) { "New photo" } else { "New screenshot" }
+}
+
 /// A phone screenshot's local name: sanitized and always ending in the image extension its MIME
 /// type implies, so a hostile name can never save something that opens as code.
 pub fn screenshot_name(raw: &str, mime: &str) -> String {
     let ext = if mime.eq_ignore_ascii_case("image/jpeg") { "jpg" } else { "png" };
     let safe = sanitize_name(raw, &format!("Screenshot.{ext}"));
     let (base, current) = split_ext(&safe);
-    if ["png", "jpg", "jpeg"].contains(&current.to_ascii_lowercase().as_str()) {
+    if ["png", "jpg", "jpeg", "heic", "heif", "webp", "avif"].contains(&current.to_ascii_lowercase().as_str()) {
         return safe;
     }
     let base = if base.is_empty() { "Screenshot" } else { base };
@@ -149,6 +158,18 @@ pub fn unique_destination(root: &Path, name: &str, exists: impl Fn(&Path) -> boo
         }
     }
     None
+}
+
+/// Whether `name` with that many bytes is in `root` already, under that name or a numbered one. `size_of`: `None`
+/// for a file that isn't there.
+pub fn is_there(root: &Path, name: &str, bytes: u64, size_of: impl Fn(&Path) -> Option<u64>) -> bool {
+    let found = std::cell::Cell::new(false);
+    let _ = unique_destination(root, name, |p| {
+        let size = size_of(p);
+        found.set(found.get() || size == Some(bytes));
+        size.is_some()
+    });
+    found.get()
 }
 
 /// The phone folder files sent from this computer land in.
@@ -478,7 +499,10 @@ mod tests {
 
     #[test]
     fn screenshots_always_get_an_image_extension() {
+        assert_eq!(new_picture("/Pictures/Screenshots/Screenshot_1.png"), "New screenshot");
+        assert_eq!(new_picture("/DCIM/Camera/Screenshot_of_a_menu.jpg"), "New photo", "the folder decides, not the name");
         assert_eq!(screenshot_name("Screenshot_1.png", "image/png"), "Screenshot_1.png");
+        assert_eq!(screenshot_name("IMG_1.HEIC", "image/png"), "IMG_1.HEIC", "a photo keeps its kind");
         assert_eq!(screenshot_name("evil.sh", "image/png"), "evil.png");
         assert_eq!(screenshot_name("x.desktop", "image/jpeg"), "x.jpg");
         assert_eq!(screenshot_name("", "image/jpeg"), "Screenshot.jpg");
@@ -501,6 +525,13 @@ mod tests {
         assert_eq!(unique_destination(root, "../x", |_| false), Some(root.join("x")));
         assert_eq!(unique_destination(root, "noext", |p: &Path| p.ends_with("noext")), Some(root.join("noext (2)")));
         assert_eq!(unique_destination(root, "a", |_| true), None);
+        let sizes = |p: &Path| match p.file_name()?.to_str()? {
+            "a.jpg" => Some(5),
+            "a (2).jpg" => Some(70),
+            _ => None,
+        };
+        assert!(is_there(root, "a.jpg", 5, sizes) && is_there(root, "a.jpg", 70, sizes));
+        assert!(!is_there(root, "a.jpg", 71, sizes) && !is_there(root, "b.jpg", 5, sizes));
         assert_eq!(tagged_name("a.txt", 0xab), "a-ab.txt");
         assert_eq!(tagged_name("a", 1), "a-1");
     }

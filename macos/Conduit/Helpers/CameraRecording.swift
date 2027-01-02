@@ -111,11 +111,16 @@ public enum CameraRecordingPlanner {
     /// the name as taken. nil only if every suffix up to `-999` is taken.
     public static func fileName(for date: Date, format: CameraRecordingFormat, prefix: String = filePrefix, timeZone: TimeZone = .current,
                                 exists: (String) -> Bool) -> String? {
+        fileName(for: date, fileExtension: format.fileExtension, prefix: prefix, timeZone: timeZone, exists: exists)
+    }
+
+    public static func fileName(for date: Date, fileExtension: String, prefix: String, timeZone: TimeZone = .current,
+                                exists: (String) -> Bool) -> String? {
         let base = baseName(for: date, prefix: prefix, timeZone: timeZone)
-        let first = "\(base).\(format.fileExtension)"
+        let first = "\(base).\(fileExtension)"
         if !exists(first) { return first }
         for n in 2...maxSuffix {
-            let candidate = "\(base)-\(n).\(format.fileExtension)"
+            let candidate = "\(base)-\(n).\(fileExtension)"
             if !exists(candidate) { return candidate }
         }
         return nil

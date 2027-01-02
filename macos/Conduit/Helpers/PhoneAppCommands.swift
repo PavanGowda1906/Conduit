@@ -8,7 +8,7 @@ public enum AppOpening {
         // "No activities found to run": nothing of the app is in the launcher.
         case 252: return "This app has no screen to open on the phone."
         case -1: return "Couldn't open the app: the phone did not answer."
-        default: return "Couldn't open the app on the phone. It needs USB or Wireless scrcpy (adb status \(status))"
+        default: return "Couldn't open the app on the phone. It needs the cable, or Screen over Wi-Fi turned on in Settings (adb status \(status))"
         }
     }
 }

@@ -79,18 +79,14 @@ class Batch5UiTest {
         assertEquals("e", hold.pick(active = true, value = "e"))
     }
 
-    // ---- Task 15: API 29 All Files Access row
+    // ---- Task 15: the files row
 
     @Test
-    fun filesRowIsHonestBelowAndroid11() {
-        val q = CompanionStatus.filesAccessItem(sdkInt = 29, granted = false)
-        assertFalse(q.granted)
-        assertFalse(q.required) // nothing the user can grant; not a permanent attention badge
-        assertTrue(q.subtitle.contains("Android 11"))
-        val r = CompanionStatus.filesAccessItem(sdkInt = 30, granted = false)
+    fun filesRowSaysWhatTheBackendSees() {
+        val r = CompanionStatus.filesAccessItem(granted = false)
         assertFalse(r.granted)
         assertTrue(r.required)
-        val ok = CompanionStatus.filesAccessItem(sdkInt = 36, granted = true)
+        val ok = CompanionStatus.filesAccessItem(granted = true)
         assertTrue(ok.granted)
         assertEquals(AccessId.Files, ok.id)
     }

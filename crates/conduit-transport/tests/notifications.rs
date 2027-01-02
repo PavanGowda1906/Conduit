@@ -1,6 +1,6 @@
 //! Notification feed end-to-end against an in-process mock companion on 127.0.0.1.
 
-use conduit_protocol::notif::{METHOD_NOTIF_LIST, METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS};
+use conduit_protocol::notif::{METHOD_NOTIF_LIST, METHOD_NOTIF_OPEN, METHOD_NOTIF_PICTURE, METHOD_NOTIF_REPLY, METHOD_SYS_PERMISSIONS};
 use conduit_protocol::{
     new_nonce, Frame, FrameKind, Header, HelloInfo, NotificationPushEvent, NotificationRecord,
     NotificationSnapshot, PermissionsState, RpcRequest, RpcResponse, ServerHandshake, SessionCipher,
@@ -68,6 +68,7 @@ fn rec(id: i32, text: &str) -> NotificationRecord {
         is_media: false,
         is_silent: false,
         is_alerting: false,
+        is_call: false,
         title: "Ana".into(),
         text: text.into(),
         actions: vec![],
@@ -114,6 +115,8 @@ async fn mock(listener: TcpListener, scripts: Vec<Script>, mut close: mpsc::Unbo
                                     all_files_access: false,
                                 }.encode()),
                                 METHOD_NOTIF_REPLY => (404, vec![]),
+                                METHOD_NOTIF_OPEN => (200, vec![]),
+                                METHOD_NOTIF_PICTURE => (200, b"\x89PNG\r\n\x1a\nsmall".to_vec()),
                                 _ => (404, vec![]),
                             };
                             let reply = RpcResponse { id: req.id, status, body }.to_frame();
@@ -184,6 +187,8 @@ async fn feed_primes_toasts_live_events_and_resyncs_silently() {
 
     assert_eq!(handle.sys_permissions().await.expect("perms").notification_listener_bound, true);
     assert_eq!(handle.notif_reply(&a.key, "hi").await, Err(TransportError::Remote(404)));
+    assert_eq!(handle.notif_open(&a.key).await, Ok(()));
+    assert!(handle.notif_picture(&a.key).await.expect("picture").ends_with(b"small"));
 
     // Drop the session: the Mac hears once that its list is no longer live, then the tunnel
     // reconnects and the second snapshot must not alert.

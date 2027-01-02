@@ -1,0 +1,36 @@
+[package]
+name = "conduit_host"
+version = "0.1.0"
+edition = "2021"
+description = "Host-platform services for Conduit for Windows (credentials, adb, discovery, clipboard). No Flutter dependency, so it can be cross-checked for Windows from any host."
+publish = false
+
+[dependencies]
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+# Recognises the paired phone by its changing names (mDNS, Bluetooth) and opens its answers: no crypto here.
+conduit-protocol = { path = "../../../crates/conduit-protocol" }
+if-addrs = "0.13"
+# Pictures of the screen for Remote PC. Small, no dependencies of its own.
+jpeg-encoder = { version = "0.6", features = ["simd"] }
+mdns-sd = { version = "0.22", default-features = false, features = ["async"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "process", "sync", "time", "rt", "macros"] }
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["process", "time", "rt-multi-thread", "macros"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_System_DataExchange", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ErrorReporting", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Shutdown", "Win32_UI_Accessibility", "Win32_Graphics_Dwm"] }
+# Bluetooth LE is only available through WinRT.
+windows = { version = "0.101", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Devices_Radios", "Foundation", "Foundation_Collections", "Storage_Streams", "Data_Xml_Dom", "Media", "UI_Notifications", "Security_Credentials_UI", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_System_WinRT"] }
+
+# Development on a Mac only; on Windows creds.rs calls the Credential Manager itself, because keyring
+# stores entries that roam with a work or school account.
+[target."cfg(not(windows))".dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target."cfg(windows)".dev-dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_StationsAndDesktops"] }

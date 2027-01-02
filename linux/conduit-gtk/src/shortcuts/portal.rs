@@ -73,16 +73,16 @@ impl PortalStatus {
     /// One line for the Settings editor.
     pub fn message(&self) -> String {
         match self {
-            PortalStatus::Probing => "Checking the desktop's Global Shortcuts portal…".to_owned(),
+            PortalStatus::Probing => "Asking the desktop…".to_owned(),
             PortalStatus::Unavailable(why) => format!(
-                "Unavailable: {why}. Mirror Mode and PC Mode shortcuts need the Global Shortcuts portal \
+                "Not available: {why}. Shortcuts for the phone's screen and PC Mode need the Global Shortcuts portal \
                  (xdg-desktop-portal-hyprland, -kde, or -gnome 47 and later)."
             ),
-            PortalStatus::Idle => "Ready. Registered only while Mirror or PC Mode runs.".to_owned(),
+            PortalStatus::Idle => "Ready. Used only while the phone's screen or PC Mode is open.".to_owned(),
             PortalStatus::Binding => "Registering with the desktop…".to_owned(),
             PortalStatus::Bound { count } => format!("{count} shortcut(s) registered with the desktop"),
             PortalStatus::Declined => "The desktop's confirmation was dismissed; nothing is registered".to_owned(),
-            PortalStatus::Failed(why) => format!("The portal refused the shortcuts: {why}"),
+            PortalStatus::Failed(why) => format!("The desktop refused the shortcuts: {why}"),
         }
     }
 
@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn status_messages_are_honest() {
-        assert!(PortalStatus::Unavailable("x".into()).message().contains("Unavailable"));
+        assert!(PortalStatus::Unavailable("x".into()).message().starts_with("Not available: x."));
         assert!(!PortalStatus::Unavailable("x".into()).is_usable());
         assert!(PortalStatus::Idle.is_usable());
         assert!(PortalStatus::Bound { count: 4 }.message().starts_with('4'));

@@ -2,17 +2,15 @@
 //! drag that fetches its files only when they are dropped.
 
 use super::*;
+use crate::features::patience::{had_arrived, Cause, Fault, Patience};
 use adw::subclass::prelude::*;
-use conduit_ffi::ConduitClient;
+use conduit_ffi::{ConduitClient, TransferDirection};
 use gtk::{gdk, gio, prelude::*};
 use std::cell::RefCell;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-
-/// Files that fail in a row before a batch gives up (the phone is gone, or full).
-pub(crate) const MAX_FAILURES: usize = 3;
 
 /// What a batch did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -60,6 +58,20 @@ pub(crate) struct Progress {
     pub(crate) done: usize,
     /// The file being copied now.
     pub(crate) current: String,
+    /// The link is away; the batch goes on when it is back.
+    pub(crate) is_waiting: bool,
+}
+
+pub(crate) fn patience(c: &Arc<ConduitClient>, progress: &Arc<Mutex<Progress>>) -> Patience {
+    let progress = Arc::clone(progress);
+    Patience::new(c, move |on| lock(&progress).is_waiting = on)
+}
+
+async fn upload(c: &ConduitClient, local: &Path, remote: &str, overwrite: bool, again: bool) -> Result<(), ConduitError> {
+    match c.vfs_upload_file(local.to_string_lossy().into_owned(), remote.to_owned(), overwrite).await {
+        Err(ConduitError::Conflict) if again && had_arrived(c, local, remote).await => Ok(()),
+        r => r.map(|_| ()),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,34 +189,42 @@ pub(crate) async fn run_upload(
             files.push((s.local, remote));
         }
     }
-    lock(&progress).total = files.len();
+    let mut patience = patience(&c, &progress);
+    let mut refused: Vec<String> = Vec::new();
     for d in dirs {
-        match c.vfs_mkdir(d).await {
+        if refused.iter().any(|r| d.starts_with(r.as_str())) {
+            continue;
+        }
+        match patience.step(|_| c.vfs_mkdir(d.clone())).await {
             // An existing folder is merged into.
             Ok(()) | Err(ConduitError::Conflict) => {}
             Err(e) => {
                 out.fail(&e);
-                return out;
+                if e.fault() != Fault::File {
+                    out.failed += files.len().saturating_sub(1);
+                    return out;
+                }
+                // Only what belongs into it stays here.
+                let (inside, before) = (format!("{d}/"), files.len());
+                files.retain(|(_, remote)| !remote.starts_with(&inside));
+                out.failed += (before - files.len()).saturating_sub(1);
+                refused.push(inside);
             }
         }
     }
     let total = files.len();
-    let mut streak = 0;
-    for (local, remote) in files {
+    lock(&progress).total = total;
+    for (i, (local, remote)) in files.into_iter().enumerate() {
         lock(&progress).current = remote.rsplit('/').next().unwrap_or_default().to_owned();
-        match c.vfs_upload_file(local.to_string_lossy().into_owned(), remote, on == OnConflict::Replace).await {
-            Ok(_) => {
-                out.done += 1;
-                streak = 0;
-            }
-            Err(e) => {
-                out.fail(&e);
-                streak += 1;
-            }
+        let name = lock(&progress).current.clone();
+        let copy = |again| upload(&c, &local, &remote, on == OnConflict::Replace, again);
+        match patience.copy(TransferDirection::ToPhone, &name, copy).await {
+            Ok(()) => out.done += 1,
+            Err(e) => out.fail(&e),
         }
         lock(&progress).done += 1;
-        if streak >= MAX_FAILURES {
-            out.failed = total - out.done;
+        if patience.is_over() {
+            out.failed += total - (i + 1);
             break;
         }
     }
@@ -258,6 +278,7 @@ pub(crate) async fn run_download(
         out.fail(&no_folder());
         return out;
     };
+    let mut patience = patience(&c, &progress);
     let mut held = Vec::new();
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     let mut todo: Vec<(String, PathBuf)> = Vec::new();
@@ -278,7 +299,7 @@ pub(crate) async fn run_download(
         }
         let mut offset = 0u32;
         loop {
-            let page = match c.vfs_list(remote.clone(), offset, LIST_PAGE).await {
+            let page = match patience.step(|_| c.vfs_list(remote.clone(), offset, LIST_PAGE)).await {
                 Ok(p) => p,
                 Err(e) => {
                     out.fail(&e);
@@ -304,23 +325,20 @@ pub(crate) async fn run_download(
     }
     lock(&progress).total = files.len();
     let total = files.len();
-    let mut streak = 0;
-    for (remote, local) in files {
+    for (i, (remote, local)) in files.into_iter().enumerate() {
         lock(&progress).current = remote.rsplit('/').next().unwrap_or_default().to_owned();
-        match c.vfs_download_file(remote, local.to_string_lossy().into_owned()).await {
-            Ok(_) => {
-                out.done += 1;
-                streak = 0;
-            }
+        let name = lock(&progress).current.clone();
+        let copy = |_| c.vfs_download_file(remote.clone(), local.to_string_lossy().into_owned());
+        match patience.copy(TransferDirection::ToMac, &name, copy).await {
+            Ok(_) => out.done += 1,
             Err(e) => {
                 out.fail(&e);
                 out.paths.retain(|p| *p != local);
-                streak += 1;
             }
         }
         lock(&progress).done += 1;
-        if streak >= MAX_FAILURES {
-            out.failed = total - out.done;
+        if patience.is_over() {
+            out.failed += total - (i + 1);
             break;
         }
     }

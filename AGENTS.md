@@ -32,10 +32,16 @@ docs/HANDOFF.md               master reference; docs/perf/baseline-2026-12-05.md
 ```
 
 Platform targets: macOS 13 deployment target (so `ObservableObject`, never `@Observable`), Swift 6 language mode;
-Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / OriginOS 6.
+Android compile/target SDK 35, min SDK 28, real device Android 16 (SDK 36) / OriginOS 6.
 
 ## Invariants (must hold in every change)
 
+- **Main rule: every feature works on every Android phone (user decision, 2026-12-29).** Android 9 and newer, every
+  brand, stock or custom ROM. Nothing is hard-coded for one phone, brand, screen size, camera set or computer (ports are
+  excused): ask the phone what it is and what it can do, and decide by the answer. A brand's name only chooses words and
+  the settings page to open. Where Android or a phone can't do something, use the next best way, or hide the button and
+  say why in plain words. A feature is done when it was tried on simulated phones from Android 9 to the newest and on one
+  real phone; say which versions and brands were not tried.
 - **Privacy:** no telemetry, no runtime network calls except to the paired phone. Never log or persist
   notification text, OTPs, clipboard data, file contents, session keys or Keychain payloads. Wipe secret buffers.
 - **Network binding:** Mac listeners (WebDAV, ADB bridge proxy) bind `127.0.0.1`. The phone binds
@@ -44,7 +50,11 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
   RFC 1918 / link-local / ULA.
 - **ADB isolation:** every device-level adb command uses `-s <serial>` for the paired phone only (USB, `model:`
   present, `pm path com.conduit.companion` succeeds, or `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`). Never plain
-  `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed.
+  `adb`, never "first device". Other ADB devices (Arduino, SBCs, other phones) are never addressed. One exception for a
+  new phone (user decision 2026-12-27): installing the companion, only on the user's click that names the model, only
+  when exactly one Android phone is on USB by the same entry rules and it has no companion. That click also covers, on the
+  same phone (user decision 2026-12-28): reading its brand and two install switches, opening its Developer options, looking
+  again for up to ten minutes, and showing its screen while it waits for its first PIN.
 - **Shizuku:** adbd's TCP 5555 is shared with Shizuku (user decision 2026-12-12). Wireless scrcpy arms 5555, never
   moves adbd to another port, never closes it on disarm, and reaches it only through the encrypted bridge (never
   `adb connect <phone-ip>:5555`). The only direct network adb connection is the paired TLS Wireless debugging port,
@@ -63,17 +73,17 @@ Android compile/target SDK 35, min SDK 29, real device Android 16 (SDK 36) / Ori
 - **Live tests:** never toggle phone Wi-Fi/data/tethering/Airplane Mode or reboot it while the Mac's internet runs
   through the phone (its hotspot, or a router the phone Ethernet-tethers).
 - **Git:** no commit/push/branch operations without explicit user approval; this is a worktree of
-  `~/Developer/conduit-v2` on branch `ui/pixelos-expressive`.
+  `~/Developer/conduit-v2` on branch `opt/audit-sweep`.
 
 ## Build and test gates
 
-Run all four before reporting a code change as complete (counts verified 2026-12-08):
+Run all four before reporting a code change as complete (counts verified 2026-12-29):
 
 | Gate | Command | Expected |
 |---|---|---|
-| Rust | `cargo test --workspace` | 423 passed |
-| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 431 debug unit tests (`testDebugUnitTest`) |
-| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 403 passed (319 Swift Testing + 84 XCTest) |
+| Rust | `cargo test --workspace` | 538 passed |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 695 debug unit tests (`testDebugUnitTest`) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1148 passed (1055 Swift Testing + 93 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 
 Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).
@@ -102,3 +112,22 @@ bash linux/packaging/icons/generate-icons.sh               # re-render hicolor i
 ```
 
 CI: `.github/workflows/linux.yml` (Ubuntu 24.04 + Arch container, tests only).
+
+## Windows
+
+The Windows port (Flutter app `conduit_windows`, plan: `windows/docs/WINDOWS-PORT-PLAN.md`, user docs:
+`windows/README.md`, rules: `windows/CLAUDE.md` and `windows/docs/SECURITY-WINDOWS.md`) lives in `windows/`. Its Rust
+is a **separate Cargo workspace** (`windows/rust/Cargo.toml`: the flutter_rust_bridge layer and `conduit_host`) that
+path-depends on `crates/`; never add a Windows crate to the root workspace. The UI talks only to the Dart interface
+`ConduitApi` (`windows/lib/bridge/conduit_api.dart`, add-only, changelog in `windows/docs/BRIDGE-CONTRACT.md`) and
+never imports generated Rust code. Changes to `crates/` for Windows are small `#[cfg(windows)]` pieces in their own
+commit, signed off by both Windows developers and Pavan. Every hard rule above applies on Windows unchanged.
+
+```powershell
+cargo test --manifest-path windows/rust/Cargo.toml --workspace                                   # bridge + conduit_host
+cargo check --manifest-path windows/rust/host/Cargo.toml --target x86_64-pc-windows-msvc
+cd windows; flutter analyze; flutter test                                                        # UI, no Rust needed
+cd windows; powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Zip              # release build
+```
+
+CI: the `windows-rust` and `windows` jobs in `.github/workflows/ci.yml` (`windows-latest`, no phone).

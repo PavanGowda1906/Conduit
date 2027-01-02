@@ -80,15 +80,16 @@ protocol QuickSettingsActions: AnyObject {
 @MainActor
 final class QuickSettingsModel: ObservableObject {
     @Published var deviceModel = "Phone"
-    /// `USB · 60 Hz · 82%`.
+    /// `Cable · 60 Hz · 82%`.
     @Published var statusLine = ""
     /// nil: nothing playing.
     @Published var nowPlaying: QuickSettingsNowPlaying?
     @Published var isConnected = false
     @Published var routeIcon = "link_off"
     /// `USB · 2 ms`, or `Offline`.
-    @Published var routeText = "Offline"
-    /// `Display #42 · 2928 × 1744`.
+    @Published var routeText = "Not connected"
+    @Published var routeHelp: String?
+    /// `2928 × 1744`.
     @Published var displayLine: String?
     /// The phone's Wi-Fi, data, Bluetooth, airplane, ringer, DND and location, as last read back.
     @Published var system = PhoneSystemState()
@@ -210,15 +211,22 @@ struct QuickSettingsPanelView: View {
                 }
             }
             Spacer(minLength: PcModeStyle.spaceSM)
-            QuickSettingsCircleButton(icon: "keyboard", title: "Keyboard Shortcuts") {
+            QuickSettingsCircleButton(icon: "keyboard", title: "Keyboard shortcuts") {
                 model.actions?.showShortcutList()
             }
-            QuickSettingsCircleButton(icon: "settings", title: "Conduit Settings") {
+            QuickSettingsCircleButton(icon: "settings", title: "Settings") {
                 model.actions?.openConduitSettings()
             }
-            QuickSettingsCircleButton(icon: "power_settings_new", title: "Stop PC Mode") {
-                model.actions?.stopPcMode()
+            Button { model.actions?.stopPcMode() } label: {
+                Text("Stop")
+                    .font(PcModeStyle.labelMd)
+                    .foregroundColor(PcModeStyle.onSurface)
+                    .padding(.horizontal, PcModeStyle.spaceMD)
+                    .frame(height: 32)
             }
+            .buttonStyle(PcModeFlatButtonStyle(resting: PcModeStyle.containerHigh))
+            .help("Ends PC Mode. The phone stays on")
+            .accessibilityLabel("Close PC Mode")
         }
     }
 
@@ -278,7 +286,7 @@ struct QuickSettingsPanelView: View {
         Button(action: action) {
             PixelIcon(icon, size: 16, isFilled: true)
                 .foregroundColor(enabled ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant.opacity(0.5))
-                .frame(width: 26, height: 26)
+                .frame(width: 28, height: 28)
         }
         .buttonStyle(PcModeFlatButtonStyle())
         .disabled(!enabled)
@@ -312,7 +320,7 @@ struct QuickSettingsPanelView: View {
         .frame(maxWidth: .infinity)
         .background(Capsule().fill(PcModeStyle.containerHigh))
         .overlay(Capsule().strokeBorder(PcModeStyle.outline, lineWidth: 1))
-        .help(model.displayLine.map { "\(model.routeText)\n\($0)" } ?? model.routeText)
+        .help(model.routeHelp ?? model.routeText)
         .accessibilityElement(children: .combine)
     }
 
@@ -320,13 +328,13 @@ struct QuickSettingsPanelView: View {
 
     private var toggleCard: some View {
         VStack(alignment: .leading, spacing: PcModeStyle.spaceMD) {
-            section("Connectivity") {
+            section("Connections") {
                 systemToggle(.wifi, on: "wifi", off: "wifi_off")
                 systemToggle(.mobileData, on: "signal_cellular_alt", off: "mobiledata_off")
                 systemToggle(.bluetooth, on: "bluetooth", off: "bluetooth_disabled")
-                systemToggle(.airplane, on: "airplanemode_active", off: "airplanemode_inactive", title: "Airplane Mode")
+                systemToggle(.airplane, on: "airplanemode_active", off: "airplanemode_inactive", title: "Airplane mode")
             }
-            section("Modes & Sound") {
+            section("Sound and modes") {
                 ringerToggle
                 systemToggle(.doNotDisturb, on: "do_not_disturb_on", off: "do_not_disturb_on")
                 systemToggle(.location, on: "location_on", off: "location_off")
@@ -337,51 +345,51 @@ struct QuickSettingsPanelView: View {
                                     isToggle: false, help: "Copy the PC Mode screen to the Mac clipboard") {
                     model.actions?.takeScreenshot()
                 }
-                QuickSettingsToggle(icon: "mobile_off", title: "Screen Off", isOn: model.screenOff,
-                                    help: model.screenOff ? "Turn the phone screen back on"
-                                        : "Turn the phone screen off while PC Mode runs") {
+                QuickSettingsToggle(icon: "mobile_off", title: "Phone's screen off", isOn: model.screenOff,
+                                    help: model.screenOff ? "Turns the phone's screen on again"
+                                        : "The phone's own screen stays dark while PC Mode runs") {
                     model.actions?.toggleScreenOff()
                 }
-                QuickSettingsToggle(icon: "content_paste", title: "Clipboard Sync", isOn: model.clipboardSync,
-                                    help: model.clipboardSync ? "Clipboard Sync is on" : "Clipboard Sync is off") {
+                QuickSettingsToggle(icon: "content_paste", title: "Shared clipboard", isOn: model.clipboardSync,
+                                    help: model.clipboardSync ? "What you copy on one can be pasted on the other" : "Off: phone and Mac keep their own clipboards") {
                     model.actions?.toggleClipboardSync()
                 }
-                QuickSettingsToggle(icon: model.mount == .mounted ? "eject" : "folder", title: "Mount in Finder",
+                QuickSettingsToggle(icon: model.mount == .mounted ? "eject" : "folder", title: "Show in Finder",
                                     isOn: model.mount == .mounted, isBusy: model.mount == .busy,
                                     isEnabled: model.mount != .unavailable, help: mountHelp) {
                     model.actions?.toggleMount()
                 }
-                QuickSettingsToggle(icon: "auto_awesome_mosaic", title: "Auto-Tile", isOn: model.autoTile,
-                                    help: "Re-tile when a window opens, closes or is minimized while a layout is active") {
+                QuickSettingsToggle(icon: "auto_awesome_mosaic", title: "Arrange by itself", isOn: model.autoTile,
+                                    help: "Arranges windows by itself when one opens, closes or is minimized, while a layout is chosen in the taskbar") {
                     model.actions?.toggleAutoTile()
                 }
-                QuickSettingsToggle(icon: "qr_code_scanner", title: "QR Scanner", isOn: false,
+                QuickSettingsToggle(icon: "qr_code_scanner", title: "QR scanner", isOn: false,
                                     isEnabled: model.qrScannerAvailable, isToggle: false,
                                     help: model.qrScannerLabel.map { "Open \($0) on the PC Mode desktop" }
                                         ?? "No QR scanner or camera app found on the phone") {
                     model.actions?.openQrScanner()
                 }
                 QuickSettingsToggle(icon: model.floatingAlerts ? "notifications_active" : "notifications_off",
-                                    title: "Alerts", isOn: model.floatingAlerts,
-                                    help: model.floatingAlerts ? "Floating phone alerts are on" : "Floating phone alerts are off") {
+                                    title: "Floating alerts", isOn: model.floatingAlerts,
+                                    help: model.floatingAlerts ? "New alerts from the phone show in a corner" : "Off: alerts are only listed under the bell") {
                     model.actions?.toggleFloatingAlerts()
                 }
-                QuickSettingsToggle(icon: "apps", title: "Desktop Icons", isOn: model.desktopIcons ?? false,
+                QuickSettingsToggle(icon: "apps", title: "Desktop icons", isOn: model.desktopIcons ?? false,
                                     isEnabled: model.desktopIcons != nil,
                                     help: model.desktopIcons == nil ? "Update the Conduit app on the phone to have app icons on the desktop"
                                         : "App icons on the desktop") {
                     model.actions?.toggleDesktopIcons()
                 }
                 if let on = model.trueMouse {
-                    QuickSettingsToggle(icon: "mouse", title: "True Mouse", isOn: on,
-                                        help: on ? "Dragging selects text" : "Dragging scrolls, as a finger does. Turn on to select text instead") {
+                    QuickSettingsToggle(icon: "mouse", title: "Drag selects text", isOn: on,
+                                        help: on ? "Dragging with the mouse selects text" : "Off: dragging scrolls, as a finger does") {
                         model.actions?.toggleTrueMouse()
                     }
                 }
-                QuickSettingsToggle(icon: "sports_esports", title: "Game Mode", isOn: model.gameMode,
+                QuickSettingsToggle(icon: "sports_esports", title: "Game mode", isOn: model.gameMode,
                                     isEnabled: model.gameMode || model.gameModeProblem == nil,
                                     help: model.gameMode ? GameModeController.howToLeave
-                                        : model.gameModeProblem ?? "For games that take a mouse and keyboard: both act as if plugged into the phone, and the pointer is locked in the window") {
+                                        : model.gameModeProblem ?? "For games that take a mouse and keyboard: both act as if plugged into the phone, and the pointer stays in the window") {
                     model.actions?.toggleGameMode()
                 }
             }
@@ -438,10 +446,10 @@ struct QuickSettingsPanelView: View {
 
     private var mountHelp: String {
         switch model.mount {
-        case .unavailable: return "Connect to the phone to mount it in Finder"
-        case .unmounted: return "Mount the phone in Finder"
+        case .unavailable: return "Connect the phone to see its files in Finder"
+        case .unmounted: return "The phone as a folder in Finder"
         case .busy: return "Working…"
-        case .mounted: return "Eject the phone from Finder"
+        case .mounted: return "Hides the phone from Finder"
         }
     }
 
@@ -634,13 +642,13 @@ private struct QuickSettingsToggle: View {
                     } else {
                         PixelIcon(icon, size: 18, isFilled: isOn)
                             .foregroundColor(isOn ? PcModeStyle.onActive
-                                : (hovering && isEnabled ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant))
+                                : (hovering && isEnabled || !isToggle ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant))
                     }
                 }
                 .frame(width: 40, height: 40)
                 Text(title)
                     .font(PcModeStyle.labelSm)
-                    .foregroundColor(isOn ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant)
+                    .foregroundColor(isOn || !isToggle ? PcModeStyle.onSurface : PcModeStyle.onSurfaceVariant)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)

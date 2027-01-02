@@ -30,6 +30,38 @@ struct FileMouse: NSViewRepresentable {
     }
 }
 
+/// The space beside and below the files: a click there lets go of the selection. A view behind them and not a tap on
+/// the whole list, which would also answer every click on a file and take back what it just selected.
+struct BesideFiles: NSViewRepresentable {
+    let click: () -> Void
+
+    func makeNSView(context: Context) -> BesideFilesView { BesideFilesView() }
+
+    func updateNSView(_ view: BesideFilesView, context: Context) { view.click = click }
+}
+
+final class BesideFilesView: NSView {
+    fileprivate(set) var click: () -> Void = {}
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        LeftButton.isPressing && bounds.contains(convert(point, from: superview)) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(nil)
+        click()
+    }
+}
+
+/// Right-click opens the menu, everything else is not for a file.
+@MainActor
+private enum LeftButton {
+    static var isPressing: Bool {
+        guard let event = NSApp.currentEvent, !event.modifierFlags.contains(.control) else { return false }
+        return [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type)
+    }
+}
+
 /// A folder that takes drops but no clicks: a step of the path bar.
 struct FolderDrop: NSViewRepresentable {
     let folder: String
@@ -115,15 +147,8 @@ final class FileMouseView: FolderDropView {
     private var press: FilePress?
     private var pressedAt = NSPoint.zero
 
-    /// Only the left button: right-click opens the menu, everything else is not for a file.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard let event = NSApp.currentEvent, !event.modifierFlags.contains(.control) else { return nil }
-        switch event.type {
-        case .leftMouseDown, .leftMouseDragged, .leftMouseUp:
-            return bounds.contains(convert(point, from: superview)) ? self : nil
-        default:
-            return nil
-        }
+        LeftButton.isPressing && bounds.contains(convert(point, from: superview)) ? self : nil
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -173,7 +198,9 @@ final class FileDragSource: NSObject, NSDraggingSource {
         let at = view.convert(event.locationInWindow, from: nil)
         let items = drag.items.map { item in
             let type = item.isDir ? UTType.folder : UTType(filenameExtension: (item.name as NSString).pathExtension) ?? .data
-            let promise = FilePromise(item: item, source: source)
+            let promise = FilePromise(name: HandoffFileNames.sanitize(item.name)) { url, done in
+                source.copy(item, to: url, done: done)
+            }
             let provider = NSFilePromiseProvider(fileType: type.identifier, delegate: promise)
             // The provider holds its delegate weakly, and asks it long after the drag ended.
             provider.userInfo = promise
@@ -192,42 +219,5 @@ final class FileDragSource: NSObject, NSDraggingSource {
 
     fileprivate func copy(_ item: FileItem, to url: URL, done: @escaping @Sendable (Error?) -> Void) {
         jobs.copyOut(item, to: url, for: drag, done: done)
-    }
-}
-
-/// One file of a drag. AppKit calls it on `queue`.
-final class FilePromise: NSObject, NSFilePromiseProviderDelegate, Sendable {
-    private let item: FileItem
-    private let source: FileDragSource
-
-    /// AppKit writes promises on a queue of ours, never on the main thread.
-    private static let queue: OperationQueue = {
-        let queue = OperationQueue()
-        queue.qualityOfService = .userInitiated
-        return queue
-    }()
-
-    init(item: FileItem, source: FileDragSource) {
-        self.item = item
-        self.source = source
-    }
-
-    func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
-        HandoffFileNames.sanitize(item.name)
-    }
-
-    func operationQueue(for provider: NSFilePromiseProvider) -> OperationQueue { Self.queue }
-
-    func filePromiseProvider(_ provider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
-        let done = Completion(completionHandler)
-        Task { @MainActor [item, source] in
-            source.copy(item, to: url) { done.run($0) }
-        }
-    }
-
-    private final class Completion: @unchecked Sendable {
-        private let handler: (Error?) -> Void
-        init(_ handler: @escaping (Error?) -> Void) { self.handler = handler }
-        func run(_ error: Error?) { handler(error) }
     }
 }

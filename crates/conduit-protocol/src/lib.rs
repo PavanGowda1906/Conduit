@@ -8,6 +8,7 @@ pub mod aead;
 pub mod apps_camera;
 pub mod auth;
 pub mod ble;
+pub mod calls;
 pub mod clipboard;
 pub mod device;
 pub mod ecdh;
@@ -62,6 +63,7 @@ pub use pairing::{
     PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_MAX_PAYLOAD, PAIRING_PROTOCOL_VERSION,
     PAIRING_READ_TIMEOUT_SECS, PAIRING_TTL_SECS,
 };
+pub use calls::{CallCommand, CallControls, CallRoute};
 pub use player::{PlayerAction, PlayerArtwork, PlayerButton, PlayerCommand, PlayerState, Rating, RatingKind};
 pub use vfs::{FileEntry, MediaCategory, StorageSummary};
 pub use rpc::{

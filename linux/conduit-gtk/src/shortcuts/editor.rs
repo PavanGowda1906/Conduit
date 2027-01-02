@@ -146,7 +146,7 @@ pub fn panel_widget(coord: &Rc<ShortcutCoordinator>) -> gtk::Widget {
 /// As in the Mac app: reset and search, a group for each scope, and how to use it.
 fn pixel_parts() -> Parts {
     let (root, head) = section("Keyboard shortcuts");
-    let reset_all = PillButton::new("restart_alt", "Reset to Defaults", Role::Tonal).button;
+    let reset_all = PillButton::new("restart_alt", "Reset all…", Role::Tonal).button;
     head.append(&reset_all);
     let search = gtk::SearchEntry::new();
     search.set_placeholder_text(Some("Search shortcuts, actions or keys…"));

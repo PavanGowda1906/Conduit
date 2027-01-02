@@ -105,7 +105,7 @@ pub enum LinkKind {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Link {
     pub kind: LinkKind,
-    /// A short line for Quick Settings, for example "USB, 4 ms". Empty: just the kind.
+    /// A short line for Quick Settings, for example "Cable, 4 ms". Empty: just the kind.
     pub detail: String,
     /// Of Conduit's own link, for the taskbar.
     pub latency_ms: Option<u64>,

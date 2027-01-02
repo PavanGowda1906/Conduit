@@ -22,6 +22,20 @@ struct ScrcpyInputTests {
 
     // MARK: Game Mode
 
+    @Test func olderPhonesAreToldWhatIsMissing() throws {
+        func why(_ mode: ScrcpyMode, _ sdk: Int?) throws -> String? {
+            ScrcpyNeeds.problem(mode, arguments: try ScrcpyCommandBuilder.arguments(for: ScrcpyConfig(mode: mode, serial: "S1")), sdk: sdk)
+        }
+        let app = ScrcpyMode.appWindow(ScrcpyAppWindowOptions(package: "com.example.app"))
+        #expect(try why(.screen(ScrcpyScreenOptions()), 28) == nil)
+        #expect(try why(.desktop(ScrcpyDesktopOptions()), 28)?.contains("PC Mode needs Android 10") == true)
+        #expect(try why(app, 28)?.contains("App windows need Android 10") == true)
+        #expect(try why(app, 29) == nil && why(app, nil) == nil)
+        #expect(try why(.camera(ScrcpyCameraOptions()), 30)?.contains("Android 12") == true)
+        #expect(try why(.camera(ScrcpyCameraOptions()), 31) == nil)
+        #expect(try why(.sound, 29)?.contains("Android 11") == true && why(.sound, 30) == nil)
+    }
+
     @Test func nothingChangesUnlessAskedFor() throws {
         for mode in modes + [.camera(ScrcpyCameraOptions()), .sound] {
             let a = try args(ScrcpyConfig(mode: mode))
@@ -214,6 +228,10 @@ struct ScrcpyInputTests {
         #expect(try Array(args(c).suffix(2)) == ["--window-x=5", "--window-y=6"])
         c.place = .at(x: 5, y: 6, width: 1)
         #expect(throws: ScrcpyConfigError.invalidValue("windowFrame")) { try args(c) }
+        // The camera's window comes back where it was when the lens is switched.
+        c = ScrcpyConfig(mode: .camera(ScrcpyCameraOptions()))
+        c.place = .at(x: 40, y: 50, width: 640)
+        #expect(try Array(args(c).suffix(3)) == ["--window-x=40", "--window-y=50", "--window-width=640"])
         // PC Mode has its own frame.
         var pc = ScrcpyConfig(mode: .desktop(ScrcpyDesktopOptions()))
         pc.place = .fullScreen

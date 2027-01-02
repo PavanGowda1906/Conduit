@@ -1,8 +1,9 @@
 import ConduitHelpers
 import SwiftUI
 
-/// Every paired phone with what it is doing, one click to use it: behind the phone's name on Home, and as a
-/// sheet for the shortcut. The number keys pick a phone while it is open.
+/// The phone's panel: every paired phone with what it is doing, one click to use it, the numbers behind the link, and
+/// Disconnect. Behind the phone's name on Home and the pill at the bottom, and as a sheet for the shortcut. The number
+/// keys pick a phone while it is open.
 struct PhoneListView: View {
     /// A sheet does not close with a click beside it, as the popover does.
     var isSheet = false
@@ -17,6 +18,7 @@ struct PhoneListView: View {
                 Text("Phones")
                     .font(PixelTypography.labelMedium)
                     .foregroundStyle(palette.onSurfaceVariant)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if isSheet {
                     Button(action: close) {
@@ -34,7 +36,8 @@ struct PhoneListView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
             ForEach(Array(phones.enumerated()), id: \.element.id) { index, phone in
-                PhoneListRow(phone: phone, line: env.phones.line(phone), close: close)
+                PhoneListRow(phone: phone, line: phone.isInUse && env.tunnel.state == .active ? env.linkWay.connected : env.phones.line(phone),
+                             close: close)
                     .background { numberKey(index + 1) }
             }
             if env.tunnel.cable == .several {
@@ -49,13 +52,13 @@ struct PhoneListView: View {
                 .padding(.vertical, 6)
             }
             HStack(spacing: 8) {
-                PixelPillButton("Add a Phone", icon: "add", role: .surface, height: 32) {
+                PixelPillButton("Pair a phone", icon: "add", role: .surface, height: 32) {
                     close()
                     env.pairing.presentQrPairing()
                 }
                 Spacer(minLength: 8)
                 let stopped = env.tunnel.state == .disconnected
-                PixelPillButton(stopped ? "Connect" : "Disconnect", icon: stopped ? "link" : "link_off", role: .tonal, height: 32) {
+                PixelPillButton(stopped ? "Connect" : "Disconnect", icon: stopped ? "link" : "link_off", role: .surface, height: 32) {
                     close()
                     if stopped { env.tunnel.connect() } else { env.tunnel.disconnect() }
                 }
@@ -88,6 +91,8 @@ private struct PhoneListRow: View {
     let close: () -> Void
     @State private var hovering = false
 
+    private var isConnected: Bool { phone.isInUse && env.tunnel.state == .active }
+
     var body: some View {
         HStack(spacing: 12) {
             Button {
@@ -96,9 +101,9 @@ private struct PhoneListRow: View {
             } label: {
                 HStack(spacing: 12) {
                     PixelIcon(phone.isInUse ? "check" : "smartphone", size: 18, isFilled: phone.isInUse)
-                        .foregroundStyle(phone.isInUse ? palette.onPrimaryContainer : palette.onSurfaceVariant)
+                        .foregroundStyle(phone.isInUse ? palette.strong.text : palette.onSurfaceVariant)
                         .frame(width: 34, height: 34)
-                        .background(phone.isInUse ? palette.primaryContainer : palette.surfaceContainerLow, in: Circle())
+                        .background(phone.isInUse ? palette.strong.color : palette.surfaceContainerLow, in: Circle())
                     VStack(alignment: .leading, spacing: 1) {
                         Text(phone.name)
                             .font(PixelTypography.labelLarge)
@@ -108,6 +113,7 @@ private struct PhoneListRow: View {
                             .font(PixelTypography.labelMedium)
                             .foregroundStyle(palette.onSurfaceVariant)
                             .lineLimit(1)
+                        if isConnected { PhoneNumbers() }
                     }
                     Spacer(minLength: 0)
                 }
@@ -125,6 +131,29 @@ private struct PhoneListRow: View {
     }
 }
 
+/// The delay, the phone's temperature and its Android: nowhere else in the window.
+private struct PhoneNumbers: View {
+    @EnvironmentObject private var env: AppEnvironment
+    @Environment(\.pixelPalette) private var palette
+
+    var body: some View {
+        Observing(env.tunnel.latency) { _ in
+            Observing(env.telemetry.batteryModel) { battery in
+                let line = PhoneLine.details(delay: env.tunnel.lastPingMillis,
+                                             temperature: battery.battery.map { FormatHelpers.formatTemperature($0.tempTenthsC) },
+                                             android: env.tunnel.phoneSdk.map(AppDetailsText.android))
+                if !line.isEmpty {
+                    Text(line)
+                        .font(PixelTypography.numeric(12, weight: .regular))
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .lineLimit(1)
+                        .help("Delay of the link, temperature of the battery, version of Android")
+                }
+            }
+        }
+    }
+}
+
 /// Rename, pair again, unpair: behind the three dots of a phone's row.
 struct PhoneMoreMenu: View {
     @EnvironmentObject private var env: AppEnvironment
@@ -136,7 +165,7 @@ struct PhoneMoreMenu: View {
     var body: some View {
         Menu {
             Button("Rename…") { act { env.phones.askRename(phone.peerId) } }
-            Button("Pair Again…") { act { env.phones.pairAgain(phone.peerId) } }
+            Button("Pair again…") { act { env.phones.pairAgain(phone.peerId) } }
             if showsUnpair {
                 Divider()
                 Button("Unpair…", role: .destructive) { act { env.phones.askUnpair(phone.peerId) } }
@@ -178,13 +207,13 @@ struct PhonePillMenu: View {
         if let phone = env.phones.phones.first(where: \.isInUse) {
             Divider()
             Button("Rename \u{201C}\(phone.name)\u{201D}…") { env.phones.askRename(phone.peerId) }
-            Button("Pair Again…") { env.phones.pairAgain(phone.peerId) }
+            Button("Pair again…") { env.phones.pairAgain(phone.peerId) }
         }
-        Button("Add a Phone…") { env.pairing.presentQrPairing() }
+        Button("Pair a phone…") { env.pairing.presentQrPairing() }
     }
 }
 
-/// The phone's name at the top of Home. With a phone paired it opens the list of phones.
+/// The phone's name at the top of Home. It opens the phone's panel.
 struct HomePhoneTitle: View {
     @EnvironmentObject private var env: AppEnvironment
     @Environment(\.pixelPalette) private var palette
@@ -201,7 +230,7 @@ struct HomePhoneTitle: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PixelPlainButtonStyle(focusShape: .rounded(8)))
-            .help("Switch, rename or pair phones")
+            .help("Connection, other phones, Disconnect")
             .popover(isPresented: $isOpen, arrowEdge: .bottom) {
                 PhoneListView { isOpen = false }
                     .environmentObject(env)
@@ -213,9 +242,10 @@ struct HomePhoneTitle: View {
     }
 
     private var title: some View {
-        Text(env.phoneName ?? "No Device Connected")
+        Text(env.pairing.isPaired ? env.phoneInUse : env.pairing.isMetadataLoaded ? "Welcome to Conduit" : "Conduit")
             .font(PixelTypography.displaySmall)
             .foregroundStyle(palette.onSurface)
             .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
     }
 }

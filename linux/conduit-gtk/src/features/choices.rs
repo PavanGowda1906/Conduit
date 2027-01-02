@@ -1,5 +1,5 @@
 //! The on/off choices that can be changed outside Settings too: the tray menu and PC Mode's Quick
-//! Settings. Titles are the Mac menu's.
+//! Settings. Titles are the ones in Settings.
 
 use crate::ui::Ctx;
 use conduit_platform::settings::Settings;
@@ -20,11 +20,11 @@ impl Choice {
 
     pub fn title(self) -> &'static str {
         match self {
-            Choice::ClipboardSync => "Auto-Sync Clipboard",
-            Choice::PhotoPopups => "Photo & Screenshot Popups",
-            Choice::AutoCopy => "Auto-Copy Photos & Screenshots",
-            Choice::FloatingAlerts => "Floating Alerts",
-            Choice::HideSensitive => "Hide Sensitive Apps",
+            Choice::ClipboardSync => "Shared clipboard",
+            Choice::PhotoPopups => "Photos and screenshots",
+            Choice::AutoCopy => "Copy photos and screenshots by itself",
+            Choice::FloatingAlerts => "Floating alerts",
+            Choice::HideSensitive => "Hide sensitive apps",
         }
     }
 

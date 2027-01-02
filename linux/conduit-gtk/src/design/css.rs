@@ -119,6 +119,8 @@ pub fn stylesheet_lens(r: &ThemeRoles, t: &GlassTokens, l: &LensTokens, opts: Cs
         css,
         "window.cg-glass-window, window.cg-glass-window.background {{ background-color: @cg_window; color: @cg_ink; font-family: {FONT_STACK}; }}"
     );
+    // The theme gives popovers its own face again.
+    let _ = writeln!(css, "window.cg-glass-window popover > contents {{ font-family: {FONT_STACK}; }}");
     css.push_str("window.cg-glass-window.cg-has-ambient, window.cg-glass-window.cg-has-ambient.background { background-color: transparent; }\n");
     css.push_str(WINDOW_CHROME);
 
@@ -507,7 +509,7 @@ button.cg-nav-item {
   color: @cg_ink_muted;
 }
 button.cg-nav-item:hover { background-color: @cg_state_hover; color: @cg_ink; }
-button.cg-nav-item:checked { background-color: @cg_lens_accent; color: @cg_on_accent; padding: 0 16px 0 12px; }
+button.cg-nav-item:checked { background-color: @cg_lens_accent; color: @cg_on_accent; }
 .cg-nav-glider { color: @cg_lens_accent; }
 .cg-nav-pill.cg-gliding button.cg-nav-item:checked { background-color: transparent; }
 button.cg-nav-item image { -gtk-icon-size: {ICON}px; }
@@ -806,7 +808,7 @@ list.cg-cmd-list > row.cg-cmd-row:selected { background-color: @cg_accent_soft; 
 .cg-cmd-key { padding: 2px 6px; border-radius: 6px; background-color: alpha(@cg_ink, 0.08); color: @cg_ink_muted; font-size: 11px; }
 
 /* Focus: 2 px accent ring, offset 2 px, on every control. */
-button.cg-tile:focus-visible, button.cg-chip:focus-visible, button.cg-segment:focus-visible,
+button.cg-tile:focus-visible, button.cg-tile-end:focus-visible, button.cg-chip:focus-visible, button.cg-segment:focus-visible,
 button.cg-seg:focus-visible, button.cg-fab:focus-visible, button.cg-nav-item:focus-visible,
 button.cg-pill:focus-visible, button.cg-icon:focus-visible, button.cg-tab:focus-visible,
 button.cg-ibtn:focus-visible, button.cg-action:focus-visible, button.cg-action-tile:focus-visible,
@@ -908,6 +910,11 @@ button.px-link:disabled { color: @cg_outline; opacity: 1; }
 
 .px-tiles, .px-tiles > flowboxchild { padding: 0; margin: 0; background: none; }
 
+/* A choice of a few, beside pills. */
+dropdown.px-choice > button { min-height: 34px; padding: 0 12px 0 14px; border-radius: 999px; border: none; background-image: none; box-shadow: none; background-color: @cg_tile; color: @cg_ink; font-size: 13px; font-weight: 500; }
+dropdown.px-choice > button:hover { background-color: @cg_raised; }
+dropdown.px-choice > button:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: 2px; }
+
 /* Activity: one line each, open ones as cards. */
 .px-entry { padding: 9px 14px; border-radius: 14px; background-color: @cg_tile; color: @cg_ink; }
 .px-entry.px-open { padding: 14px; border-radius: 20px; background-color: @cg_card; box-shadow: inset 0 1px @cg_rim_soft; }
@@ -935,6 +942,16 @@ button.cg-tile .cg-tile-title { font-size: 14px; }
 button.cg-tile .cg-tile-subtitle { font-size: 11px; font-weight: 500; }
 button.cg-tile:checked .cg-tile-subtitle { color: alpha(@cg_on_accent, 0.82); }
 button.cg-tile:disabled { opacity: 0.45; }
+/* Waits for something: its words stay readable. */
+button.cg-tile.px-wait .cg-tile-icon { opacity: 0.5; }
+/* The other camera, over the end of the camera's tile while that runs. */
+button.cg-tile.px-end { padding-right: 58px; }
+button.cg-tile-end { min-width: 36px; min-height: 36px; padding: 0; border: none; border-radius: 999px; background-image: none; box-shadow: none; background-color: alpha(@cg_on_accent, 0.14); color: @cg_on_accent; }
+button.cg-tile-end:hover { background-color: alpha(@cg_on_accent, 0.24); }
+/* The phone's name on Home opens its panel. */
+menubutton.px-name > button { min-height: 0; padding: 2px 10px; margin-left: -10px; border: none; border-radius: 14px; background: none; box-shadow: none; }
+menubutton.px-name > button:hover, menubutton.px-name > button:checked { background-color: alpha(@cg_ink, 0.06); }
+menubutton.px-name:disabled, menubutton.px-name *:disabled { opacity: 1; filter: none; color: @cg_ink; }
 
 /* Filter chips. */
 button.cg-chip { min-height: 36px; padding: 0 14px; font-size: 12px; font-weight: 500; background-color: @cg_quiet; box-shadow: none; }
@@ -968,9 +985,9 @@ button.cg-fab.cg-tonal:hover { background-color: @cg_raised; }
   box-shadow: inset 0 0 0 1px alpha(@cg_outline_variant, 0.28), 0 6px 16px @cg_lift, 0 1px 2px @cg_lift_edge;
 }
 button.cg-nav-pill.cg-status-pill { min-height: 56px; padding: 0 16px 0 14px; font-size: 14px; font-weight: 600; }
-button.cg-nav-item { min-width: 36px; padding: 0 4px; }
-button.cg-nav-item:checked { padding: 0 16px 0 8px; }
-.cg-nav-pill.cg-tight button.cg-nav-item, .cg-nav-pill.cg-tight button.cg-nav-item:checked { min-width: 30px; padding: 0 3px; }
+/* The same size chosen or not: nothing in the bar moves. */
+button.cg-nav-item { min-width: 36px; padding: 0 14px 0 6px; }
+.cg-nav-pill.cg-tight button.cg-nav-item { min-width: 30px; padding: 0 3px; }
 button.cg-nav-pill.cg-status-pill.cg-tight { padding: 0 10px; }
 .cg-nav-label { font-size: 14px; }
 .cg-badge { min-height: 18px; font-size: 10px; font-weight: 700; box-shadow: 0 0 0 1.5px @cg_float; }

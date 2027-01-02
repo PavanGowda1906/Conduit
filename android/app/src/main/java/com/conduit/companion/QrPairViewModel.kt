@@ -104,7 +104,10 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
         val deviceName = Build.MODEL.orEmpty().ifBlank { "Android" }.take(64)
         // F-51: a submit racing onCleared's shutdownNow() must not crash with RejectedExecutionException.
         val queued = BackgroundWork.tryExecute(executor) {
+            var direct: Exception? = null
             try {
+                // First of all: nobody is asked to replace a pairing for something that isn't a Conduit code.
+                PairingUri.parse(rawUri).wipe()
                 // F-01: an existing pairing is replaced only after the user confirms, and before
                 // the Mac is contacted, so "Keep current" leaves both sides exactly as they were.
                 val paired = PairingReplacePolicy.pairIfAllowed({ QrPairActivity.hasStoredPairing(appCtx) }, replaceConfirmed) {
@@ -115,6 +118,7 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
                         // The Mac is behind a router this phone cannot see past (plan 1.3): let the
                         // Mac dial in instead, finding this phone over Bluetooth.
                         if (!ReversePairing.unreachable(e)) throw e
+                        direct = e
                         main.post { if (!state.pairedDone) state = state.submitting(text(R.string.qr_pair_reverse)) }
                         ReversePairing.pair(appCtx, rawUri, deviceName) { reverse = it }
                     }
@@ -148,7 +152,7 @@ class QrPairViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 main.post {
                     submitGate.block(rawUri)
-                    state = state.failed(text(R.string.qr_pair_failed, e.message?.take(120) ?: "Unable to connect to the computer"))
+                    state = state.failed(PairingProblem.of(rawUri, e, direct))
                 }
             }
         }

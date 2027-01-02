@@ -20,8 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.conduit.companion.CallerLookup
 import com.conduit.companion.R
-import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
@@ -29,7 +29,6 @@ fun SettingsScreen(
     theme: ResolvedTheme,
     prefs: ThemePrefs,
     actions: CompanionActions,
-    maxRefreshRate: Float,
 ) {
     val p = LocalPixelPalette.current
     ScreenHeader("Settings", "Style, calls and background behavior.")
@@ -37,7 +36,7 @@ fun SettingsScreen(
     // Wallpaper & Style
     PixelCard(radius = 28.dp, padding = PaddingValues(20.dp), modifier = Modifier.animateContentSize(PixelMotion.defaultSpatial())) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            CircleBadge("palette", highlighted = true, size = 44.dp, tint = p.primaryContainer)
+            CircleBadge("palette", highlighted = true, size = 44.dp)
             Column(Modifier.weight(1f)) {
                 PixelText("Wallpaper & Style", PixelType.titleLarge, p.onSurface)
                 PixelText("Match your computer, or use this phone's colors", PixelType.bodySmall, p.onSurfaceVariant)
@@ -79,19 +78,39 @@ fun SettingsScreen(
         SectionLabel("Calls")
         PixelSegmentedGroup {
             PixelToggleRow(
-                SegmentPosition.First, "phone_in_talk", "Call awareness",
+                SegmentPosition.First, "phone_in_talk", Names.CALLS,
                 when {
                     !status.hasTelephony -> stringResource(R.string.call_unsupported)
-                    status.callAwareness -> "Your computer can see call state and answer or end calls."
+                    status.callAwareness -> "On. Your computer shows calls, and can answer or end them."
                     else -> stringResource(R.string.call_off)
                 },
                 checked = status.callAwareness,
                 onCheckedChange = actions::setCallAwareness,
                 enabled = status.hasTelephony,
             )
+            if (status.callAwareness && status.callerLookup != CallerLookup.NotNeeded) {
+                PixelToggleRow(
+                    SegmentPosition.Middle, "call", Names.CALLER, callerLine(status),
+                    checked = status.callerLookup != CallerLookup.Off,
+                    onCheckedChange = actions::setCallerLookup,
+                )
+            }
             PixelGroupRow(SegmentPosition.Last) {
                 PixelText(stringResource(R.string.call_description), PixelType.bodySmall, p.onSurfaceVariant)
             }
+        }
+    }
+
+    // Clipboard
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel("Clipboard")
+        PixelSegmentedGroup {
+            PixelToggleRow(
+                SegmentPosition.Single, "content_paste", "Say when something arrives",
+                stringResource(R.string.clipboard_notice_description),
+                checked = status.clipNotice,
+                onCheckedChange = actions::setClipNotice,
+            )
         }
     }
 
@@ -103,13 +122,13 @@ fun SettingsScreen(
                 CircleBadge("screen_share", highlighted = true)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    PixelText("Wireless Camera & Screen", PixelType.labelLarge, p.onSurface)
+                    PixelText("Without a cable", PixelType.labelLarge, p.onSurface)
                     PixelText(stringResource(R.string.wireless_media_description), PixelType.bodySmall, p.onSurfaceVariant)
                 }
             }
             PixelNavRow(
                 SegmentPosition.Last, "touch_app",
-                if (status.granted(AccessId.Input)) "Conduit Input · On" else "Conduit Input · Off",
+                Names.CONTROL_FROM + if (status.granted(AccessId.Input)) " · On" else " · Off",
                 stringResource(R.string.wireless_media_input_disclosure),
                 highlighted = status.granted(AccessId.Input),
             ) { actions.openAccess(AccessId.Input) }
@@ -124,10 +143,13 @@ fun SettingsScreen(
                 CircleBadge("battery_saver", highlighted = status.granted(AccessId.Battery))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PixelText("Battery & autostart", PixelType.labelLarge, p.onSurface)
-                    PixelText(stringResource(R.string.battery_autostart_hint), PixelType.bodySmall, p.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PixelPillButton("Battery settings", role = PillRole.Tonal, height = 36.dp, onClick = actions::openBatterySettings)
-                        PixelPillButton("App info", role = PillRole.Surface, height = 36.dp, onClick = actions::openAppInfo)
+                    PixelText(status.saver?.way ?: stringResource(R.string.battery_autostart_hint), PixelType.bodySmall, p.onSurfaceVariant)
+                    ButtonFlow {
+                        PixelPillButton("Battery settings", role = PillRole.Tonal, onClick = actions::openBatterySettings)
+                        if (status.saver != null) {
+                            PixelPillButton("Phone's own saver", role = PillRole.Tonal, onClick = actions::openMakersSaver)
+                        }
+                        PixelPillButton("App info", role = PillRole.Surface, onClick = actions::openAppInfo)
                     }
                 }
             }
@@ -143,8 +165,7 @@ fun SettingsScreen(
         SectionLabel("About")
         val rows = listOf(
             "Conduit companion" to "Version $version",
-            "Display" to "Animations follow the screen, up to ${maxRefreshRate.roundToInt()} Hz",
-            "Privacy" to "Links only to your paired computer over USB or encrypted local Wi-Fi. Nothing leaves your devices.",
+            "Privacy" to "Links only to your paired computer, by cable or encrypted Wi-Fi. Nothing leaves your devices.",
         )
         PixelSegmentedGroup {
             rows.forEachIndexed { i, (title, value) ->
@@ -172,7 +193,17 @@ private fun PalettePreview(p: PixelPalette) {
                     .border(1.dp, p.outlineVariant, CircleShape),
             )
         }
-        Spacer(Modifier.width(6.dp))
-        PixelText(PixelPalette.hex(p.seed), PixelType.numeric(12, 600), p.primary)
     }
 }
+
+@Composable
+private fun callerLine(status: CompanionStatus): String = stringResource(
+    when {
+        // It goes out with this phone's alerts.
+        !status.granted(AccessId.Notifications) -> R.string.caller_needs_alerts
+        status.callerLookup == CallerLookup.On -> R.string.caller_on
+        status.callerLookup == CallerLookup.NumberOnly -> R.string.caller_number_only
+        status.callerIsKept -> R.string.caller_kept
+        else -> R.string.caller_off
+    },
+)

@@ -77,6 +77,8 @@ final class TunnelModel {
     /// The phone's model and API level, set from the snapshot, never read on render (R-05).
     private(set) var deviceModel: String?
     private(set) var peerDescription: String?
+    /// The Android API level of the phone in use, while it is connected.
+    var phoneSdk: Int? { peer.map { Int($0.sdkInt) } }
 
     var isWifiRoute: Bool {
         if case .wifi = activeRoute { return true }
@@ -367,7 +369,7 @@ final class TunnelModel {
     private func setPeer(_ info: PeerInfo?) {
         peer = info
         deviceModel = info?.deviceModel
-        peerDescription = info.map { "\($0.deviceModel) (Android API \($0.sdkInt))" }
+        peerDescription = info.map { "\($0.deviceModel) (\(AppDetailsText.android(Int($0.sdkInt))))" }
     }
 
     /// From the session's own address, which also answers for a phone behind the router.
@@ -397,9 +399,28 @@ final class TunnelModel {
         if medium != routeMedium || blocked != lanDialBlocked { onChange?() }
     }
 
+    /// The active phone was just paired over the cable. It opens its door anew for the new key, and arming Wireless
+    /// scrcpy restarts its adb: a link that breaks off in that moment is no fault anybody has to hear about.
+    /// (`just_paired` in `state.rs` on Linux.)
+    func justPairedOverUsb() {
+        quietUntil = Date().addingTimeInterval(Self.quietAfterPairing)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((Self.quietAfterPairing + 0.1) * 1_000_000_000))
+            guard let self, self.connectionProblem != self.reportedProblem else { return }
+            self.updateConnectionProblem(self.reportedProblem)
+            self.onChange?()
+        }
+    }
+
+    private static let quietAfterPairing: TimeInterval = 12
+    private var quietUntil = Date.distantPast
+    private var reportedProblem: ConnectionProblem?
+
     /// The transport's last failure, so "Reconnecting…" can say why. Contains no secrets.
     private func updateConnectionProblem(_ reported: ConnectionProblem?) {
-        let problem: ConnectionProblem? = state == .active ? nil : reported
+        reportedProblem = reported
+        let isGuess = ![nil, .pausedOnPhone, .turnedOffOnPhone, .authRejected].contains(reported)
+        let problem: ConnectionProblem? = state == .active || (isGuess && Date() < quietUntil) ? nil : reported
         guard problem != connectionProblem else { return }
         connectionProblem = problem
         updateLanDialBlocked()
@@ -426,7 +447,7 @@ final class TunnelModel {
         }
         let hosts = lanEndpointHosts
         let list = hosts.isEmpty ? "none" : hosts.joined(separator: ", ")
-        return "Your phone's saved address (\(list)) isn't on the network this Mac is using. Join the phone's hotspot or Wi-Fi, or Pair via QR again."
+        return "Your phone's saved address (\(list)) isn't on the network this Mac is using. Put both on the same Wi-Fi or the phone's hotspot, or pair it again."
     }
 
     /// macOS Local Network privacy is refusing the phone: the dial failed with `EHOSTUNREACH`
@@ -451,21 +472,21 @@ final class TunnelModel {
         case .localNetworkBlocked:
             return "macOS is blocking Conduit from your local network. Allow Conduit in System Settings › Privacy & Security › Local Network."
         case .noLanAddress:
-            return "No Wi-Fi address for your phone yet. Pair via QR on the same Wi-Fi or hotspot."
+            return "This Mac doesn't know your phone's address on Wi-Fi yet. Put both on the same Wi-Fi or the phone's hotspot and pair again."
         case .phoneUnreachable:
             return "Your phone isn't answering on Wi-Fi. Check both are on the same network and Conduit is running on the phone."
         case .connectionRefused:
-            return "Your phone refused the connection. Open Conduit on the phone and turn on Encrypted Wi-Fi."
+            return "Your phone refused the connection. On the phone, open Conduit › Connect and turn on Wi-Fi."
         case .authRejected:
-            return "Your phone rejected this Mac's key. Plug it in with USB to pair again automatically, or pair via QR."
+            return "Your phone doesn't know this Mac any more. Plug it in and it pairs again by itself, or choose Pair a phone."
         case .pausedOnPhone:
             return "You disconnected this Mac on the phone. Tap Reconnect in Conduit on the phone and it reconnects by itself."
         case .turnedOffOnPhone:
             return "Conduit is turned off on the phone. Turn it on in the Conduit app on the phone and it reconnects by itself."
         case .usbUnavailable:
             return mode == .usbOnly
-                ? "No phone on USB. Plug it in, or switch Connection Mode to Auto."
-                : "Phone isn't on USB and no Wi-Fi address is known yet. Plug in USB or pair via QR."
+                ? "No phone on the cable. Plug it in, or set Connection mode to Auto in Settings."
+                : "The phone isn't plugged in, and this Mac doesn't know its address on Wi-Fi yet. Plug it in, or choose Pair a phone."
         case .other:
             // The cause is in the log ("connection problem"); it says nothing to a person.
             return "The connection to your phone broke off. Conduit tries again by itself."
@@ -569,6 +590,7 @@ final class TunnelModel {
     nonisolated static func locateADB() -> String? {
         let candidates = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb",
                           NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
-        return ToolPath.adb.find(candidates)
+        // Conduit's own comes last: whoever has adb goes on with that one, for everything on this Mac.
+        return ToolPath.adb.find(candidates + [Bundle.main.path(forResource: "adb", ofType: nil)].compactMap { $0 })
     }
 }

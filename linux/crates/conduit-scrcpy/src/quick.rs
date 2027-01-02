@@ -14,6 +14,7 @@ use std::time::Duration;
 use conduit_adb::{Adb, Serial};
 use tokio::sync::Mutex;
 
+use crate::dial::PhoneNumber;
 use crate::error::PhoneError;
 use crate::guard::FreeformSettingsGuard;
 use crate::keyboard_layout::{self, PhoneLayout};
@@ -301,6 +302,12 @@ impl PhoneQuickActions {
         ))
     }
 
+    /// Starts a phone call.
+    pub async fn call(&self, serial: &Serial, number: &PhoneNumber) -> Result<(), PhoneError> {
+        let _q = self.queue.lock().await;
+        phone::exec(&self.adb, serial, &shell::call(number)).await.map(drop)
+    }
+
     /// Ring, Vibrate, Mute, Ring.
     pub async fn cycle_ringer(&self, serial: &Serial) -> Result<QuickMessage, PhoneError> {
         let _q = self.queue.lock().await;
@@ -382,7 +389,7 @@ impl PhoneQuickActions {
                     return Ok(now);
                 }
             }
-            Err(PhoneError::Refused(why)) if why.starts_with("Unknown command") => {}
+            Err(PhoneError::Refused(why)) if shell::is_unknown(&why) => {}
             Err(e) => return Err(e),
         }
         phone::exec(&self.adb, serial, &shell::set_media_volume_legacy(level)?).await?;

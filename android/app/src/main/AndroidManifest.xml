@@ -40,9 +40,20 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Opt-in Call Awareness only: coarse idle/ringing/off-hook state and answer/end. Requested
-         at runtime from the app screen, never assumed. No call log, contacts or numbers are read. -->
+         at runtime from the app screen, never assumed. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- A switch of its own, off by default, for phones that keep their call alert to themselves (CallAlert.kt):
+         Android tells the number of the call only with the first, and its saved name takes the second. The call
+         history itself is never read, and of the contacts only the one who is calling. -->
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Mute, hold, keypad and speaker of a running call from the computer (CallControls.kt). Android 12 and newer hand
+         the call over only to an app a computer allowed over adb; muting alone needs just the second. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_ONGOING_CALLS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- File access for the Mac's Finder mount. All Files Access is the one that matters; the
@@ -56,6 +67,12 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Android 9 and 10 have no All Files Access: there this permission, with requestLegacyExternalStorage
+         below, is what lets the computer browse and copy files. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"
+        tools:ignore="ScopedStorage" />
 
     <!-- Android 11+ package visibility: only apps with a launcher activity (the App Catalog),
          instead of QUERY_ALL_PACKAGES. -->
@@ -64,6 +81,20 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- The makers' own battery savers (MakersSaver.kt): whether they are there, and their page. -->
+        <package android:name="com.samsung.android.lool" />
+        <package android:name="com.samsung.android.sm_cn" />
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.vivo.permissionmanager" />
+        <package android:name="com.iqoo.secure" />
+        <package android:name="com.coloros.safecenter" />
+        <package android:name="com.oplus.safecenter" />
+        <package android:name="com.oplus.battery" />
+        <package android:name="com.oneplus.security" />
+        <package android:name="com.huawei.systemmanager" />
+        <package android:name="com.hihonor.systemmanager" />
+        <package android:name="com.asus.mobilemanager" />
+        <package android:name="com.transsion.phonemaster" />
     </queries>
 
     <application
@@ -74,6 +105,7 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Conduit">
 
@@ -90,7 +122,8 @@
             android:name=".QrPairActivity"
             android:exported="false"
             android:label="@string/qr_pair_title"
-            android:screenOrientation="portrait" />
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".DesktopActivity"
@@ -119,6 +152,17 @@
              cannot start it. -->
         <activity
             android:name=".DesktopLaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="android.permission.DUMP"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Conduit.Transparent" />
+
+        <!-- Has the app that is open in the Mirror or PC Mode show its own "send to" page with what the computer
+             dropped or pasted on it. Guarded by DUMP like the page above: only adb can start it. -->
+        <activity
+            android:name=".GiveActivity"
             android:excludeFromRecents="true"
             android:exported="true"
             android:noHistory="true"
@@ -295,6 +339,16 @@
             android:theme="@style/Theme.Conduit.Transparent" />
 
         <!-- Opt-in wireless touch control while mirroring. Off by default; only the system can bind. -->
+        <!-- Only Android itself can bind it, and only while Conduit may manage ongoing calls. -->
+        <service
+            android:name=".CallControlService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
+
         <service
             android:name=".ConduitInputAccessibilityService"
             android:exported="true"

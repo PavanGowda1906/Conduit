@@ -20,6 +20,11 @@ class ScreenshotClassifierTest {
         assertTrue(ScreenshotClassifier.isHandoffImage("dcim/camera/", false))
         assertTrue(ScreenshotClassifier.isHandoffImage("Pictures/Camera/2026", false))
         assertFalse(ScreenshotClassifier.isHandoffImage("DCIM/Screenshots", true))
+        // Sony's folder and other cameras' own ones.
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/100ANDRO/", false))
+        assertTrue(ScreenshotClassifier.isHandoffImage("DCIM/OpenCamera", false))
+        assertFalse(ScreenshotClassifier.isHandoffImage("DCIM/Facebook", false))
+        assertFalse(ScreenshotClassifier.isHandoffImage("DCIM", false))
         assertFalse(ScreenshotClassifier.isHandoffImage("Pictures/WeChat", false))
         assertFalse(ScreenshotClassifier.isHandoffImage(null, false))
         assertFalse(ScreenshotClassifier.isHandoffImage("", false))
@@ -68,5 +73,23 @@ class ScreenshotClassifierTest {
         assertEquals(2, d.size())
         d.clear()
         assertEquals(0, d.size())
+    }
+
+    @Test
+    fun `a photo's size is the one it is looked at in`() {
+        assertEquals(4000 to 3000, ScreenshotClassifier.sizeAsSeen(4000, 3000, 0))
+        assertEquals(3000 to 4000, ScreenshotClassifier.sizeAsSeen(4000, 3000, 90))
+        assertEquals(4000 to 3000, ScreenshotClassifier.sizeAsSeen(4000, 3000, 180))
+        assertEquals(3000 to 4000, ScreenshotClassifier.sizeAsSeen(4000, 3000, 270))
+    }
+
+    @Test
+    fun `only a PNG is called one`() {
+        val mime = ScreenshotClassifier::mimeForTheComputer
+        assertEquals("image/png", mime("image/png", "Screenshot_1.png"))
+        assertEquals("image/png", mime(null, "Screenshot_1.PNG"))
+        for ((type, name) in listOf("image/jpeg" to "a.jpg", "image/heic" to "a.heic", "image/heif" to "a.heif", "image/webp" to "a.webp", null to "a")) {
+            assertEquals(name, "image/jpeg", mime(type, name))
+        }
     }
 }

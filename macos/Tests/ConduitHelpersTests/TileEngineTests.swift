@@ -160,6 +160,7 @@ import Testing
 
     @Test func layoutsKeepSwitcherOrderAndLabels() {
         #expect(TileLayout.allCases == [.split50, .split60, .masterStack, .grid2x2, .monocle])
-        #expect(TileLayout.allCases.map(\.shortLabel) == ["50/50", "60/40", "Master+Stack", "2×2", "Monocle"])
+        #expect(TileLayout.allCases.map(\.title)
+            == ["Two, half and half", "Two, the left one larger", "One large, the rest beside it", "Four in a square", "One window"])
     }
 }

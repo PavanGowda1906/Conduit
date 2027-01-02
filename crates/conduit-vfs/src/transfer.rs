@@ -5,6 +5,7 @@ use crate::backend::{IfExists, VfsBackend};
 use crate::error::VfsError;
 use crate::path::normalize;
 use crate::pipeline::Window;
+use crate::settle::settled;
 use conduit_protocol::vfs::{ReadChunk, MAX_CHUNK};
 use conduit_protocol::FileEntry;
 use std::collections::{BTreeMap, VecDeque};
@@ -58,6 +59,16 @@ pub struct ActiveTransfer {
     pub total_bytes: u64,
     pub done_bytes: u64,
     pub started_ms: i64,
+    /// The link broke it, and it is tried again once the phone is back. Its state is `Running` meanwhile.
+    pub waiting: bool,
+}
+
+/// What [`TransferHistory::wait`] keeps of the try that broke.
+struct Waiting {
+    /// As the app calls the file.
+    name: String,
+    /// Its line in the history. Only the last try gets one.
+    record: Option<TransferRecord>,
 }
 
 struct LiveEntry {
@@ -68,6 +79,13 @@ struct LiveEntry {
     started_ms: i64,
     /// Set when the [`TransferProgress`] is dropped.
     ended: Option<(TransferState, Instant)>,
+    waiting: Option<Waiting>,
+}
+
+impl LiveEntry {
+    fn new(direction: TransferDirection, name: String, total: u64, done: Arc<AtomicU64>) -> Self {
+        Self { direction, name, total, done, started_ms: now_ms(), ended: None, waiting: None }
+    }
 }
 
 /// Registration of one live transfer. Call [`finish`](Self::finish) once the data is safely in
@@ -139,20 +157,67 @@ impl TransferHistory {
     }
 
     fn prune(&self, live: &mut BTreeMap<u64, LiveEntry>) {
-        live.retain(|_, e| e.ended.map_or(true, |(_, at)| at.elapsed() < self.linger));
+        live.retain(|_, e| e.waiting.is_some() || e.ended.map_or(true, |(_, at)| at.elapsed() < self.linger));
     }
 
     /// Registers a live transfer of `total_bytes`, shown under the last component of `path`.
+    /// A file that waits for its next try goes on in its old row.
     pub fn begin(&self, direction: TransferDirection, path: &str, total_bytes: u64) -> TransferProgress<'_> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let done = Arc::new(AtomicU64::new(0));
         let name = display_name(path);
-        let entry =
-            LiveEntry { direction, name, total: total_bytes, done: Arc::clone(&done), started_ms: now_ms(), ended: None };
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         self.prune(&mut live);
-        live.insert(id, entry);
+        let id = live
+            .iter()
+            .find(|(_, e)| e.waiting.is_some() && e.direction == direction && e.name == name)
+            .map_or_else(|| self.next_id.fetch_add(1, Ordering::Relaxed), |(id, _)| *id);
+        live.insert(id, LiveEntry::new(direction, name, total_bytes, Arc::clone(&done)));
         TransferProgress { history: self, id, done, finished: false }
+    }
+
+    /// The link broke the copy of the file `name`, and the app tries it again: until then its row is one that waits, not
+    /// one that failed. Call [`Self::settle`] when that is over, however it ended.
+    pub fn wait(&self, direction: TransferDirection, name: &str) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let at = records.iter().rposition(|r| !r.succeeded && r.direction == direction && display_name(&r.remote_path) == name);
+        let record = at.and_then(|i| records.remove(i));
+        drop(records);
+        let own = |e: &&mut LiveEntry| e.direction == direction && e.waiting.as_ref().is_some_and(|w| w.name == name);
+        if let Some(w) = live.values_mut().find(own).and_then(|e| e.waiting.as_mut()) {
+            // It broke again before it had a row.
+            w.record = record.or(w.record.take());
+            return;
+        }
+        let broke = |e: &LiveEntry| matches!(e.ended, Some((TransferState::Failed, _))) && e.direction == direction;
+        // Its row may have another name (a free one on this computer): then it is the one that broke just now.
+        let just_now = |e: &LiveEntry| e.ended.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(1));
+        let mut rows = live.iter().rev().filter(|(_, e)| e.waiting.is_none() && broke(e));
+        let id = rows.clone().find(|(_, e)| e.name == name).or_else(|| rows.find(|(_, e)| just_now(e))).map(|(id, _)| *id);
+        let id = id.unwrap_or_else(|| {
+            // It broke before the phone had said how large the file is.
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            live.insert(id, LiveEntry::new(direction, name.to_owned(), 0, Arc::default()));
+            id
+        });
+        if let Some(e) = live.get_mut(&id) {
+            e.waiting = Some(Waiting { name: name.to_owned(), record });
+        }
+    }
+
+    /// The end of [`Self::wait`]. Nothing to do if another try has taken the row over.
+    pub fn settle(&self, direction: TransferDirection, name: &str, arrived: bool) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = |e: &&mut LiveEntry| e.direction == direction && e.waiting.as_ref().is_some_and(|w| w.name == name);
+        let Some(e) = live.values_mut().find(mine) else { return };
+        e.ended = Some((if arrived { TransferState::Done } else { TransferState::Failed }, Instant::now()));
+        let record = e.waiting.take().and_then(|w| w.record);
+        drop(live);
+        // A later try that broke before it had a row has its own line.
+        let known = |r: &TransferRecord| self.snapshot().iter().any(|n| n.timestamp_ms >= r.timestamp_ms && n.remote_path == r.remote_path);
+        if let Some(r) = record.filter(|r| !arrived && !known(r)) {
+            self.push(r);
+        }
     }
 
     /// Running transfers plus those that ended within the linger window, oldest first.
@@ -161,7 +226,8 @@ impl TransferHistory {
         self.prune(&mut live);
         live.iter()
             .map(|(id, e)| {
-                let state = e.ended.map_or(TransferState::Running, |(s, _)| s);
+                let waiting = e.waiting.is_some();
+                let state = e.ended.filter(|_| !waiting).map_or(TransferState::Running, |(s, _)| s);
                 let done = e.done.load(Ordering::Relaxed).min(e.total);
                 ActiveTransfer {
                     id: *id,
@@ -171,6 +237,7 @@ impl TransferHistory {
                     total_bytes: e.total,
                     done_bytes: if state == TransferState::Done { e.total } else { done },
                     started_ms: e.started_ms,
+                    waiting,
                 }
             })
             .collect()
@@ -189,10 +256,27 @@ impl TransferHistory {
         self.records.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().cloned().collect()
     }
 
+    /// One that failed before the phone had said how large the file is never ran: it is listed all the same.
+    fn failed(&self, direction: TransferDirection, remote: &str) {
+        let name = display_name(remote);
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if !live.values().any(|e| e.direction == direction && e.name == name && (e.ended.is_some() || e.waiting.is_some())) {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let ended = Some((TransferState::Failed, Instant::now()));
+            live.insert(id, LiveEntry { ended, ..LiveEntry::new(direction, name, 0, Arc::default()) });
+        }
+    }
+
     fn record(&self, direction: TransferDirection, remote: &str, local: &Path, result: Result<u64, &VfsError>) {
         let (bytes, succeeded, error) = match result {
             Ok(b) => (b, true, None),
-            Err(e) => (0, false, Some(e.to_string())),
+            Err(e) => {
+                // A name that is taken is answered by the app: another name, or the question what to do.
+                if *e != VfsError::Conflict {
+                    self.failed(direction, remote);
+                }
+                (0, false, Some(e.to_string()))
+            }
         };
         self.push(TransferRecord {
             direction,
@@ -222,7 +306,8 @@ fn part_path(local: &Path, attempt: u64) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Only to recognize it by: the whole of a long name would leave no room for the tag.
+    let name: String = local.file_name().unwrap_or_default().to_string_lossy().chars().take(40).collect();
     local.with_file_name(format!(".{name}.{:x}-{n:x}-{nanos:x}-{attempt}{PART_SUFFIX}", std::process::id()))
 }
 
@@ -257,7 +342,7 @@ pub async fn download_file(
 ) -> Result<u64, VfsError> {
     // From the first read through the rename into place: never switch routes mid-file.
     let _busy = backend.busy_guard();
-    let result = download_inner(backend, remote, local, history).await;
+    let result = settled(|| download_inner(Arc::clone(&backend), remote, local, history)).await;
     history.record(TransferDirection::ToMac, remote, local, result.as_ref().map(|b| *b));
     result
 }
@@ -462,8 +547,9 @@ async fn upload_inner(
         return Err(VfsError::Conflict);
     }
     let size = meta.len();
-    let mut progress = history.begin(TransferDirection::ToPhone, &remote, size);
+    // First the phone takes the name: one that is taken is no copy that failed, the app tries another.
     let staged = StagedWrite::open(Arc::clone(&backend), &remote, size, overwrite).await?;
+    let mut progress = history.begin(TransferDirection::ToPhone, &remote, size);
     let id = staged.id();
     let b: &dyn VfsBackend = &*backend;
     let sent = async {
@@ -631,6 +717,63 @@ mod tests {
         assert!(quick.active().is_empty(), "ended rows are pruned after the linger window");
     }
 
+    #[test]
+    fn a_copy_that_is_tried_again_waits_in_its_row_and_goes_on_there() {
+        use TransferDirection::{ToMac, ToPhone};
+        let h = TransferHistory::with_linger(8, Duration::ZERO);
+        let gone = || VfsError::Unavailable;
+        let look = || h.active().into_iter().map(|t| (t.id, t.name, t.state, t.waiting)).collect::<Vec<_>>();
+        let first = h.begin(ToMac, "/DCIM/a.mp4", 10);
+        first.advance(4);
+        let id = first.id();
+        drop(first);
+        h.record(ToMac, "/DCIM/a.mp4", Path::new("/x/a.mp4"), Err(&gone()));
+        h.wait(ToMac, "a.mp4");
+        assert_eq!(look(), [(id, "a.mp4".into(), TransferState::Running, true)], "waits, however long it takes");
+        assert!(h.snapshot().is_empty(), "a try that is repeated is no failure to list");
+        // Broken again before the phone said anything about the file: the same row, and still one.
+        h.record(ToMac, "/DCIM/a.mp4", Path::new("/x/a.mp4"), Err(&gone()));
+        h.wait(ToMac, "a.mp4");
+        assert_eq!((look().len(), h.snapshot().len()), (1, 0));
+        // The other way is another file.
+        let other = h.begin(ToPhone, "/Download/a.mp4", 1);
+        assert_ne!(other.id(), id);
+        drop(other);
+        let mut again = h.begin(ToMac, "/DCIM/a.mp4", 10);
+        assert_eq!(look(), [(id, "a.mp4".into(), TransferState::Running, false)]);
+        h.settle(ToMac, "a.mp4", true);
+        assert_eq!(look().len(), 1, "taken over: nothing to settle");
+        again.finish();
+        drop(again);
+        assert!(h.active().is_empty() && h.snapshot().is_empty());
+    }
+
+    #[test]
+    fn a_copy_that_waited_in_vain_has_failed() {
+        let h = TransferHistory::default();
+        let to = TransferDirection::ToMac;
+        // It broke before it had a row.
+        h.record(to, "/DCIM/a.mp4", Path::new("/x/a.mp4"), Err(&VfsError::Unavailable));
+        h.wait(to, "a.mp4");
+        assert!(h.active().len() == 1 && h.active()[0].waiting && h.snapshot().is_empty());
+        h.settle(to, "a.mp4", false);
+        assert_eq!((h.active()[0].state, h.active()[0].waiting, h.snapshot().len()), (TransferState::Failed, false, 1));
+        // Saved under a free name: the row that broke just now is the one that is meant.
+        drop(h.begin(to, "/x/b (2).jpg", 5));
+        h.wait(to, "b.jpg");
+        let now: Vec<_> = h.active().into_iter().map(|t| (t.name, t.waiting)).collect();
+        assert_eq!(now, [("a.mp4".to_owned(), false), ("b (2).jpg".to_owned(), true)]);
+        // It had arrived after all.
+        h.settle(to, "b.jpg", true);
+        assert_eq!(h.active()[1].state, TransferState::Done);
+        // The last try has its own line.
+        h.record(to, "/DCIM/c", Path::new("/x/c"), Err(&VfsError::Unavailable));
+        h.wait(to, "c");
+        h.record(to, "/DCIM/c", Path::new("/x/c"), Err(&VfsError::NotFound));
+        h.settle(to, "c", false);
+        assert_eq!(h.snapshot().iter().filter(|r| r.remote_path == "/DCIM/c").count(), 1);
+    }
+
     /// The progress a UI polls grows chunk by chunk, and the row disappears when the file is done.
     #[tokio::test]
     async fn transfers_report_progress_while_running() {
@@ -645,7 +788,8 @@ mod tests {
 
         std::fs::write(&local, &data).expect("write");
         upload_file(g.clone(), &local, "/Download/up.bin", IfExists::Fail, &h).await.expect("upload");
-        let seen: Vec<_> = std::mem::take(&mut *g.seen.lock().expect("seen"));
+        let mut seen: Vec<_> = std::mem::take(&mut *g.seen.lock().expect("seen"));
+        assert!(seen.remove(0).is_empty(), "no row before the phone took the name");
         let done: Vec<u64> = seen.iter().filter_map(|v| v.first()).map(|t| t.done_bytes).collect();
         assert!(seen.iter().all(|v| v.len() == 1 && v[0].direction == TransferDirection::ToPhone && v[0].total_bytes == size));
         assert_eq!(done.first(), Some(&0), "registered before the first byte");
@@ -674,9 +818,15 @@ mod tests {
         std::fs::write(&local, pattern(10)).expect("write");
         // No parent folder on the phone: write_open fails after the transfer registered.
         assert!(upload_file(mem, &local, "/Missing/dir/x.bin", IfExists::Fail, &h).await.is_err());
-        let ended = h.active();
-        assert_eq!(ended.len(), 1, "the download failed before it knew the size, so it never registered");
-        assert_eq!((ended[0].state, ended[0].direction), (TransferState::Failed, TransferDirection::ToPhone));
+        let ended: Vec<_> = h.active().into_iter().map(|t| (t.name, t.state, t.direction, t.total_bytes)).collect();
+        assert_eq!(
+            ended,
+            [
+                ("nope.bin".to_owned(), TransferState::Failed, TransferDirection::ToMac, 0),
+                ("x.bin".to_owned(), TransferState::Failed, TransferDirection::ToPhone, 0),
+            ],
+            "they never ran, and are listed all the same"
+        );
         assert_eq!(h.snapshot().len(), 2);
     }
 
@@ -731,6 +881,17 @@ mod tests {
             assert_eq!(opened.expect_err("O_EXCL").kind(), std::io::ErrorKind::AlreadyExists);
             assert_eq!(std::fs::read(&victim).expect("read"), b"keep");
         }
+    }
+
+    /// File systems take 255 bytes (Linux) or characters (Mac) for a name.
+    #[tokio::test]
+    async fn files_with_the_longest_names_arrive() {
+        let dir = tmpdir("long");
+        for name in ["n".repeat(255), "नमस्ते".repeat(14), "写真".repeat(42)] {
+            let (_, _file, _guard) = create_part(&dir.join(name)).await.expect("part");
+        }
+        let longest = part_path(&dir.join("😀".repeat(63)), 7);
+        assert!(longest.file_name().expect("name").len() <= 255);
     }
 
     /// Cancelled just as the partial file is made: it goes as well.
@@ -803,6 +964,7 @@ mod tests {
 
         // Existing target without overwrite: rejected at open, nothing staged.
         assert_eq!(upload_file(mem.clone(), &local, "/Download/doc.pdf", IfExists::Fail, &h).await, Err(VfsError::Conflict));
+        assert!(h.active().iter().all(|t| t.state == TransferState::Done), "the app finds another name: nothing failed");
         // Missing parent directory.
         assert_eq!(upload_file(mem.clone(), &local, "/Nope/doc.pdf", IfExists::Fail, &h).await, Err(VfsError::NotFound));
         assert_eq!(mem.open_writes(), 0);

@@ -1,7 +1,7 @@
 //! Screenshot and share handoff with the phone (ports of `ScreenshotHandoffController.swift` and
 //! `HandoffController.swift`).
 //!
-//! * **Screenshots**: with "Screenshot popups" or "Auto-copy screenshots" on, the phone pushes
+//! * **Screenshots**: with "Screenshot popups" or "Auto-copy photos and screenshots" on, the phone pushes
 //!   each new screenshot (`subscribe_screenshots`, a <= 64 KiB JPEG preview). It is shown as a card
 //!   in Conduit's window while that is in front (`ui/screenshot_card.rs`), else as a desktop
 //!   notification with Copy / Save to Desktop (an in-window toast without a daemon); auto-copy
@@ -18,6 +18,7 @@
 
 use crate::client::{error_text, ForPhone, HubEvent, SWITCHED};
 use crate::features::clipboard::ClipboardSync;
+use crate::features::patience::{had_arrived, Cause, Fault, Patience};
 use crate::features::policy::{self, IncomingShare, ShareKind};
 use crate::features::transfers::{Batch, Feed, Receipt};
 use crate::features::Observers;
@@ -25,7 +26,7 @@ use crate::state::Changes;
 use crate::ui::Ctx;
 use conduit_ffi::{
     ConduitError, ScreenshotInfo, ScreenshotListener, ScreenshotSubscription, ScreenshotUpdate, ShareListener,
-    ShareSubscription, ShareUpdate,
+    ShareSubscription, ShareUpdate, TransferDirection, TransferItem,
 };
 use conduit_platform::notify::{Alert, Notifier, NotifierEvent};
 use gtk::{gdk, gio, glib, prelude::*};
@@ -88,7 +89,7 @@ type ShotCard = Rc<dyn Fn(&ScreenshotInfo, bool) -> bool>;
 /// What a screenshot's Copy or Save says, in the Mac's words.
 pub mod said {
     pub const NO_PHONE: &str = "Phone not connected";
-    pub const TOO_LARGE: &str = "Image is too large to copy";
+    pub const TOO_LARGE: &str = "Too large to copy. Save it instead.";
     pub const COPYING: &str = "Copying…";
     pub const COPIED: &str = "Copied";
     pub const NOT_COPIED: &str = "Could not copy image";
@@ -98,6 +99,10 @@ pub mod said {
     pub const NO_FOLDER: &str = "Desktop folder unavailable";
     /// Many Linux desktops have no such folder.
     pub const SAVED_ELSEWHERE: &str = "This computer has no Desktop folder: saved to Downloads/Conduit";
+    // Saved without asking.
+    pub const KEPT: &str = "Saved to Pictures";
+    pub const NOT_KEPT: &str = "Could not save it to Pictures";
+    pub const KEPT_LATER: &str = "Saved once the phone is back";
 }
 
 pub struct Handoff {
@@ -120,6 +125,10 @@ pub struct Handoff {
     /// Received files are shown by the transfer panel, which has their progress already.
     on_files: RefCell<Option<Rc<dyn Fn(Receipt)>>>,
     shot_card: RefCell<Option<ShotCard>>,
+    /// New pictures are saved one after the other.
+    keeping: Arc<tokio::sync::Mutex<()>>,
+    /// Pictures whose saving a lost connection cut off, and their entries: fetched once the phone is back.
+    kept_later: RefCell<Vec<(ScreenshotInfo, u64)>>,
     /// A transfer in the list went on (four times a second): only Activity follows it.
     pub progress: Observers,
     pub changed: Observers,
@@ -159,6 +168,8 @@ impl Handoff {
             sending: Cell::new(false),
             on_files: RefCell::new(None),
             shot_card: RefCell::new(None),
+            keeping: Arc::default(),
+            kept_later: RefCell::default(),
             progress: Observers::default(),
             changed: Observers::default(),
         });
@@ -195,6 +206,10 @@ impl Handoff {
                 if this.connected.replace(active) != active {
                     this.applied.set(None);
                     this.changed.notify();
+                    if active {
+                        let late = this.kept_later.take();
+                        late.into_iter().for_each(|(shot, id)| this.keep_picture(shot, id));
+                    }
                 }
             }
             if ch.contains(Changes::SESSION | Changes::SETTINGS) {
@@ -210,6 +225,7 @@ impl Handoff {
     /// A screenshot in the list is only a preview: Copy and Save read the file from the phone it
     /// was taken on. Everything else in the list is already on this computer.
     fn forget_phone(&self) {
+        self.kept_later.borrow_mut().clear();
         self.activity.borrow_mut().retain(|a| !matches!(a.what, Activity::Screenshot(..)));
         self.changed.notify();
     }
@@ -232,7 +248,7 @@ impl Handoff {
 
     fn screenshots_wanted(&self) -> bool {
         let s = self.ctx.settings.borrow();
-        s.screenshot_popups || s.auto_copy_screenshots
+        s.screenshot_popups || s.auto_copy_screenshots || s.save_new_pictures
     }
 
     /// Turns the phone's screenshot watcher on or off to match the settings (once per change).
@@ -456,19 +472,29 @@ impl Handoff {
 
     fn on_screenshot(self: &Rc<Self>, u: ScreenshotUpdate) {
         let ScreenshotUpdate::Screenshot { screenshot } = u else { return };
-        let (popups, auto_copy) = {
+        let (popups, auto_copy, keep) = {
             let s = self.ctx.settings.borrow();
-            (s.screenshot_popups, s.auto_copy_screenshots)
+            (s.screenshot_popups, s.auto_copy_screenshots, s.save_new_pictures)
         };
+        if !popups && !auto_copy && !keep {
+            return;
+        }
+        let entry = self.record(Activity::Screenshot(screenshot.clone(), None));
+        if keep {
+            self.keep_picture(screenshot.clone(), entry);
+        }
         if !popups && !auto_copy {
             return;
         }
-        self.record(Activity::Screenshot(screenshot.clone(), None));
         if !popups {
-            let weak = Rc::downgrade(self);
+            let (weak, photo) = (Rc::downgrade(self), policy::is_photo(&screenshot.vfs_path));
             return self.copy_screenshot(&screenshot, move |words| {
                 if let Some(this) = weak.upgrade() {
-                    this.set_status(if words == said::COPIED { "Screenshot copied" } else { words });
+                    this.set_status(match words {
+                        said::COPIED if photo => "Photo copied",
+                        said::COPIED => "Screenshot copied",
+                        other => other,
+                    });
                 }
             });
         }
@@ -496,7 +522,8 @@ impl Handoff {
         let icon = png_from_preview(&shot.preview_jpeg);
         let body = shot_line(&shot, copied);
         let weak = Rc::downgrade(self);
-        self.notice("Screenshot from phone", &body, icon, SHOT_ACTIONS.to_vec(), move |key| {
+        let title = policy::new_picture(&shot.vfs_path);
+        self.notice(title, &body, icon, SHOT_ACTIONS.to_vec(), move |key| {
             let Some(this) = weak.upgrade() else { return };
             if !phone.is_current() {
                 return this.ctx.toast(SWITCHED);
@@ -505,7 +532,7 @@ impl Handoff {
             let weak = weak.clone();
             let tell = move |words: &'static str| {
                 if let Some(this) = weak.upgrade().filter(|_| words != said::SAVED) {
-                    this.notice("Screenshot from phone", words, None, Vec::new(), |_| {});
+                    this.notice(title, words, None, Vec::new(), |_| {});
                 }
             };
             match key {
@@ -525,21 +552,60 @@ impl Handoff {
             return done(said::TOO_LARGE);
         }
         let path = s.vfs_path.clone();
-        let mime = s.mime.clone();
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
-            move |c| async move { c.vfs_read_file(path, policy::MAX_SCREENSHOT_BYTES).await },
-            move |r: Result<Vec<u8>, ConduitError>| {
+            move |c| async move {
+                let bytes = c.vfs_read_file(path, policy::MAX_SCREENSHOT_BYTES).await?;
+                // A large photo takes a second.
+                Ok(tokio::task::spawn_blocking(move || super::hand_over::for_pasting(bytes)).await.ok().flatten())
+            },
+            move |r: Result<Option<Vec<u8>>, ConduitError>| {
                 let Some(this) = weak.upgrade() else { return };
                 match r {
-                    Ok(bytes) => {
-                        this.clipboard.copy_image_then(&mime, bytes, |there| done(if there { said::COPIED } else { said::NOT_COPIED }));
+                    Ok(None) => done(said::NOT_COPIED),
+                    Ok(Some(png)) => {
+                        this.clipboard.copy_image_then("image/png", png, |there| done(if there { said::COPIED } else { said::NOT_COPIED }));
                     }
                     Err(e) => {
                         log::info!("handoff: screenshot not copied: {}", kind(&e));
                         done(said::NOT_COPIED);
                     }
                 }
+            },
+        );
+    }
+
+    /// Saves a new picture as it is into Pictures/Conduit, and says on its entry how that went. Nothing there is
+    /// replaced, and nothing is ever deleted, here or on the phone.
+    fn keep_picture(self: &Rc<Self>, shot: ScreenshotInfo, entry: u64) {
+        let (weak, turn, s) = (Rc::downgrade(self), Arc::clone(&self.keeping), shot.clone());
+        self.ctx.hub.call(
+            move |c| async move {
+                let _turn = turn.lock().await;
+                let root = conduit_platform::paths::pictures_dir()
+                    .map_err(|_| ConduitError::FileSystem { message: "there is no folder for pictures".into() })?;
+                let name = policy::screenshot_name(&s.name, &s.mime);
+                if policy::is_there(&root, &name, s.size_bytes, |p| std::fs::metadata(p).ok().map(|m| m.len())) {
+                    return Ok(());
+                }
+                let dest = prepare_destination(&root, &name).await?;
+                c.vfs_download_quietly(s.vfs_path, dest.to_string_lossy().into_owned()).await?;
+                Ok(())
+            },
+            move |r: Result<(), ConduitError>| {
+                let Some(this) = weak.upgrade() else { return };
+                let words = match r {
+                    Ok(()) => said::KEPT,
+                    Err(e) if matches!(e, ConduitError::NotConnected) || !this.connected.get() => {
+                        this.kept_later.borrow_mut().push((shot, entry));
+                        said::KEPT_LATER
+                    }
+                    Err(e) => {
+                        log::info!("handoff: picture not kept: {}", kind(&e));
+                        said::NOT_KEPT
+                    }
+                };
+                this.say_on_entry(entry, words);
             },
         );
     }
@@ -653,23 +719,25 @@ impl Handoff {
                 };
                 let mut saved = Vec::new();
                 let mut failure = None;
+                let mut patience = Patience::new(&c, |_| {});
                 for (i, (name, size)) in names.iter().zip(sizes).enumerate() {
-                    let dest = match prepare_destination(&root, name).await {
-                        Ok(d) => d,
-                        Err(e) => {
-                            failure = Some(handoff_error(&e));
-                            break;
-                        }
-                    };
                     let index = u16::try_from(i).unwrap_or(u16::MAX);
-                    match c.handoff_download_shared(share_id, index, dest.to_string_lossy().into_owned(), size).await {
-                        Ok(_) => saved.push(dest),
+                    let take = || async {
+                        let dest = prepare_destination(&root, name).await?;
+                        c.handoff_download_shared(share_id, index, dest.to_string_lossy().into_owned(), size).await?;
+                        Ok::<_, ConduitError>(dest)
+                    };
+                    match patience.copy(TransferDirection::ToMac, name, |_| take()).await {
+                        Ok(dest) => saved.push(dest),
                         Err(e) => {
-                            failure = Some(handoff_error(&e));
-                            break;
+                            failure.get_or_insert_with(|| handoff_error(&e));
+                            if patience.is_over() {
+                                break;
+                            }
                         }
                     }
                 }
+                // Only now: a file may be asked for twice.
                 let _ = c.handoff_release_shared(share_id).await;
                 Ok::<_, ConduitError>((saved, failure))
             },
@@ -693,6 +761,13 @@ impl Handoff {
         );
     }
 
+    /// Where the files of a finished batch went that brings no result of its own (a copy from the Files page), and what
+    /// went wrong: the core's own record of this session.
+    pub fn copied(&self, b: &Batch) -> (Vec<PathBuf>, Option<String>) {
+        let records = self.ctx.hub.client().map(|c| c.vfs_transfer_history()).unwrap_or_default();
+        records_of(b, &records)
+    }
+
     /// How a share ended, as a desktop notification with Open / Show in folder / Copy.
     pub fn notice_saved(self: &Rc<Self>, r: Receipt) {
         let mut actions = Vec::new();
@@ -706,6 +781,25 @@ impl Handoff {
         self.notice(r.title(), &r.detail(), None, actions, move |key| {
             let Some(this) = weak.upgrade() else { return };
             let Some(act) = ReceiptAction::of(key) else { return };
+            let ctx = this.ctx.clone();
+            this.act_on_receipt(&r, act, move |there| {
+                if !there {
+                    ctx.toast("Moved or deleted");
+                }
+            });
+        });
+    }
+
+    /// The recording of a call that ended: its file, or that there is none.
+    pub fn notice_call(self: &Rc<Self>, file: Option<PathBuf>) {
+        let Some(file) = file else {
+            return self.notice("The call was not recorded", crate::features::calls::sound::rules::NO_SOUND, None, Vec::new(), |_| {});
+        };
+        let body = display_name(&file);
+        let r = Receipt { files: vec![file], total: 1, failure: None, can_open: true };
+        let weak = Rc::downgrade(self);
+        self.notice("Call recorded", &body, None, vec![("open", "Play"), ("show", "Show in folder")], move |key| {
+            let (Some(this), Some(act)) = (weak.upgrade(), ReceiptAction::of(key)) else { return };
             let ctx = this.ctx.clone();
             this.act_on_receipt(&r, act, move |there| {
                 if !there {
@@ -820,11 +914,7 @@ impl Handoff {
         let weak = Rc::downgrade(self);
         self.ctx.hub.call(
             move |c| async move {
-                // Both fail harmlessly when the folders are there.
-                let _ = c.vfs_mkdir("/Download".into()).await;
-                let _ = c.vfs_mkdir(policy::PHONE_INBOX.into()).await;
-                let c = &c;
-                let (sent, failure) = send_each(paths, |p| async move { send_one(c, &p).await }).await;
+                let (sent, failure) = upload(&c, paths).await;
                 let mut open_error = None;
                 if let [remote] = sent.as_slice() {
                     open_error = c.handoff_open_file(remote.clone()).await.err();
@@ -898,7 +988,7 @@ fn handoff_error(e: &ConduitError) -> String {
         ConduitError::Remote { status: 403 } => "The phone refused that path",
         ConduitError::Remote { status: 507 } => "The phone is out of storage",
         ConduitError::Remote { status } => return format!("The phone answered with status {status}"),
-        ConduitError::PermissionDenied { .. } => "Allow All Files Access for Conduit on the phone",
+        ConduitError::PermissionDenied { .. } => "On the phone, open Conduit › Setup and allow All files access",
         ConduitError::Conflict => "A file with that name already exists",
         ConduitError::InvalidArgument { .. } => "That item can't be sent",
         other => return error_text(other),
@@ -906,35 +996,64 @@ fn handoff_error(e: &ConduitError) -> String {
     .to_owned()
 }
 
+/// The records of `b`: files that arrived here, and the first thing that went wrong.
+fn records_of(b: &Batch, records: &[TransferItem]) -> (Vec<PathBuf>, Option<String>) {
+    let span = b.started_ms - 1000..=b.ended_ms.unwrap_or(i64::MAX - 1000) + 1000;
+    let own = |r: &&TransferItem| {
+        let name = r.remote_path.rsplit('/').next().unwrap_or_default();
+        let to_here = r.direction == TransferDirection::ToMac;
+        span.contains(&r.timestamp_ms) && b.files.iter().any(|f| f.file.name == name && f.file.incoming == to_here)
+    };
+    let mut saved: Vec<PathBuf> = Vec::new();
+    let mut why = None;
+    for r in records.iter().filter(own) {
+        match &r.error {
+            Some(e) => why = Some(e.clone()),
+            None if r.succeeded && r.direction == TransferDirection::ToMac => saved.push(PathBuf::from(&r.local_path)),
+            None => {}
+        }
+    }
+    saved.reverse();
+    (saved, why)
+}
+
 /// Why one file stayed here, and whether the next one can still get through.
 struct NotSent {
     why: String,
-    link_gone: bool,
+    fault: Fault,
 }
 
 impl NotSent {
     fn here(why: &str) -> NotSent {
-        NotSent { why: why.to_owned(), link_gone: false }
+        NotSent { why: why.to_owned(), fault: Fault::File }
     }
 
     fn of(e: &ConduitError) -> NotSent {
-        NotSent { why: handoff_error(e), link_gone: matches!(e, ConduitError::NotConnected) }
+        NotSent { why: handoff_error(e), fault: e.fault() }
+    }
+}
+
+impl Cause for NotSent {
+    fn fault(&self) -> Fault {
+        self.fault
     }
 }
 
 /// Sends `paths` one after another: the ones that got there, and the first thing that went wrong. An item that can't
-/// be sent (a folder, say) does not hold up the rest; a lost link does.
+/// be sent (a folder, say) does not hold up the rest; a phone that stays away does. `send` hears whether it is a repeat.
 async fn send_each<F: std::future::Future<Output = Result<String, NotSent>>>(
     paths: Vec<PathBuf>,
-    send: impl Fn(PathBuf) -> F,
+    mut patience: Patience,
+    send: impl Fn(PathBuf, bool) -> F,
 ) -> (Vec<String>, Option<String>) {
     let (mut sent, mut failure) = (Vec::new(), None);
     for p in paths {
-        match send(p).await {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match patience.copy(TransferDirection::ToPhone, &name, |again| send(p.clone(), again)).await {
             Ok(remote) => sent.push(remote),
             Err(e) => {
                 failure.get_or_insert(e.why);
-                if e.link_gone {
+                if patience.is_over() {
                     break;
                 }
             }
@@ -943,8 +1062,16 @@ async fn send_each<F: std::future::Future<Output = Result<String, NotSent>>>(
     (sent, failure)
 }
 
+/// Copies `paths` into `/Download/Conduit`: where those that got there are, and the first thing that went wrong.
+pub(super) async fn upload(c: &Arc<conduit_ffi::ConduitClient>, paths: Vec<PathBuf>) -> (Vec<String>, Option<String>) {
+    // Both fail harmlessly when the folders are there.
+    let _ = c.vfs_mkdir("/Download".into()).await;
+    let _ = c.vfs_mkdir(policy::PHONE_INBOX.into()).await;
+    send_each(paths, Patience::new(c, |_| {}), |p, again| async move { send_one(c, &p, again).await }).await
+}
+
 /// Uploads one regular file to `/Download/Conduit`, retrying with a tagged name on conflict.
-async fn send_one(c: &conduit_ffi::ConduitClient, path: &Path) -> Result<String, NotSent> {
+async fn send_one(c: &conduit_ffi::ConduitClient, path: &Path, again: bool) -> Result<String, NotSent> {
     let meta = tokio::fs::metadata(path).await.map_err(|_| NotSent::here("file not readable"))?;
     if !meta.is_file() {
         return Err(NotSent::here("only files can be sent, not folders"));
@@ -959,6 +1086,7 @@ async fn send_one(c: &conduit_ffi::ConduitClient, path: &Path) -> Result<String,
         let remote = policy::join_path(policy::PHONE_INBOX, &candidate);
         match c.vfs_upload_file(local.clone(), remote.clone(), false).await {
             Ok(_) => return Ok(remote),
+            Err(ConduitError::Conflict) if again && attempt == 0 && had_arrived(c, path, &remote).await => return Ok(remote),
             Err(ConduitError::Conflict) if attempt < 3 => {
                 let tag = (policy::now_ms() as u32 ^ std::process::id().rotate_left(attempt)) & 0xFFFF;
                 candidate = policy::tagged_name(&base, tag);
@@ -996,13 +1124,13 @@ fn shot_folder(
     desktop.or_else(|| downloads.map(|d| (d, said::SAVED_ELSEWHERE)))
 }
 
-/// Creates `root` (normal permissions: it is the user's Downloads) and picks a free name in it.
+/// Creates `root` (normal permissions: it is in the user's own folders) and picks a free name in it.
 async fn prepare_destination(root: &Path, name: &str) -> Result<PathBuf, ConduitError> {
     tokio::fs::create_dir_all(root)
         .await
-        .map_err(|_| ConduitError::FileSystem { message: "Downloads/Conduit can't be created".into() })?;
+        .map_err(|_| ConduitError::FileSystem { message: "the folder for it can't be created".into() })?;
     policy::unique_destination(root, name, |p| p.exists())
-        .ok_or_else(|| ConduitError::FileSystem { message: "no free file name in Downloads/Conduit".into() })
+        .ok_or_else(|| ConduitError::FileSystem { message: "no free file name for it".into() })
 }
 
 /// The JPEG preview as PNG bytes for the notification icon (GDK decodes it; in memory only).
@@ -1055,7 +1183,7 @@ mod tests {
     #[test]
     fn what_the_phone_does_not_allow_is_said_by_its_name() {
         let denied = ConduitError::PermissionDenied { reason: String::new() };
-        assert_eq!(sent_line(1, 0, Some(handoff_error(&denied)), None), "Not sent: Allow All Files Access for Conduit on the phone");
+        assert_eq!(sent_line(1, 0, Some(handoff_error(&denied)), None), "Not sent: On the phone, open Conduit › Setup and allow All files access");
         let quiet = ConduitError::Remote { status: 503 };
         assert_eq!(
             sent_line(1, 1, None, Some(&quiet)),
@@ -1068,10 +1196,38 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_copy_says_where_it_went_and_what_went_wrong() {
+        use crate::features::transfers::monitor::tests::row;
+        use crate::features::transfers::monitor::FileState::{Done, Failed};
+        let record = |name: &str, direction, at, error: Option<&str>| TransferItem {
+            direction,
+            remote_path: format!("/DCIM/{name}"),
+            local_path: format!("/home/x/Downloads/Conduit/{name}"),
+            bytes: 9,
+            timestamp_ms: at,
+            succeeded: error.is_none(),
+            error: error.map(str::to_owned),
+        };
+        let (here, there) = (TransferDirection::ToMac, TransferDirection::ToPhone);
+        let b = Batch { files: vec![row(1, 9, 9, Done), row(2, 1, 9, Failed)], started_ms: 5_000, ended_ms: Some(9_000), ..Batch::default() };
+        // Newest first, as the core lists them.
+        let records = [
+            record("f1.bin", here, 30_000, Some("later")),
+            record("f2.bin", here, 8_000, Some("no space")),
+            record("f1.bin", here, 6_000, None),
+            record("f1.bin", there, 6_000, Some("the other way")),
+            record("other.bin", here, 6_000, None),
+            record("f1.bin", here, 1_000, None),
+        ];
+        let (files, why) = records_of(&b, &records);
+        assert_eq!((files, why.as_deref()), (vec![PathBuf::from("/home/x/Downloads/Conduit/f1.bin")], Some("no space")));
+    }
+
+    #[test]
     fn a_folder_dropped_first_does_not_stop_the_files() {
-        let rt = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
         let run = |names: &[&str]| {
-            rt.block_on(send_each(names.iter().map(PathBuf::from).collect(), |p| async move {
+            rt.block_on(send_each(names.iter().map(PathBuf::from).collect(), crate::features::patience::in_vain(), |p, _| async move {
                 match p.to_str() {
                     Some("folder") => Err(NotSent::here("only files can be sent, not folders")),
                     Some("cut") => Err(NotSent::of(&ConduitError::NotConnected)),
@@ -1094,7 +1250,6 @@ mod tests {
         let folder = Some("only files can be sent, not folders".to_owned());
         assert_eq!(sent_line(3, 2, folder.clone(), None), "Sent 2 of 3: only files can be sent, not folders");
         assert_eq!(sent_line(1, 0, folder, None), "Not sent: only files can be sent, not folders");
-        assert!(NotSent::of(&ConduitError::NotConnected).link_gone && !NotSent::of(&ConduitError::Timeout).link_gone);
     }
 
     #[test]

@@ -25,15 +25,17 @@ struct AlertsHeaderTools: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            filterMenu
-            searchPill
+            if !apps.isEmpty || !searchText.isEmpty {
+                filterMenu
+                searchPill
+            }
             pageMenu
         }
     }
 
     private var filterMenu: some View {
         Menu {
-            choice("All Apps", isOn: appFilter == nil) { appFilter = nil }
+            choice("All apps", isOn: appFilter == nil) { appFilter = nil }
             if !apps.isEmpty { Divider() }
             ForEach(apps) { app in
                 choice(app.name, isOn: appFilter == app.package) { appFilter = app.package }
@@ -41,7 +43,7 @@ struct AlertsHeaderTools: View {
         } label: {
             HStack(spacing: 5) {
                 PixelIcon("apps", size: 16)
-                Text(AlertsList.short(apps.first { $0.package == appFilter }?.name ?? "All Apps"))
+                Text(AlertsList.short(apps.first { $0.package == appFilter }?.name ?? "All apps"))
                     .font(PixelTypography.labelMedium)
             }
             .foregroundStyle(palette.onSurface)
@@ -80,8 +82,11 @@ struct AlertsHeaderTools: View {
                 Button { searchText = "" } label: {
                     PixelIcon("close", size: 15)
                         .foregroundStyle(palette.onSurfaceVariant)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(PixelPlainButtonStyle(focusShape: .circle))
+                .help("Clear search")
                 .accessibilityLabel("Clear search")
             }
         }
@@ -93,16 +98,20 @@ struct AlertsHeaderTools: View {
     private var pageMenu: some View {
         let store = env.notifications
         return Menu {
-            Toggle("Group by App", isOn: Binding(get: { store.groupsByApp }, set: { store.groupsByApp = $0 }))
+            Toggle("Floating alerts", isOn: Binding(get: { store.floatingAlertsEnabled }, set: { store.floatingAlertsEnabled = $0 }))
+            // Banks, wallets, authenticators and password managers: their alerts show without the text.
+            Toggle("Hide sensitive apps", isOn: Binding(get: { store.hideSensitiveApps }, set: { store.hideSensitiveApps = $0 }))
+            Toggle("Group by app", isOn: Binding(get: { store.groupsByApp }, set: { store.groupsByApp = $0 }))
             if !store.muted.packages.isEmpty {
-                Menu("Muted Apps") {
+                Menu("Muted apps") {
                     ForEach(store.muted.packages, id: \.self) { package in
-                        Button("Show Floating Alerts from \(name(of: package))") { store.setMuted(package, false) }
+                        Button("Show floating alerts from \(name(of: package))") { store.setMuted(package, false) }
                     }
                 }
             }
             Divider()
-            Button("Forget Earlier Alerts") { store.forgetEarlier() }
+            Button("Show a test alert") { store.showTestAlert() }
+            Button("Forget earlier alerts") { store.forgetEarlier() }
                 .disabled(store.earlier.isEmpty)
         } label: {
             PixelIcon("more_vert", size: 18)
@@ -115,7 +124,7 @@ struct AlertsHeaderTools: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Group by app, muted apps, earlier alerts")
+        .help("Floating alerts, sensitive apps, groups, muted apps")
         .accessibilityLabel("More for Alerts")
     }
 
@@ -181,14 +190,14 @@ struct AlertAppActions: View {
             Button {
                 env.notifications.setMuted(item.package, !isMuted)
             } label: {
-                Label(isMuted ? "Show Floating Alerts from \(item.fields.appName)" : "No Floating Alerts from \(item.fields.appName)",
+                Label(isMuted ? "Show floating alerts from \(item.fields.appName)" : "No floating alerts from \(item.fields.appName)",
                       systemImage: isMuted ? "bell" : "bell.slash")
             }
             if isActive, env.notifications.isLive, env.notifications.clearable(of: item.package).count > 1 {
                 Button {
                     Task { onCleared(await env.notifications.clear(package: item.package)) }
                 } label: {
-                    Label("Clear Everything from \(item.fields.appName)", systemImage: "xmark.circle")
+                    Label("Clear everything from \(item.fields.appName)", systemImage: "xmark.circle")
                 }
             }
         }

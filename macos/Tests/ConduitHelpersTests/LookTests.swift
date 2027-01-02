@@ -187,6 +187,16 @@ import Testing
         }
     }
 
+    /// The main button, a switch that is on and the chosen page: in the light theme they were the palest thing there.
+    @Test func whatIsOnStandsOutInBothThemes() {
+        for colors in Self.samples {
+            for surface in colors.containers + [colors.surface] {
+                #expect(colors.primaryFill.fill.contrast(with: surface) >= 3, "\(colors.isDark ? "dark" : "light")")
+            }
+            #expect(colors.primaryFill.text.contrast(with: colors.primaryFill.fill) >= 4.5)
+        }
+    }
+
     // MARK: Colours
 
     /// The app's standard dark theme, and Material-like light and dark themes in five hues.
@@ -217,8 +227,8 @@ import Testing
                 isDark: false, surface: c(n * 0.35, 0.975),
                 containers: [.white] + [0.945, 0.922, 0.896, 0.865].map { c(n * 0.5, $0) },
                 onSurface: c(n * 0.6, 0.13), onSurfaceVariant: c(n * 0.55, 0.32), outline: c(n * 0.4, 0.49),
-                primary: c(min(l * 1.65, 0.78), 0.58), onPrimary: .white, error: rgb(0xBA1A1A),
-                primaryFill: .init(fill: c(l * 0.52, 0.96), text: c(min(l * 1.85, 0.9), 0.24)),
+                primary: c(min(l * 1.65, 0.78), 0.58).underWhite, onPrimary: .white, error: rgb(0xBA1A1A),
+                primaryFill: .init(fill: c(min(l * 1.65, 0.78), 0.58).underWhite, text: .white),
                 errorFill: .init(fill: rgb(0xFFDAD6), text: rgb(0x410002))
             ))
         }
@@ -234,7 +244,8 @@ extension GlassColors {
                          r.surfaceContainerHigh, r.surfaceContainerHighest],
             onSurface: r.onSurface, onSurfaceVariant: r.onSurfaceVariant, outline: r.outline,
             primary: r.primary, onPrimary: r.onPrimary, error: r.error,
-            primaryFill: .init(fill: r.primaryContainer, text: r.onPrimaryContainer),
+            // As `PixelStrongFill`.
+            primaryFill: r.isDark ? .init(fill: r.primaryContainer, text: r.onPrimaryContainer) : .init(fill: r.primary, text: r.onPrimary),
             errorFill: .init(fill: r.errorContainer, text: r.onErrorContainer)
         )
     }

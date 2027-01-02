@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.conduit.companion"
-        minSdk = 29
+        minSdk = 28
         targetSdk = 35
         // Release builds pass -PconduitVersionCode=<yyyymmddN> -PconduitVersionName=<yyyy.mm.dd[.N]>.
         versionCode = (project.findProperty("conduitVersionCode") as String?)?.toInt() ?: 1
@@ -21,13 +21,25 @@ android {
         resourceConfigurations += "en"
     }
 
+    // The one permanent key of the published builds; release.yml hands it over from GitHub's secrets. An update
+    // only installs over a build with the same key. Everywhere else `optimized` keeps this computer's debug key.
+    val releaseKey = System.getenv("CONDUIT_KEYSTORE")?.takeIf { it.isNotEmpty() }
+    if (releaseKey != null) {
+        signingConfigs.create("published") {
+            storeFile = file(releaseKey)
+            storePassword = System.getenv("CONDUIT_KEYSTORE_PASSWORD")
+            keyAlias = "conduit"
+            keyPassword = System.getenv("CONDUIT_KEYSTORE_PASSWORD")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
-            // Task 16: drop resources R8 left unreferenced, and ship only the phone's ABI. Debug keeps
-            // every ABI (emulators). `optimized` repeats isShrinkResources: initWith does not copy it.
+            // Task 16: drop resources R8 left unreferenced. Every ABI stays: many cheap phones run a 32-bit
+            // Android and refuse an app without one for them; the one small library costs 40 KB in all.
+            // `optimized` repeats isShrinkResources: initWith does not copy it.
             isShrinkResources = true
-            ndk { abiFilters += "arm64-v8a" }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // Release code (R8, not debuggable, ART-compiled Compose) signed with the local debug key,
@@ -36,7 +48,7 @@ android {
         create("optimized") {
             initWith(getByName("release"))
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("published") ?: signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
         }
     }

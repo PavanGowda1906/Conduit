@@ -102,7 +102,7 @@ object PhoneSetup {
             "battery", "Unrestricted battery",
             listOf("cmd", "deviceidle", "whitelist", "+$PACKAGE"),
             listOf("cmd", "deviceidle", "whitelist"),
-            note = "OriginOS keeps its own background limits; the user may still need Settings > Battery > Background power consumption management > Conduit > Allow.",
+            note = "Many makers keep background limits of their own; Conduit's Setup page names this phone's.",
         ),
         AdbGrant(
             "background", "Run in background",
@@ -134,7 +134,7 @@ object PhoneSetup {
             note = "Android 13+ only.",
         ),
         AdbGrant(
-            "accessibility_input", "Conduit Input (remote control)",
+            "accessibility_input", "Control from the computer",
             listOf("settings", "put", "secure", "enabled_accessibility_services", "<existing>:$ACCESSIBILITY_SERVICE"),
             listOf("settings", "get", "secure", "enabled_accessibility_services"),
             optIn = true,
@@ -142,13 +142,13 @@ object PhoneSetup {
                 "`settings put secure accessibility_enabled 1`. OEMs may reset it; confirm on the Access screen.",
         ),
         AdbGrant(
-            "phone_state", "Call awareness (phone state)",
+            "phone_state", "Calls (whether one is ringing or active)",
             listOf("pm", "grant", PACKAGE, "android.permission.READ_PHONE_STATE"),
             listOf("dumpsys", "package", PACKAGE),
             optIn = true,
         ),
         AdbGrant(
-            "answer_calls", "Call awareness (answer / end)",
+            "answer_calls", "Calls (answer or end one)",
             listOf("pm", "grant", PACKAGE, "android.permission.ANSWER_PHONE_CALLS"),
             listOf("dumpsys", "package", PACKAGE),
             optIn = true,

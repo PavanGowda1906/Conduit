@@ -77,6 +77,8 @@ pub struct Alert {
     pub expire_timeout_ms: i32,
     /// Keep the notification until dismissed (expire timeout 0).
     pub persistent: bool,
+    /// Stays when one of its buttons is pressed (servers that know the `resident` hint).
+    pub resident: bool,
     /// Placeholder for the inline reply field.
     pub reply_placeholder: Option<String>,
     /// How far something is, 0 to 100: servers that know the `value` hint draw a bar.
@@ -258,6 +260,9 @@ impl Notifier {
         if alert.inline_reply && self.supports_inline_reply() {
             let placeholder = alert.reply_placeholder.clone().unwrap_or_else(|| "Reply".to_owned());
             hints.insert("x-kde-reply-placeholder-text", Value::from(placeholder));
+        }
+        if alert.resident {
+            hints.insert("resident", Value::Bool(true));
         }
         if let Some(p) = alert.progress {
             hints.insert("value", Value::I32(i32::from(p.min(100))));

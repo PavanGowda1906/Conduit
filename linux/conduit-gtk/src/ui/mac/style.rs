@@ -46,7 +46,7 @@ dropdown.ms-choice > popover > contents, popover.ms-find > contents, popover.cg-
 popover.ms-find > contents { padding: 10px; border-radius: 14px; }
 dropdown.ms-choice > popover listview { background: none; padding: 0; color: @mac_ink; }
 dropdown.ms-choice > popover listview > row { min-height: 28px; padding: 0 10px; border-radius: 7px; font-size: 13.5px; font-weight: 400; background: none; color: @mac_ink; }
-dropdown.ms-choice > popover listview > row:hover, dropdown.ms-choice > popover listview > row:focus-visible { background-color: @mac_blue; color: white; outline: none; }
+dropdown.ms-choice > popover listview > row:hover, dropdown.ms-choice > popover listview > row:focus-visible { background-color: @mac_blue; color: @mac_on_blue; outline: none; }
 button.cs-keycap {
   min-height: 30px; padding: 0 8px; border: none; border-radius: 8px;
   background: none; background-color: @mac_sel; box-shadow: none; color: @mac_ink; font-size: 13px;
@@ -64,9 +64,9 @@ button.cs-keycap .keycap {
 list.ms-list { background: none; color: @mac_ink; }
 list.ms-list > row { min-height: 34px; padding: 0 10px; border-radius: 8px; background: none; color: @mac_ink; outline: none; }
 list.ms-list > row:hover { background-color: @mac_hover; }
-list.ms-list > row:selected, list.ms-list > row:focus-visible { background-color: @mac_blue; color: white; }
+list.ms-list > row:selected, list.ms-list > row:focus-visible { background-color: @mac_blue; color: @mac_on_blue; }
 list.ms-list > row:selected label, list.ms-list > row:selected mac-icon,
-list.ms-list > row:focus-visible label, list.ms-list > row:focus-visible mac-icon { color: white; }
+list.ms-list > row:focus-visible label, list.ms-list > row:focus-visible mac-icon { color: @mac_on_blue; }
 .cg-cmd-scrim { background: none; background-color: rgba(0,0,0,.18); }
 .mc-panel {
   padding: 8px; border-radius: 18px;
@@ -139,8 +139,12 @@ toastoverlay.cg-toasts > toast button:hover { background-image: linear-gradient(
 toastoverlay.cg-toasts > toast button.circular { min-width: 28px; min-height: 28px; padding: 0; background-color: transparent; color: @mac_mut; }
 toastoverlay.cg-toasts > toast button.circular:hover { background-color: @mac_hover; color: @mac_ink; }
 toastoverlay.cg-toasts > toast button:focus-visible { outline: 3px solid alpha(@mac_blue, 0.65); outline-offset: 1px; }
-.cg-toast-alert { padding: 7px 0; }
-.cg-toast-title { font-size: 13.5px; font-weight: 600; color: @mac_ink; }
+toastoverlay.cg-toasts > toast button.cg-toast-main { background-color: @mac_blue; color: @mac_on_blue; }
+.cg-toast-alert { padding: 9px 0; }
+.cg-toast-face { border-radius: 10px; }
+.cg-toast-code { padding: 6px 6px 6px 14px; border-radius: 12px; background-color: @mac_ctl; }
+.cg-toast-digits { font-size: 22px; font-weight: 600; letter-spacing: 2.5px; font-feature-settings: "tnum"; color: @mac_ink; }
+.cg-toast-title { font-size: 14.5px; font-weight: 700; color: @mac_ink; }
 .cg-toast-line { font-size: 13px; color: @mac_ink; }
 .cg-toast-meta { font-size: 12px; font-weight: 400; color: @mac_mut; }
 toastoverlay.cg-toasts > toast .cg-call-actions button.cg-call-answer { background-color: #1F8A3B; color: white; }
@@ -163,7 +167,7 @@ window.mac-window dialog.alert .response-area > button {
   color: @mac_ink; font-size: 13px; font-weight: 550;
 }
 window.mac-window dialog.alert .response-area > button:hover { background-image: linear-gradient(@mac_hover, @mac_hover); }
-window.mac-window dialog.alert .response-area > button.suggested, window.mac-window dialog.alert .response-area > button.suggested-action { background-color: @mac_blue; color: white; }
+window.mac-window dialog.alert .response-area > button.suggested, window.mac-window dialog.alert .response-area > button.suggested-action { background-color: @mac_blue; color: @mac_on_blue; }
 window.mac-window dialog.alert .response-area > button.destructive, window.mac-window dialog.alert .response-area > button.destructive-action { background-color: #D9342B; color: white; }
 window.mac-window dialog.alert .response-area > button:disabled { opacity: 0.45; }
 window.mac-window dialog.alert .response-area > button:focus-visible { outline: 3px solid alpha(@mac_blue, 0.65); outline-offset: 1px; }
@@ -188,7 +192,7 @@ dialog.mac-dialog headerbar button.close > image { background: none; background-
 }
 .cg-pair-dot { min-width: 22px; min-height: 22px; border-radius: 99px; background-color: @mac_ctl; color: @mac_mut; box-shadow: none; }
 .cg-pair-dot-num { font-size: 12px; font-weight: 600; font-feature-settings: "tnum"; }
-.cg-pair-dot.cg-current { background-color: @mac_blue; color: white; box-shadow: none; }
+.cg-pair-dot.cg-current { background-color: @mac_blue; color: @mac_on_blue; box-shadow: none; }
 .cg-pair-dot.cg-done { background-color: @mac_green; color: white; box-shadow: none; }
 .cg-pair-dot.cg-failed { background-color: @mac_red; color: white; box-shadow: none; }
 .cg-pair-dot.cg-done mac-icon { color: white; }
@@ -221,6 +225,16 @@ mod tests {
         for part in CSS.split("@mac_").skip(1) {
             let name: String = part.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
             assert!(base.contains(&format!("@define-color mac_{name} ")), "{name}");
+        }
+    }
+
+    /// The blue is light in the dark look.
+    #[test]
+    fn nothing_white_is_written_on_the_blue() {
+        for sheet in [CSS, crate::ui::mac::apps_css::SHEET] {
+            for rule in sheet.split('}').filter(|r| r.contains("background-color: @mac_blue;")) {
+                assert!(!rule.contains("color: white"), "{rule}");
+            }
         }
     }
 }

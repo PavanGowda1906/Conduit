@@ -4,6 +4,7 @@ Run: python3 -m unittest discover -s scripts/tests
 """
 import importlib.util
 import os
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -75,6 +76,16 @@ class ScannerTest(unittest.TestCase):
         wanted = sym.wanted_icons({"brand_new_icon": ["X.kt:1"]})
         self.assertIn("brand_new_icon", wanted)
         self.assertTrue(set(sym.ICONS) <= set(wanted))
+
+    def test_a_name_in_the_table_without_a_glyph_is_not_bundled(self):
+        """The table can be ahead of the font: the app then draws an empty box (it did, for "bluetooth")."""
+        with tempfile.NamedTemporaryFile("w", suffix=".kt", encoding="utf-8") as table:
+            table.write('    "home" to \'\\ue88a\',\n    "nothing_there" to \'\\ue001\',\n')
+            table.flush()
+            drawn = sym.font_codepoints()
+            self.assertIn(0xE88A, drawn)
+            self.assertNotIn(0xE001, drawn)
+            self.assertEqual(sym.bundled_codepoints(table.name), {"home"})
 
     def test_repository_icons_are_all_bundled(self):
         """The real Kotlin sources reference only icons present in the bundled subset font."""

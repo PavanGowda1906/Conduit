@@ -1,25 +1,76 @@
-//! The "Mirror" part of Settings: controllers and stream numbers (`MirrorPreferencesSection` on the Mac).
+//! Controllers and stream numbers in Settings (`MirrorPreferencesSection` on the Mac).
 
 use super::*;
 use crate::embed::host;
+use crate::mirror::{at_open, broken};
 
-pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Mirror");
-    let list = switch_list();
+pub(crate) fn when_app_opens_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    let on = at_open::wanted(&ctx.settings.borrow().extra);
+    switch_row(
+        ctx,
+        "mirror_when_app_opens",
+        sym::SCREEN,
+        "Turn on Mirror when app opens",
+        "Open Conduit, and the phone's screen comes by itself once the phone is connected. Also after you log in, if Conduit opens then",
+        on,
+        |s, v| at_open::set_wanted(&mut s.extra, v),
+        |_, _| {},
+    )
+}
+
+/// For the look without "Set up your phone", which has this switch too. There is none without a phone.
+pub(crate) fn broken_screen_row(ctx: &Ctx) -> gtk::ListBoxRow {
+    let (r, sw) = plain_switch_row("broken_screen", "mobile_off", broken::TITLE, "", false);
+    let row = r.row.clone();
+    let following = Rc::new(Cell::new(false));
+    let show = {
+        let (ctx, sw, following) = (ctx.clone(), sw.downgrade(), Rc::clone(&following));
+        move || {
+            let Some(sw) = sw.upgrade() else { return };
+            let on = broken::is_on(&ctx);
+            r.row.set_visible(on.is_some());
+            let on = on == Some(true);
+            r.set_subtitle(&if on { broken::when_on(None) } else { broken::WHEN_OFF.into() });
+            following.set(true);
+            sw.set_active(on);
+            following.set(false);
+        }
+    };
+    show();
+    let id = ctx.state.listen(move |_, ch| {
+        if ch.contains(Changes::SETTINGS | Changes::PAIRING) {
+            show();
+        }
+    });
+    let (state, id) = (Rc::clone(&ctx.state), Cell::new(Some(id)));
+    row.connect_destroy(move |_| {
+        if let Some(id) = id.take() {
+            state.unlisten(id);
+        }
+    });
+    let ctx = ctx.clone();
+    sw.connect_active_notify(move |sw| {
+        if !following.get() {
+            let (ctx, on) = (ctx.clone(), sw.is_active());
+            glib::idle_add_local_once(move || broken::switch(&ctx, on));
+        }
+    });
+    row
+}
+
+pub(super) fn rows(ctx: &Ctx, list: &gtk::ListBox) {
     let on = host::passes_gamepads(&ctx.settings.borrow().extra);
     list.append(&switch_row(
         ctx,
         "game_controllers",
         "sports_esports",
-        "Game Controllers",
-        "A controller connected to this computer also works on the phone while Conduit's window with the phone is in front. PC Mode and Flex Display need Android 15. A scrcpy window, also of an app, takes none",
+        "Game controllers",
+        "A controller on this computer also plays on the phone, while the phone's window is in front. In PC Mode from Android 15 on",
         on,
         |s, v| host::set_passes_gamepads(&mut s.extra, v),
         |_, _| {},
     ));
     list.append(&stream_numbers_row(ctx));
-    root.append(&list);
-    root.upcast()
 }
 
 pub(crate) fn stream_numbers_row(ctx: &Ctx) -> gtk::ListBoxRow {
@@ -28,8 +79,8 @@ pub(crate) fn stream_numbers_row(ctx: &Ctx) -> gtk::ListBoxRow {
         ctx,
         "stream_meter",
         sym::SPEED,
-        "Show Stream Numbers",
-        "Frame rate, delay, bit rate and route of a running Mirror or PC Mode, on Mirror & Camera and over the picture",
+        "Show stream numbers",
+        "Frame rate, delay and bit rate of the phone's screen and PC Mode, over the picture",
         on,
         |s, v| meter::set_wanted(&mut s.extra, v),
         |_, _| {},

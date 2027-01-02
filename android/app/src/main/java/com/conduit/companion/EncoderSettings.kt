@@ -49,6 +49,9 @@ object EncoderSettings {
 
     fun clampBitrate(bps: Int): Int = bps.coerceIn(MediaWire.MIN_BITRATE, MediaWire.MAX_BITRATE)
 
+    /** The encoders to try after [skip], none twice. */
+    fun encodersLeft(all: List<String>, skip: Set<String>): List<String> = all.distinct().filter { it !in skip }
+
     fun clampFps(fps: Int): Int = fps.coerceIn(1, MediaWire.MAX_FPS)
 
     /** Maps a normalized 0..65535 coordinate onto `0 until extent` pixels. */

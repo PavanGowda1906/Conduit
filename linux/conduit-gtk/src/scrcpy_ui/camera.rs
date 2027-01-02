@@ -76,10 +76,10 @@ pub fn saved_warning(check: RecordingCheck, killed: bool, file: &str) -> Option<
     match check {
         RecordingCheck::Missing | RecordingCheck::Empty => None,
         RecordingCheck::Incomplete { .. } => {
-            Some(format!("{file} may be incomplete: scrcpy did not finish writing it."))
+            Some(format!("{file} may be incomplete: the recording ended too early."))
         }
         RecordingCheck::Complete { .. } if killed => {
-            Some(format!("{file} was saved, but scrcpy had to be force-stopped; check it plays."))
+            Some(format!("{file} was saved, but the recorder had to be stopped. Check that it plays."))
         }
         RecordingCheck::Complete { .. } => None,
     }
@@ -89,7 +89,7 @@ pub fn saved_warning(check: RecordingCheck, killed: bool, file: &str) -> Option<
 /// file says it is hours long.
 pub fn broken_timeline(seconds: f64, watched: f64, file: &str) -> Option<String> {
     (watched > 0.0 && seconds > watched + 60.0).then(|| {
-        format!("{file} has a broken timeline: this scrcpy mixes up two clocks of the phone. Record in Conduit's own view, or with the microphone off.")
+        format!("{file} has a broken timeline on this phone. Record in Conduit's own view, or with the microphone off.")
     })
 }
 
@@ -155,8 +155,13 @@ impl Camera {
         self.emit();
     }
 
+    /// The chosen lens, or the only one the phone has.
     pub fn facing(&self) -> CameraFacing {
-        prefs::camera_facing(&self.ctx.settings.borrow().extra)
+        match crate::mirror::only_lens() {
+            Some(true) => CameraFacing::Front,
+            Some(false) => CameraFacing::Back,
+            None => prefs::camera_facing(&self.ctx.settings.borrow().extra),
+        }
     }
 
     pub fn recording_settings(&self) -> CameraRecordingSettings {
@@ -169,7 +174,7 @@ impl Camera {
 
     fn plan(&self, record: Option<RecordOptions>) -> CameraPlan {
         let s = self.ctx.settings.borrow();
-        let (facing, sink) = (prefs::camera_facing(&s.extra), prefs::webcam_sink(&s));
+        let (facing, sink) = (self.facing(), prefs::webcam_sink(&s));
         CameraPlan {
             // A webcam's picture is wide, as the lens gives it.
             upright: if sink.is_some() { 0 } else { crate::mirror::camera_angle(facing == CameraFacing::Front) },
@@ -187,6 +192,11 @@ impl Camera {
     /// A lens change applies at once when the camera runs (and no recording is in progress).
     pub fn set_facing(&self, f: CameraFacing) {
         if self.facing() == f {
+            return;
+        }
+        if crate::mirror::only_lens().is_some() {
+            self.ctx.toast(if f == CameraFacing::Front { "This phone has no front camera" } else { "This phone has no back camera" });
+            self.emit();
             return;
         }
         self.ctx.update_settings(move |s| prefs::write_camera_facing(&mut s.extra, f));
@@ -363,11 +373,15 @@ impl Camera {
                 c.abandon_take();
                 return c.emit();
             }
-            let me2 = c.me.clone();
-            c.launch(record, move |_| {
+            let (me2, lens) = (c.me.clone(), c.facing());
+            c.launch(record, move |ok| {
                 if let Some(c) = me2.upgrade() {
                     c.switching.set(false);
                     c.emit();
+                    // Switched back while it was starting.
+                    if ok && c.facing() != lens && c.take.borrow().is_none() {
+                        c.relaunch(None);
+                    }
                 }
             });
         });
@@ -438,7 +452,7 @@ impl Camera {
             // Recording goes through scrcpy; the in-app camera over the tunnel can only snapshot.
             let tunnel = self.ctx.state.with(|d| d.is_active());
             *self.last_error.borrow_mut() = Some(if tunnel {
-                format!("Recording needs scrcpy over USB or armed Wireless scrcpy. Over the encrypted tunnel alone, Start camera shows the camera in this window and its snapshot button saves stills. {why}")
+                format!("To record, plug in the cable or turn on Screen over Wi-Fi. Without them the camera only shows here and takes photos. {why}")
             } else {
                 why
             });
@@ -642,6 +656,32 @@ pub fn pick_file(dir: &Path, format: RecordFormat) -> Result<PathBuf, String> {
 /// The same; a recording of the phone's screen is called `Conduit-Screen-<time>.<ext>`.
 pub fn pick_named(dir: &Path, format: RecordFormat, camera: bool) -> Result<PathBuf, String> {
     let named = |n: &str| if camera { n.to_owned() } else { n.replacen("Camera", "Screen", 1) };
+    let now = ready(dir)?;
+    let path = cam::file_name(&now, format, |n| dir.join(named(n)).exists())
+        .map(|n| dir.join(named(&n)))
+        .ok_or_else(|| no_name(dir))?;
+    if !conduit_scrcpy::command::is_valid_record_path(&path) {
+        return Err("This folder's name can't be used for a recording. Choose another folder.".into());
+    }
+    Ok(path)
+}
+
+/// The sound of a call: `Conduit-Call-<time>.<ext>`.
+pub fn pick_call(dir: &Path, ext: &str) -> Result<PathBuf, String> {
+    let name = cam::base_name(&ready(dir)?).replacen("Camera", "Call", 1);
+    std::iter::once(format!("{name}.{ext}"))
+        .chain((2..=99).map(|n| format!("{name}-{n}.{ext}")))
+        .map(|n| dir.join(n))
+        .find(|p| !p.exists())
+        .ok_or_else(|| no_name(dir))
+}
+
+fn no_name(dir: &Path) -> String {
+    format!("Could not pick a new file name in {}.", prefs::display_path(dir))
+}
+
+/// The folder is there now, and the time for a name.
+fn ready(dir: &Path) -> Result<CivilTime, String> {
     if dir.exists() && !dir.is_dir() {
         return Err(format!("{} is a file, not a folder.", prefs::display_path(dir)));
     }
@@ -650,14 +690,7 @@ pub fn pick_named(dir: &Path, format: RecordFormat, camera: bool) -> Result<Path
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    let now = CivilTime::now_local().ok_or("Could not read the local time.")?;
-    let path = cam::file_name(&now, format, |n| dir.join(named(n)).exists())
-        .map(|n| dir.join(named(&n)))
-        .ok_or_else(|| format!("Could not pick a new file name in {}.", prefs::display_path(dir)))?;
-    if !conduit_scrcpy::command::is_valid_record_path(&path) {
-        return Err("The folder path can't be passed to scrcpy. Choose another folder.".into());
-    }
-    Ok(path)
+    CivilTime::now_local().ok_or_else(|| "Could not read the local time.".into())
 }
 
 #[cfg(test)]

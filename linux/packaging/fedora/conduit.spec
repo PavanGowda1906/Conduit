@@ -13,7 +13,8 @@
 # The License tag lists Conduit (GPL-3.0-or-later), the bundled fonts (Apache-2.0, OFL-1.1) and every crate linked
 # into the binary. Regenerate it after a Cargo.lock change with: bash linux/scripts/vendor-crates.sh --licenses
 #
-# scrcpy is not in the Fedora repositories, so it is a weak dependency here: only App Windows and the camera need it.
+# scrcpy is not in the Fedora repositories. App Windows and recordings need it, so the release workflow brings scrcpy's
+# own build (fetch-scrcpy-client.sh, x86-64): --define "scrcpy_client <folder>". Without it, a weak dependency.
 # The mirror and PC Mode use scrcpy's own release file (Source2). FUSE and D-Bus are pure Rust (fuser's fusermount3 mount, zbus): no libfuse
 # or libdbus headers are needed at build time, only fuse3 (fusermount3) and a session bus at run time.
 
@@ -82,7 +83,9 @@ Recommends:     gstreamer1-plugin-openh264
 Recommends:     gstreamer1-plugin-gtk4
 # The phone sees this screen (Remote PC) on GNOME and KDE.
 Recommends:     pipewire-gstreamer
+%if ! 0%{?scrcpy_client:1}
 Recommends:     scrcpy
+%endif
 Suggests:       xclip
 Suggests:       v4l2loopback
 Suggests:       gnome-keyring
@@ -133,6 +136,17 @@ install -Dm644 linux/packaging/%{appid}-autostart.desktop %{buildroot}%{_datadir
 mkdir -p %{buildroot}%{_datadir}/icons
 cp -a linux/packaging/icons/hicolor %{buildroot}%{_datadir}/icons/
 install -Dm644 %{SOURCE2} %{buildroot}%{_datadir}/conduit/scrcpy-server-5.0.1
+# The phone app, for the one-click install of a new phone: --define "phone_app <file>" (the release workflow).
+# Without it Conduit shows where to download it.
+%if 0%{?phone_app:1}
+install -Dm644 %{phone_app} %{buildroot}%{_datadir}/conduit/Conduit-Companion.apk
+%endif
+%if 0%{?scrcpy_client:1}
+install -d %{buildroot}%{_prefix}/lib/conduit/scrcpy
+install -m755 %{scrcpy_client}/scrcpy %{buildroot}%{_prefix}/lib/conduit/scrcpy/scrcpy
+install -m644 %{scrcpy_client}/scrcpy.png %{scrcpy_client}/disconnected.png %{scrcpy_client}/LICENSE %{buildroot}%{_prefix}/lib/conduit/scrcpy/
+ln -s ../../../share/conduit/scrcpy-server-5.0.1 %{buildroot}%{_prefix}/lib/conduit/scrcpy/scrcpy-server
+%endif
 # Fonts for this process only; design/fonts.rs looks in /usr/share/conduit/fonts.
 install -Dm644 -t %{buildroot}%{_datadir}/conduit/fonts \
     macos/Conduit/Resources/Fonts/MaterialSymbolsRounded.ttf \
@@ -177,6 +191,12 @@ cargo test --release --locked --offline --manifest-path linux/Cargo.toml %{cargo
 %{_datadir}/conduit/%{appid}-autostart.desktop
 %{_datadir}/conduit/fonts/
 %{_datadir}/conduit/scrcpy-server-5.0.1
+%if 0%{?phone_app:1}
+%{_datadir}/conduit/Conduit-Companion.apk
+%endif
+%if 0%{?scrcpy_client:1}
+%{_prefix}/lib/conduit/
+%endif
 %{_datadir}/icons/hicolor/*/apps/%{appid}.png
 %{_datadir}/icons/hicolor/scalable/apps/%{appid}.svg
 %{_datadir}/icons/hicolor/symbolic/apps/%{appid}-symbolic.svg

@@ -1,9 +1,9 @@
 //! File system, media and Finder-mount exports (Slice 3).
 
 use crate::{ConduitClient, ConduitError};
-use conduit_protocol::vfs::{MAX_CHUNK, MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
+use conduit_protocol::vfs::{MAX_PAGE_LIMIT, MAX_SEARCH_RESULTS, MAX_THUMB_PX};
 use conduit_protocol::{FileEntry, MediaCategory as WireCategory};
-use conduit_vfs::{AbortOnDrop, TransferDirection as VfsDirection, TransferRecord, VfsBackend, VfsError};
+use conduit_vfs::{AbortOnDrop, TransferDirection as VfsDirection, TransferHistory, TransferRecord, VfsBackend, VfsError};
 use conduit_webdav::WebDavServer;
 use std::future::Future;
 use std::path::PathBuf;
@@ -107,6 +107,15 @@ pub enum TransferDirection {
     ToPhone,
 }
 
+impl From<TransferDirection> for VfsDirection {
+    fn from(d: TransferDirection) -> Self {
+        match d {
+            TransferDirection::ToMac => VfsDirection::ToMac,
+            TransferDirection::ToPhone => VfsDirection::ToPhone,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TransferItem {
     pub direction: TransferDirection,
@@ -136,6 +145,8 @@ pub struct ActiveTransferItem {
     pub total_bytes: u64,
     pub done_bytes: u64,
     pub started_ms: i64,
+    /// The link broke it, and it goes on once the phone is back (`vfs_transfer_waits`). Its state is `Running`.
+    pub waiting: bool,
 }
 
 impl From<conduit_vfs::ActiveTransfer> for ActiveTransferItem {
@@ -155,6 +166,7 @@ impl From<conduit_vfs::ActiveTransfer> for ActiveTransferItem {
             total_bytes: t.total_bytes,
             done_bytes: t.done_bytes,
             started_ms: t.started_ms,
+            waiting: t.waiting,
         }
     }
 }
@@ -318,6 +330,13 @@ impl ConduitClient {
         self.on_runtime(async move { Ok(conduit_vfs::download_file(b, &remote_path, &local, &h).await?) }).await
     }
 
+    /// The same for what saves itself: it is in no list of transfers and raises no progress.
+    #[uniffi::method(async_runtime = "tokio")]
+    pub async fn vfs_download_quietly(&self, remote_path: String, local_path: String) -> Result<u64, ConduitError> {
+        let (b, local) = (self.backend(), self::local_path(&local_path)?);
+        self.on_runtime(async move { Ok(conduit_vfs::download_file(b, &remote_path, &local, &TransferHistory::default()).await?) }).await
+    }
+
     /// Reads a whole phone file into memory (at most `max_bytes`, capped at 16 MiB). Intended for
     /// small previews such as a screenshot copied to the Mac pasteboard; never logged.
     #[uniffi::method(async_runtime = "tokio")]
@@ -332,29 +351,8 @@ impl ConduitClient {
             if entry.size > limit {
                 return Err(ConduitError::InvalidArgument { reason: "file too large".into() });
             }
-            let mut out = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
-            let mut offset = 0u64;
-            loop {
-                let chunk = b.read(&remote_path, offset, u32::try_from(MAX_CHUNK).unwrap_or(u32::MAX)).await?;
-                if chunk.total_size != entry.size {
-                    return Err(ConduitError::Conflict);
-                }
-                out.extend_from_slice(&chunk.data);
-                if out.len() as u64 > limit {
-                    return Err(ConduitError::InvalidArgument { reason: "file too large".into() });
-                }
-                if chunk.eof {
-                    break;
-                }
-                if chunk.data.is_empty() {
-                    return Err(ConduitError::FileSystem { message: "short read".into() });
-                }
-                offset = offset.saturating_add(chunk.data.len() as u64);
-            }
-            if out.len() as u64 != entry.size {
-                return Err(ConduitError::Conflict);
-            }
-            Ok(out)
+            let bytes = conduit_vfs::read_file(&*b, &remote_path, entry.size, limit).await?;
+            bytes.ok_or_else(|| ConduitError::InvalidArgument { reason: "file too large".into() })
         })
         .await
     }
@@ -370,6 +368,17 @@ impl ConduitClient {
     /// Recent transfers, newest first (memory only).
     pub fn vfs_transfer_history(&self) -> Vec<TransferItem> {
         self.transfers.snapshot().into_iter().map(TransferItem::from).collect()
+    }
+
+    /// The app tries the copy of the file `name` again, which the link broke: its row waits instead of having failed,
+    /// and the next try goes on in it. `vfs_transfer_settled` ends that.
+    pub fn vfs_transfer_waits(&self, direction: TransferDirection, name: String) {
+        self.transfers.wait(direction.into(), &name);
+    }
+
+    /// The copy that waited is over. Nothing happens if a later try has a row of its own.
+    pub fn vfs_transfer_settled(&self, direction: TransferDirection, name: String, arrived: bool) {
+        self.transfers.settle(direction.into(), &name, arrived);
     }
 
     /// Transfers in flight right now (file uploads, downloads and phone share pulls), oldest

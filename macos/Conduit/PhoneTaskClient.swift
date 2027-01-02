@@ -13,13 +13,25 @@ enum PhoneShellError: Error, LocalizedError, Equatable {
         case .adbNotFound: return "adb not found"
         case .invalidSerial: return "Invalid phone serial"
         case .timedOut: return "The phone did not answer in time"
+        case .failed where isUnknownCommand:
+            return "This phone's Android has no way to do this from a computer. Do it on the phone."
         case .failed(let line): return line.isEmpty ? "The phone refused the command" : line
         }
     }
 
     /// The phone's shell does not know the command at all (an older Android release).
     var isUnknownCommand: Bool {
-        if case .failed(let line) = self { return line.hasPrefix("Unknown command") }
+        if case .failed(let line) = self { return PhoneShellOutput.isUnknown(line) }
+        return false
+    }
+
+    var isUnresolved: Bool {
+        if case .failed(let line) = self { return PhoneShellOutput.isUnresolved(line) }
+        return false
+    }
+
+    var isMissingActivity: Bool {
+        if case .failed(let line) = self { return PhoneShellOutput.isMissingActivity(line) }
         return false
     }
 }
@@ -59,7 +71,7 @@ enum PhoneShell {
 /// Reads and drives the tasks on a PC Mode / App Window virtual display. Shell calls run off the
 /// main actor.
 actor PhoneTaskClient {
-    private var launcherCache: [String: String] = [:]
+    private var launchers = LauncherCache()
     /// Before Android 13 no app may open another one on scrcpy's display, so the trampoline can't: the
     /// phone drops its start without a word (seen on Android 11).
     private var launchesByShell = false
@@ -79,8 +91,10 @@ actor PhoneTaskClient {
     }
 
     func launch(serial: String, package: String, display: Int, mode: DisplayWindowingMode = .freeform) async throws {
-        let component = try await launcherComponent(serial: serial, package: package)
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launch(component: component, display: display, windowingMode: mode))
+        try await withLaunchers(of: serial) {
+            let component = try await launcherComponent(serial: serial, package: package)
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launch(component: component, display: display, windowingMode: mode))
+        }
     }
 
     func focus(serial: String, component: String, display: Int) async throws {
@@ -97,8 +111,10 @@ actor PhoneTaskClient {
     }
 
     private func launchByShell(serial: String, package: String, display: Int, bounds: PixelRect?) async throws {
-        let component = try await launcherComponent(serial: serial, package: package)
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWindow(component: component, display: display))
+        try await withLaunchers(of: serial) {
+            let component = try await launcherComponent(serial: serial, package: package)
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.launchWindow(component: component, display: display))
+        }
         for wait in [0, 150, 400, 900] {
             try await Task.sleep(for: .milliseconds(wait))
             let all = try await snapshot(serial: serial)
@@ -117,9 +133,11 @@ actor PhoneTaskClient {
     /// Brings `package`'s window to the front with its launcher intent. Returns `false` (and sends
     /// nothing) when the package has no launcher activity.
     func focusLauncher(serial: String, package: String, display: Int) async throws -> Bool {
-        guard let component = try await resolveLauncherComponent(serial: serial, package: package) else { return false }
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focusLauncher(component: component, display: display))
-        return true
+        try await withLaunchers(of: serial) {
+            guard let component = try await resolveLauncherComponent(serial: serial, package: package) else { return false }
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focusLauncher(component: component, display: display))
+            return true
+        }
     }
 
     /// Brings one window to the front: its app's launcher intent, or, for an app without a
@@ -128,16 +146,24 @@ actor PhoneTaskClient {
     /// stacking a second root activity on it (a plain `-n` start would). The window's bounds are
     /// sent again in the same call, because OriginOS shifts a window it brings forward.
     func focusWindow(serial: String, window: PhoneTask, display: Int) async throws {
-        let target = try await raiseTarget(serial: serial, window: window)
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.raise(target, display: display))
+        try await withLaunchers(of: serial) {
+            let target = try await raiseTarget(serial: serial, window: window)
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.raise(target, display: display))
+        }
     }
 
     /// Minimize: the desktop comes to the front (hiding every window, as vivo's caption `–` does
     /// for one), then `raising` (top first) come back above it at their bounds. One shell call.
     func minimize(serial: String, display: Int, raising windows: [PhoneTask]) async throws {
-        let targets = try await raiseTargets(serial: serial, windows: windows)
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopToFront(display: display, raising: targets),
-                                     timeout: 8)
+        try await desktopToFront(serial: serial, display: display, raising: windows)
+    }
+
+    private func desktopToFront(serial: String, display: Int, raising windows: [PhoneTask]) async throws {
+        try await withLaunchers(of: serial) {
+            let targets = try await raiseTargets(serial: serial, windows: windows)
+            _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopToFront(display: display, raising: targets),
+                                         timeout: 8)
+        }
     }
 
     /// Home ("show desktop"), and the repair when the desktop vanished or came back as a standard
@@ -154,9 +180,7 @@ actor PhoneTaskClient {
         for root in strays {
             _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.close(rootTaskId: root))
         }
-        let targets = try await raiseTargets(serial: serial, windows: windows)
-        _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.desktopToFront(display: display, raising: targets),
-                                     timeout: 8)
+        try await desktopToFront(serial: serial, display: display, raising: windows)
     }
 
     /// Windows to raise, bottom first (`windows` is top first), at most one call's worth.
@@ -170,6 +194,11 @@ actor PhoneTaskClient {
 
     private func raiseTarget(serial: String, window: PhoneTask) async throws -> PhoneShellCommand.RaiseTarget {
         let package = window.package
+        // A page like `Settings$WifiSettingsActivity` is a task of its own: the launcher intent would open the
+        // app's first page instead (seen on Android 14).
+        if window.component.contains("$") {
+            return .init(component: window.component, taskId: window.taskId, bounds: window.bounds)
+        }
         if AndroidName.isValidPackage(package),
            let launcher = try await resolveLauncherComponent(serial: serial, package: package) {
             return .init(component: launcher, taskId: window.taskId, bounds: window.bounds)
@@ -221,8 +250,8 @@ actor PhoneTaskClient {
     /// rotating the display, the display defaults to freeform (only then does vivo honour the
     /// desktop's launch bounds), and Conduit's desktop starts as the display's home.
     ///
-    /// Returns `false` when the phone has no per-display windowing mode (`cmd window
-    /// set-display-windowing-mode` arrived in Android 13): the desktop still starts and apps open
+    /// Returns `false` when the phone has no per-display windowing mode (stock Android up to 15 does not
+    /// know `cmd window set-display-windowing-mode`): the desktop still starts and apps open
     /// full screen on the PC Mode display instead of as windows.
     /// `styled`: whether the phone app can draw other pictures; an older one draws only its first.
     func prepareDesktop(serial: String, display: Int,
@@ -304,12 +333,23 @@ actor PhoneTaskClient {
         return component
     }
 
+    /// An update can rename an app's launcher activity after it was looked up. Then the phone is asked
+    /// again and `action` runs once more.
+    private func withLaunchers<Value>(of serial: String, _ action: () async throws -> Value) async throws -> Value {
+        do {
+            return try await action()
+        } catch let error as PhoneShellError where error.isMissingActivity {
+            guard launchers.forget(serial) else { throw error }
+            return try await action()
+        }
+    }
+
     /// `nil` when the phone resolves no launcher activity for `package`. Hits are cached.
     private func resolveLauncherComponent(serial: String, package: String) async throws -> String? {
-        if let cached = launcherCache[package] { return cached }
+        if let cached = launchers[serial, package] { return cached }
         let out = try await PhoneShell.run(serial: serial, PhoneShellCommand.resolveLauncher(package: package))
         guard let component = LauncherComponent.parse(resolveActivityOutput: out, package: package) else { return nil }
-        launcherCache[package] = component
+        launchers[serial, package] = component
         return component
     }
 }

@@ -18,7 +18,7 @@ fn offer(v: View) -> (bool, bool, Option<&'static str>) {
     let note = if v.carried {
         Some("An open phone window plays the sound here until you close it.")
     } else if v.output == Output::Phone && !v.available {
-        Some("This computer needs USB or Wireless scrcpy for the phone's sound.")
+        Some("Plug in the cable once to hear the phone here. After that it also works over Wi-Fi.")
     } else {
         None
     };
@@ -73,14 +73,22 @@ impl SoundOutputButton {
     }
 
     pub fn render(&self) {
-        let here = self.view().output == Output::Computer;
-        super::toggle_class(&self.button, "np-on", here);
+        super::toggle_class(&self.button, "np-on", self.is_here());
         set_accessible_label(&self.button, "Sound output", true);
-        let value = if here { HERE.to_owned() } else { self.phone() };
-        self.button.update_property(&[gtk::accessible::Property::Description(&value)]);
+        self.describe();
         if self.pop.is_visible() {
             self.fill();
         }
+    }
+
+    /// Where the sound plays, for a screen reader. The phone's name may come later than the button.
+    pub fn describe(&self) {
+        let value = if self.is_here() { HERE.to_owned() } else { self.phone() };
+        self.button.update_property(&[gtk::accessible::Property::Description(&value)]);
+    }
+
+    pub fn is_here(&self) -> bool {
+        self.view().output == Output::Computer
     }
 
     fn phone(&self) -> String {
@@ -211,7 +219,7 @@ mod tests {
         let (phone, here, note) = offer(v(Output::Computer, true, true));
         assert!(!phone && here && note.is_some_and(|n| n.starts_with("An open phone window")));
         let (phone, here, note) = offer(v(Output::Phone, false, false));
-        assert!(phone && !here && note.is_some_and(|n| n.contains("USB or Wireless scrcpy")));
+        assert!(phone && !here && note.is_some_and(|n| n.starts_with("Plug in the cable once")));
         // Chosen while the phone is away for a moment: it can be taken back, and nothing is wrong.
         assert_eq!(offer(v(Output::Computer, false, false)), (true, true, None));
     }

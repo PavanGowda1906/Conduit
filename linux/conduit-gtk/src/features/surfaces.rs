@@ -6,8 +6,8 @@ use crate::client::HubEvent;
 use crate::scrcpy_ui;
 use crate::shortcuts::handlers;
 use crate::ui::{home, Ctx};
-use conduit_ffi::surfaces::{PhoneSurface, PhoneSurfacesState};
-use conduit_ffi::StateSubscription;
+use conduit_ffi::surfaces::{PhoneRequest, PhoneSurface, PhoneSurfacesState};
+use conduit_ffi::{StateSubscription, WirelessLens};
 use gtk::{glib, prelude::*};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -90,7 +90,7 @@ impl Told {
 pub struct Surfaces {
     ctx: Ctx,
     sub: RefCell<Option<Arc<StateSubscription>>>,
-    requests: async_channel::Sender<(u64, PhoneSurface, bool)>,
+    requests: async_channel::Sender<(u64, PhoneRequest)>,
     ask: RefCell<Ask>,
     told: RefCell<Told>,
 }
@@ -110,10 +110,14 @@ impl Surfaces {
         }
         let weak = Rc::downgrade(&this);
         glib::spawn_future_local(async move {
-            while let Ok((generation, surface, on)) = asked.recv().await {
+            while let Ok((generation, request)) = asked.recv().await {
                 let Some(this) = weak.upgrade() else { return };
-                if generation == this.ctx.hub.generation() {
-                    this.on_request(surface, on);
+                if generation != this.ctx.hub.generation() {
+                    continue;
+                }
+                match request {
+                    PhoneRequest::Show { surface, on } => this.on_request(surface, on),
+                    PhoneRequest::Lens(lens) => home::switch_camera(lens == WirelessLens::Front),
                 }
             }
         });
@@ -143,8 +147,8 @@ impl Surfaces {
         self.told.borrow_mut().afresh(session);
         let Some(client) = self.ctx.hub.client().filter(|_| alive) else { return };
         let (tx, generation) = (self.requests.clone(), self.ctx.hub.generation());
-        let sub = client.subscribe_surface_requests(move |surface, on| {
-            let _ = tx.try_send((generation, surface, on));
+        let sub = client.subscribe_surface_requests(move |request| {
+            let _ = tx.try_send((generation, request));
         });
         *self.sub.borrow_mut() = Some(sub);
     }
@@ -168,6 +172,7 @@ impl Surfaces {
                 s.running.push(surface);
             }
         }
+        s.lens = home::switchable_lens().map(|front| if front { WirelessLens::Front } else { WirelessLens::Back });
         s
     }
 
@@ -225,7 +230,7 @@ mod tests {
     use PhoneSurface::{Camera, Mirror, PcMode};
 
     fn state(can: &[PhoneSurface], running: &[PhoneSurface]) -> PhoneSurfacesState {
-        PhoneSurfacesState { can: can.to_vec(), running: running.to_vec(), why: String::new() }
+        PhoneSurfacesState { can: can.to_vec(), running: running.to_vec(), ..PhoneSurfacesState::default() }
     }
 
     #[test]

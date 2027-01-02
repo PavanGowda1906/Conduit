@@ -5,7 +5,7 @@ use crate::design::widgets::text;
 use crate::features::policy;
 use crate::ui::phonefs::preview::kind_text;
 use crate::ui::phonefs::thumbs::{ThumbKey, ThumbSlot, Thumbs, THUMB_ROW_PX, THUMB_TILE_PX};
-use crate::ui::phonefs::{format_date, place_trail};
+use crate::ui::phonefs::{format_date, place_trail, tick};
 use conduit_ffi::FileItem;
 use gtk::{gdk, prelude::*};
 use std::cell::{Cell as StdCell, RefCell};
@@ -50,6 +50,8 @@ pub enum Shape {
 
 pub struct FileCell {
     pub root: gtk::Box,
+    /// The circle that selects; a line of a column has none.
+    pub tick: Option<gtk::CheckButton>,
     shape: Shape,
     pic: gtk::Overlay,
     thumb: gtk::Picture,
@@ -117,6 +119,19 @@ impl FileCell {
         for o in [glyph.upcast_ref::<gtk::Widget>(), solid.upcast_ref(), thumb.upcast_ref(), play.upcast_ref()] {
             pic.add_overlay(o);
         }
+        let tick = match shape {
+            Shape::Row => {
+                let t = tick::new();
+                root.append(&t);
+                Some(t)
+            }
+            Shape::Tile => {
+                let t = tick::on_picture();
+                pic.add_overlay(&t);
+                Some(t)
+            }
+            Shape::Line => None,
+        };
         root.append(&pic);
 
         let name = text("", &["mac-text", "mf-name"]);
@@ -160,6 +175,7 @@ impl FileCell {
         }
         Rc::new(FileCell {
             root,
+            tick,
             shape,
             pic,
             thumb,
@@ -181,6 +197,9 @@ impl FileCell {
     pub fn bind(self: &Rc<Self>, item: &FileItem, now: i64, thumbs: &Rc<Thumbs>) {
         let tile = self.shape == Shape::Tile;
         self.name.set_text(&item.name);
+        if let Some(t) = &self.tick {
+            tick::name(t, &item.name);
+        }
         if self.shape != Shape::Line {
             self.size.set_text(&match (item.is_dir, tile) {
                 (true, true) => String::new(),

@@ -1,8 +1,12 @@
 package com.conduit.companion.ui
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.foundation.selection.toggleable
 import android.view.HapticFeedbackConstants
@@ -77,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -339,12 +344,12 @@ fun PixelQuickTile(
     val fgVariant = animatedColor(if (active) p.onPrimaryContainer.copy(alpha = 0.8f) else p.onSurfaceVariant)
     Row(
         modifier
-            .height(76.dp)
+            .heightIn(min = 76.dp)
             // R-72: a quick tile is an on/off switch for accessibility; disabled ones still hint.
             .pixelToggleable(active, enabled, pressedScale = 0.96f, haptic = enabled) { if (enabled) onClick() else onDisabledClick?.invoke() }
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .drawBehind { drawRoundRect(fill.value, cornerRadius = CornerRadius(corner.value.toPx())) }
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -352,8 +357,8 @@ fun PixelQuickTile(
             PixelMorphIcon(icon, filled = active, tint = if (active) p.onPrimaryContainer else p.onSurfaceVariant)
         }
         Column(Modifier.weight(1f)) {
-            PixelText(title, PixelType.labelLarge, { fg.value }, maxLines = 1)
-            PixelText(state, PixelType.labelSmall, { fgVariant.value }, maxLines = 1)
+            PixelText(title, PixelType.labelLarge, { fg.value })
+            PixelText(state, PixelType.labelSmall, { fgVariant.value })
         }
     }
 }
@@ -426,7 +431,7 @@ fun PixelPillButton(
     modifier: Modifier = Modifier,
     icon: String? = null,
     role: PillRole = PillRole.Tonal,
-    height: Dp = 44.dp,
+    height: Dp = 48.dp,
     enabled: Boolean = true,
     fillWidth: Boolean = false,
     onClick: () -> Unit,
@@ -434,30 +439,30 @@ fun PixelPillButton(
     val p = LocalPixelPalette.current
     val bg = animatedColor(
         when (role) {
-            PillRole.Primary -> p.primaryContainer
+            PillRole.Primary -> p.strong
             PillRole.Tonal -> p.surfaceContainerHighest
             PillRole.Surface -> p.surfaceContainerLow
             PillRole.Destructive -> p.errorContainer
         },
     )
     val fg = when (role) {
-        PillRole.Primary -> p.onPrimaryContainer
+        PillRole.Primary -> p.onStrong
         PillRole.Tonal, PillRole.Surface -> p.onSurface
         PillRole.Destructive -> p.onErrorContainer
     }
     Row(
         modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .height(height)
+            .heightIn(min = height)
             .pixelClickable(enabled = enabled, haptic = role == PillRole.Primary, onClick = onClick)
             .graphicsLayer { alpha = if (enabled) 1f else 0.45f }
-            .drawBehind { drawRoundRect(bg.value, cornerRadius = CornerRadius(size.height / 2)) }
-            .padding(horizontal = 18.dp),
+            .drawBehind { drawRoundRect(bg.value, cornerRadius = CornerRadius(minOf(size.height / 2, 28.dp.toPx()))) }
+            .padding(horizontal = 18.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
         if (icon != null) PixelIcon(icon, tint = fg, size = 18.dp, filled = role == PillRole.Primary)
-        PixelText(text, PixelType.labelLarge, fg, maxLines = 1)
+        PixelText(text, PixelType.labelLarge.copy(textAlign = TextAlign.Center), fg, Modifier.weight(1f, fill = false))
     }
 }
 
@@ -467,7 +472,7 @@ fun PixelIconButton(icon: String, contentDescription: String, modifier: Modifier
     val p = LocalPixelPalette.current
     Box(
         modifier
-            .size(44.dp)
+            .size(48.dp)
             .pixelClickable(pressedScale = 0.9f, onClick = onClick)
             .drawBehind { drawCircle(p.surfaceContainerHighest) }
             .semantics { this.contentDescription = contentDescription },
@@ -478,6 +483,12 @@ fun PixelIconButton(icon: String, contentDescription: String, modifier: Modifier
 }
 
 // MARK: - Connected segmented buttons
+
+/** Where the highlight of segment [index] starts, from the left; right-to-left languages count from the right. */
+internal fun segmentLeft(index: Float, segment: Float, gap: Float, width: Float, direction: LayoutDirection): Float {
+    val start = (segment + gap) * index
+    return if (direction == LayoutDirection.Rtl) width - segment - start else start
+}
 
 /**
  * Equal-width segments with a gliding selected pill (fast spatial, layout-phase offset) and an
@@ -492,9 +503,16 @@ fun <T> PixelSegmentedButtons(
     enabled: Boolean = true,
     track: Color = LocalPixelPalette.current.surfaceContainerLow,
 ) {
+    if (options.size > 2 && veryTight) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            options.chunked(if (options.size == 3) 1 else 2).forEach { PixelSegmentedButtons(it, selected, onSelect, enabled = enabled, track = track) }
+        }
+        return
+    }
     val p = LocalPixelPalette.current
     val view = LocalView.current
-    val index = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    // -1: the chosen one is in another row.
+    val index = options.indexOfFirst { it.first == selected }
     val glide = animateFloatAsState(index.toFloat(), PixelMotion.fastSpatial(), label = "glide")
     val gap = 4.dp
     val pill = p.primaryContainer
@@ -504,16 +522,17 @@ fun <T> PixelSegmentedButtons(
     Row(
         modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(48.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .drawBehind { drawRoundRect(track, cornerRadius = CornerRadius(size.height / 2)) }
             .padding(4.dp)
             .drawBehind {
+                if (index < 0) return@drawBehind
                 val gapPx = gap.toPx()
                 val segment = (size.width - gapPx * (count - 1)) / count
                 drawRoundRect(
                     pill,
-                    topLeft = Offset((segment + gapPx) * glide.value, 0f),
+                    topLeft = Offset(segmentLeft(glide.value, segment, gapPx, size.width, layoutDirection), 0f),
                     size = Size(segment, size.height),
                     cornerRadius = CornerRadius(size.height / 2),
                 )
@@ -525,8 +544,16 @@ fun <T> PixelSegmentedButtons(
             val active = i == index
             val fg = animatedColor(if (active) p.onPrimaryContainer else p.onSurfaceVariant, fast = true)
             val check = animateFloatAsState(if (active) 1f else 0f, PixelMotion.fastSpatial(), label = "check")
-            Row(
-                Modifier
+            Layout(
+                content = {
+                    PixelIcon("check", tint = p.onPrimaryContainer, size = 15.dp, weight = 700, modifier = Modifier.graphicsLayer {
+                        alpha = check.value.coerceIn(0f, 1f)
+                        scaleX = 0.4f + 0.6f * check.value
+                        scaleY = 0.4f + 0.6f * check.value
+                    })
+                    PixelText(label, PixelType.labelMedium.copy(textAlign = TextAlign.Center), { fg.value }, maxLines = 2)
+                },
+                modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(CircleShape)
@@ -542,29 +569,17 @@ fun <T> PixelSegmentedButtons(
                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         onSelect(value)
                     },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Checkmark width and alpha follow a spring at layout/draw time.
-                Box(
-                    Modifier
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            val w = (placeable.width * check.value.coerceIn(0f, 1.2f)).roundToInt().coerceAtLeast(0)
-                            layout(w, placeable.height) { placeable.place(0, 0) }
-                        }
-                        .graphicsLayer {
-                            alpha = check.value.coerceIn(0f, 1f)
-                            scaleX = 0.4f + 0.6f * check.value
-                            scaleY = 0.4f + 0.6f * check.value
-                        },
-                ) {
-                    Row {
-                        PixelIcon("check", tint = p.onPrimaryContainer, size = 15.dp, weight = 700)
-                        Spacer(Modifier.width(4.dp))
-                    }
+            ) { (tick, word), box ->
+                val text = word.measure(box.copy(minWidth = 0, minHeight = 0))
+                val mark = tick.measure(Constraints())
+                // The tick's room follows a spring at layout time. Short of room, it goes and the word stays whole.
+                val room = mark.width + 4.dp.roundToPx()
+                val w = if (text.width + room + 16.dp.roundToPx() > box.maxWidth) 0 else (room * check.value.coerceIn(0f, 1.2f)).roundToInt()
+                layout(box.maxWidth, box.maxHeight) {
+                    val x = (box.maxWidth - w - text.width) / 2
+                    if (w > 0) mark.placeRelative(x, (box.maxHeight - mark.height) / 2)
+                    text.placeRelative(x + w, (box.maxHeight - text.height) / 2)
                 }
-                PixelText(label, PixelType.labelMedium, { fg.value }, maxLines = 1)
             }
         }
     }
@@ -686,18 +701,44 @@ fun PixelDialog(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            CircleBadge(icon, highlighted = true, size = 52.dp, tint = if (confirm.role == PillRole.Destructive) p.error else p.primary)
-            PixelText(title, PixelType.titleLarge.copy(textAlign = TextAlign.Center), p.onSurface)
-            PixelText(message, PixelType.bodyMedium.copy(textAlign = TextAlign.Center), p.onSurfaceVariant)
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PixelPillButton("Cancel", Modifier.weight(1f), role = PillRole.Tonal, fillWidth = true, onClick = onDismiss)
-                PixelPillButton(confirm.label, Modifier.weight(1f), role = confirm.role, fillWidth = true) {
-                    onDismiss()
-                    confirm.onClick()
-                }
+            // Large text or a low screen: the words scroll, the answers stay in sight.
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                CircleBadge(icon, highlighted = true, size = 52.dp, tint = if (confirm.role == PillRole.Destructive) p.error else p.primary)
+                PixelText(title, PixelType.titleLarge.copy(textAlign = TextAlign.Center), p.onSurface)
+                PixelText(message, PixelType.bodyMedium.copy(textAlign = TextAlign.Center), p.onSurfaceVariant)
             }
+            Spacer(Modifier.height(4.dp))
+            ButtonPair(
+                { PixelPillButton("Cancel", it, role = PillRole.Tonal, onClick = onDismiss) },
+                {
+                    PixelPillButton(confirm.label, it, role = confirm.role) {
+                        onDismiss()
+                        confirm.onClick()
+                    }
+                },
+            )
         }
+    }
+}
+
+/** Buttons in a row that go on below where the row is full. */
+@Composable
+fun ButtonFlow(content: @Composable () -> Unit) =
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+
+/** Two buttons of the same width side by side, or one below the other where their words would break. */
+@Composable
+fun ButtonPair(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+    if (oneColumn) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        first(Modifier.fillMaxWidth())
+        second(Modifier.fillMaxWidth())
+    } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        first(Modifier.weight(1f))
+        second(Modifier.weight(1f))
     }
 }
 
@@ -739,12 +780,12 @@ fun PixelMenu(expanded: Boolean, items: List<MenuItem>, onDismiss: () -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clickable {
                             onDismiss()
                             item.onClick()
                         }
-                        .padding(horizontal = 18.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -776,21 +817,41 @@ fun Modifier.pixelElevated(radius: Dp): Modifier {
 @Composable
 fun SasCode(code: String) {
     val p = LocalPixelPalette.current
+    val digit = PixelType.numeric(26, 700).upTo(SasDigit)
     Row(
-        Modifier.clearAndSetSemantics { contentDescription = UiText.sasCode(code) },
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = UiText.sasCode(code) },
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
         code.forEachIndexed { i, ch ->
             if (i == 3) Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
-                    .size(40.dp, 54.dp)
+                    .weight(1f, fill = false)
+                    .widthIn(max = 40.dp)
+                    .fillMaxWidth()
+                    .height(54.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(p.primaryContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                PixelText(ch.toString(), PixelType.numeric(26, 700), p.onPrimaryContainer)
+                PixelText(ch.toString(), digit, p.onPrimaryContainer)
             }
         }
+    }
+}
+
+/** Six digits stand side by side on a 320 dp screen, in boxes of 27 dp: with large text they stop growing here. */
+internal val SasDigit = 34.dp
+
+/** The security code after pairing, and the way out when the computer shows another one. */
+@Composable
+fun SasCheck(code: String, onUnpair: () -> Unit) {
+    val p = LocalPixelPalette.current
+    val line = PixelType.bodyMedium.copy(textAlign = TextAlign.Center)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PixelText("Your computer should show the same code:", line, p.onSurfaceVariant)
+        SasCode(code)
+        PixelText("Different on the computer? Tap Unpair.", line, p.onSurfaceVariant)
+        PixelPillButton("Unpair", icon = "link_off", height = 48.dp, onClick = onUnpair)
     }
 }

@@ -40,16 +40,20 @@ pub enum FrameLayout {
     /// The floating dock over the end of the page: sections, connection, page actions.
     #[default]
     Dock,
-    /// Narrow windows: the dock without the page's actions.
+    /// The names of the places still fit when the connection is only its icon.
     Narrow,
-    /// Very narrow windows: the dock without labels too, the header without its search text.
+    /// The places as icons; the header without its search text.
     Compact,
+    /// The connection as an icon too.
+    Tiny,
 }
 
 /// Up to this width (sp) the frame is [`FrameLayout::Narrow`].
 pub const NARROW_MAX_SP: f64 = 860.0;
 /// Up to this width (sp) the frame is [`FrameLayout::Compact`].
-pub const COMPACT_MAX_SP: f64 = 560.0;
+pub const COMPACT_MAX_SP: f64 = 740.0;
+/// Up to this width (sp) the frame is [`FrameLayout::Tiny`].
+pub const TINY_MAX_SP: f64 = 500.0;
 /// Header height.
 pub const HEADER_H: i32 = 40;
 

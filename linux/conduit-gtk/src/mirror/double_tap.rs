@@ -2,6 +2,9 @@
 //! switches only the panel, as vivo Office Kit does, instead of locking the phone (port of
 //! MirrorDoubleTap.swift and of DoubleTapTakeover in Helpers/DoubleTap.swift).
 //!
+//! On every phone [`FrontWatch`] tells when the home screen is in front: then the picture keeps the second
+//! click, and a lock from the glass is undone if the phone asks for no PIN. vivo's has a setting:
+//!
 //! The phone-side watcher owns vivo's setting: it switches it off, and back on when its connection ends
 //! for any reason (view closed, Conduit quit or crashed, link lost). The record here covers what the
 //! watcher cannot: it was killed, or the phone restarted. It is written before the phone is touched and
@@ -9,13 +12,15 @@
 //! choice. A setting the user keeps off is never touched.
 
 use super::controller::ms;
+use super::front::FrontWatch;
 use super::panel::Panel;
-use crate::embed::Session;
+use crate::embed::{PanelNews, Session};
 use crate::scrcpy_ui::Scrcpy;
 use crate::ui::Ctx;
 use conduit_adb::Serial;
 use conduit_mirror::VideoSource;
 use conduit_scrcpy::double_tap::{is_home, GlassEvent, Reading, Response};
+use conduit_scrcpy::front::{self, PhoneFront};
 use conduit_scrcpy::line_process::{self, LineProcess};
 use conduit_scrcpy::pcmode_session::LocalFuture;
 use conduit_scrcpy::phone;
@@ -28,7 +33,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 /// Between tries to start a watcher that failed or ended while the mirror runs.
-const RESTART_DELAYS: [Duration; 5] = [
+pub(super) const RESTART_DELAYS: [Duration; 5] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
     Duration::from_secs(5),
@@ -356,13 +361,24 @@ fn without(mut held: Vec<String>, serial_no: &str) -> Vec<String> {
     held
 }
 
-/// Connects [`Takeover`] to the full view, its double clicks and the panel.
+/// Says a few words to the user.
+type Say = Rc<dyn Fn(&str)>;
+
+/// Connects [`Takeover`] and [`FrontWatch`] to the full view, its double clicks and the panel.
 pub struct DoubleTap {
     me: Weak<DoubleTap>,
     panel: Rc<Panel>,
     session: Rc<Session>,
     phone: Rc<dyn Phone>,
     takeover: Rc<Takeover>,
+    front: Rc<FrontWatch>,
+    say: RefCell<Option<Say>>,
+    /// The long explanation is given once for each view.
+    explained_lock: Cell<bool>,
+    /// Said once for each view, and again after a click woke the phone.
+    told_pin: Cell<bool>,
+    /// Why the picture is black is said once for each view.
+    told_hidden: Cell<bool>,
     /// The phone of the running view.
     serial: RefCell<Option<Serial>>,
     /// One home screen check at a time: clicks during it belong to the same gesture.
@@ -378,6 +394,11 @@ impl DoubleTap {
         let d = Rc::new_cyclic(|me: &Weak<DoubleTap>| DoubleTap {
             me: me.clone(),
             takeover: Takeover::new(Rc::clone(&phone)),
+            front: FrontWatch::new(Rc::clone(&phone)),
+            say: RefCell::default(),
+            explained_lock: Cell::new(false),
+            told_pin: Cell::new(false),
+            told_hidden: Cell::new(false),
             panel,
             session,
             phone,
@@ -392,20 +413,100 @@ impl DoubleTap {
             }
         }));
         let weak = Rc::downgrade(&d);
+        d.front.connect_changed(move |now| {
+            if let Some(d) = weak.upgrade() {
+                d.shows_now(now);
+            }
+        });
+        let weak = Rc::downgrade(&d);
         d.panel.connect_changed(move || {
             if let Some(d) = weak.upgrade().filter(|d| !d.closing.get()) {
                 let serial = d.panel.full_view();
+                if serial.is_none() {
+                    d.explained_lock.set(false);
+                    d.told_pin.set(false);
+                    d.told_hidden.set(false);
+                }
                 *d.serial.borrow_mut() = serial.clone();
-                d.takeover.hold(serial);
+                d.takeover.hold(serial.clone());
+                d.front.follow(serial.filter(|_| d.shows_own_screen()));
             }
         });
         d
     }
 
-    /// The mirrored picture was double-clicked. A Flex Display mirror shows a screen of its own, never
-    /// the phone's home screen.
+    pub fn set_say(&self, f: impl Fn(&str) + 'static) {
+        *self.say.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// A Flex Display mirror shows a screen of its own, never the phone's home screen.
+    fn shows_own_screen(&self) -> bool {
+        self.session.options().is_some_and(|o| matches!(o.source, VideoSource::MainDisplay { .. }))
+    }
+
+    /// What the phone's own screen shows, for the picture. `None`: not known, so the phone gets every click.
+    pub fn front(&self) -> Option<PhoneFront> {
+        self.front.front().filter(|_| self.shows_own_screen())
+    }
+
+    fn tell(&self, text: &str) {
+        let say = self.say.borrow().clone();
+        if let Some(say) = say {
+            say(text);
+        }
+    }
+
+    fn shows_now(&self, now: Option<PhoneFront>) {
+        match now {
+            Some(PhoneFront::Asleep) => self.tell(front::ASLEEP),
+            Some(PhoneFront::LockedByHome) => self.undo_lock(),
+            // Somebody whose phone has a broken screen must learn what the black picture wants.
+            Some(PhoneFront::AsksForPin) if !self.told_pin.replace(true) => {
+                self.tell(front::PIN);
+                self.dismiss_lock_screen();
+            }
+            Some(PhoneFront::Hidden) if !self.told_hidden.replace(true) => self.tell(front::HIDDEN),
+            _ => {}
+        }
+    }
+
+    /// The launcher locked the phone although only its screen was meant to go dark.
+    fn undo_lock(&self) {
+        let Some(serial) = self.serial.borrow().clone() else { return };
+        let (weak, answer) = (self.me.clone(), self.phone.run(&serial, shell::undo_home_lock()));
+        glib::spawn_future_local(async move {
+            let answer = answer.await;
+            let Some(d) = weak.upgrade().filter(|d| d.serial.borrow().as_ref() == Some(&serial)) else { return };
+            if answer.is_some_and(|a| front::is_open_again(&a)) {
+                return d.handle(GlassEvent::HomeLockUndone);
+            }
+            d.tell(if d.explained_lock.replace(true) { front::LOCKED } else { front::LOCKED_AND_WHY });
+        });
+    }
+
+    /// A click on the picture woke the phone: its panel is lit, and the lock screen is in the way.
+    pub fn woke_phone(&self) {
+        self.told_pin.set(false);
+        self.lit_by_itself();
+        self.dismiss_lock_screen();
+    }
+
+    fn dismiss_lock_screen(&self) {
+        let Some(serial) = self.serial.borrow().clone() else { return };
+        let done = self.phone.run(&serial, shell::dismiss_lock_screen());
+        glib::spawn_future_local(async move { drop(done.await) });
+    }
+
+    /// Waking lights the panel without a word from scrcpy.
+    fn lit_by_itself(&self) {
+        if self.panel.is_off() {
+            self.panel.news(PanelNews::Switched { on: true });
+        }
+    }
+
+    /// The mirrored picture was double-clicked.
     pub fn double_clicked(&self) {
-        if self.session.options().is_some_and(|o| matches!(o.source, VideoSource::MainDisplay { .. })) {
+        if self.shows_own_screen() {
             self.handle(GlassEvent::MirrorDoubleClick);
         }
     }
@@ -433,18 +534,25 @@ impl DoubleTap {
         self.closing.set(true);
         let held = self.takeover.is_held();
         self.takeover.close_now();
+        self.front.follow(None);
         self.serial.borrow().clone().filter(|_| held)
+    }
+
+    /// The home screen no longer acts on a double-tap, or not on one in the mirror.
+    fn is_ready(&self) -> bool {
+        self.takeover.is_held() || self.front().is_some()
     }
 
     fn handle(&self, event: GlassEvent) {
         // A screen that was powered off before the mirror started comes back on the same way.
         let off_by_command = self.phone.off_by_command() && !self.panel.is_off();
-        if !self.takeover.is_held() || off_by_command {
+        if !self.is_ready() || off_by_command {
             return;
         }
         match event.response(self.panel.is_off()) {
             None => {}
             Some(Response::Darken) => self.panel.double_tapped(),
+            Some(Response::Light) if event == GlassEvent::HomeLockUndone => self.lit_by_itself(),
             Some(Response::Light) => drop(self.panel.request(false)),
             Some(Response::IfHome { turn_off }) => self.if_home(turn_off),
         }
@@ -461,7 +569,7 @@ impl DoubleTap {
             let Some(d) = weak.upgrade() else { return };
             d.checking.set(false);
             // The mirror may have ended, or the shortcut been faster, while the phone answered.
-            let same = d.takeover.is_held() && d.serial.borrow().as_ref() == Some(&serial);
+            let same = d.is_ready() && d.serial.borrow().as_ref() == Some(&serial);
             if same && answer.is_some_and(|a| is_home(&a)) && d.panel.is_off() != turn_off {
                 d.panel.request(turn_off);
             }

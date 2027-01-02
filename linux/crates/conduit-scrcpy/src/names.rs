@@ -28,8 +28,8 @@ pub fn is_valid_package(name: &str) -> bool {
     segments.len() >= 2 && segments.iter().all(|s| is_identifier(s))
 }
 
-/// `pkg/fully.qualified.Class` or the short form `pkg/.Class`. No `$`: the device shell would
-/// expand it, so inner-class activities are rejected.
+/// `pkg/fully.qualified.Class` or the short form `pkg/.Class`, also of an inner class
+/// (`Settings$WifiSettingsActivity`): `ShellCommand` quotes that, or the phone's shell would expand it.
 pub fn is_valid_component(component: &str) -> bool {
     if component.len() > MAX_COMPONENT_BYTES {
         return false;
@@ -39,7 +39,7 @@ pub fn is_valid_component(component: &str) -> bool {
         return false;
     }
     let cls = parts[1].strip_prefix('.').unwrap_or(parts[1]);
-    !cls.is_empty() && cls.split('.').all(is_identifier)
+    !cls.is_empty() && cls.split(['.', '$']).all(is_identifier)
 }
 
 /// The package part of a valid component.
@@ -94,7 +94,10 @@ mod tests {
         assert!(is_valid_component("com.a.b/com.a.b.Main"));
         assert!(!is_valid_component("com.a.b/"));
         assert!(!is_valid_component("com.a.b/."));
-        assert!(!is_valid_component("com.a.b/.Outer$Inner"));
+        assert!(is_valid_component("com.a.b/.Outer$Inner"));
+        for bad in ["com.a.b/.Outer$", "com.a.b/$Inner", "com.a.b/.A$$B", "com.a$b.c/.A", "com.a.b/.A$(reboot)", "com.a.b/.A${IFS}"] {
+            assert!(!is_valid_component(bad), "{bad}");
+        }
         assert!(!is_valid_component("com.a.b/.A/.B"));
         assert!(!is_valid_component("bad/.A"));
         assert_eq!(package_of_component("com.a.b/.Main"), Some("com.a.b"));

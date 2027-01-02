@@ -37,6 +37,8 @@ final class PhoneQuickActions {
         mirrorPanel = MirrorPanelController(scrcpy: environment.scrcpy)
         doubleTap = MirrorDoubleTap(scrcpy: environment.scrcpy, panel: mirrorPanel)
         mirrorPanel.announce = { [weak self] in self?.announce($0) }
+        doubleTap.isScreenBroken = { [weak environment] in environment?.isScreenBroken ?? false }
+        doubleTap.say = { [weak self] in self?.toast.show(icon: "mobile_off", title: $0, detail: $1, seconds: 8) }
     }
 
     private var serial: String? { AdbTarget.shared.streamingSerial }
@@ -73,7 +75,7 @@ final class PhoneQuickActions {
             let png = await PhoneTaskClient.capturePNG(serial: serial, display: display, maxBytes: Self.maxScreenshotBytes)
             guard let self else { return }
             self.screenshotInFlight = false
-            if let png, clipboard.copyImageToPasteboard(mime: "image/png", bytes: png) {
+            if let png, await clipboard.copyImageToPasteboard(png) {
                 if let size = PngProbe.dimensions(of: png) {
                     self.environment.activity.record(.screenCopy(width: size.width, height: size.height, bytes: png.count))
                 }
@@ -214,7 +216,7 @@ final class PhoneQuickActions {
 
     func showUnreachable() {
         toast.show(icon: "link_off", title: "Phone not reachable",
-                   detail: "Connect it over USB or arm Wireless scrcpy first.")
+                   detail: "Plug in the cable, or turn on Screen over Wi-Fi in Settings.")
     }
 
     /// Runs `op` after every earlier command; its message (if any) or the failure shows in the toast.
@@ -248,12 +250,29 @@ final class PhoneQuickActions {
 final class ShortcutToast {
     private var panel: HandoffToastPanel?
 
-    func show(icon: String, title: String, detail: String = "") {
+    func show(icon: String, title: String, detail: String = "", seconds: Double = 3) {
         // Reused; it hides itself when dismissed (R-39).
         let panel = self.panel ?? HandoffToastPanel(icon: icon, title: title, detail: detail)
         self.panel = panel
         panel.setButtons([])
         panel.setContent(icon: icon, title: title, detail: detail)
-        panel.show(autoDismiss: 3)
+        panel.show(autoDismiss: seconds)
     }
+
+    /// Stays for a minute, or until it is answered or closed.
+    func ask(icon: String, title: String, detail: String, button: String, action: @escaping () -> Void) {
+        let panel = HandoffToastPanel(icon: icon, title: title, detail: detail)
+        question?.dismiss()
+        question = panel
+        panel.setButtons([
+            .init(title: button, style: .primary) { [weak panel] in
+                panel?.dismiss()
+                action()
+            },
+            .init(title: "Cancel", style: .tonal) { [weak panel] in panel?.dismiss() },
+        ])
+        panel.show(autoDismiss: 60)
+    }
+
+    private var question: HandoffToastPanel?
 }

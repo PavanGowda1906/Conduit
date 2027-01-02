@@ -4,7 +4,7 @@ import Testing
 
 /// A phone in memory.
 private final class FakePhone: PhoneFileStore, @unchecked Sendable {
-    enum Problem: Error { case conflict, gone, full, offline }
+    enum Problem: Error { case conflict, gone, full, offline, refused }
 
     private let lock = NSLock()
     private var files: [String: Data] = [:]
@@ -12,9 +12,20 @@ private final class FakePhone: PhoneFileStore, @unchecked Sendable {
     /// Every call fails from now on.
     var isOffline = false
     var isFull = false
+    /// Another phone is in use now.
+    var isGone = false
     /// Runs before each file is copied.
     var onCopy: (@Sendable () async -> Void)?
+    /// Runs whenever a batch looks whether the phone is back.
+    var onLook: (@Sendable () -> Void)?
+    /// Files and folders this phone will not take or give.
+    var refused: Set<String> = []
+    /// The next file arrives, but the link breaks before the phone can say so.
+    var losesAnswer = false
     private(set) var calls = 0
+    /// What the list of transfers was told.
+    let told = Texts()
+    var linkWaits = LinkWaits(pause: .milliseconds(1), limit: .seconds(30))
 
     init(_ seed: [String: String] = [:]) {
         for (path, text) in seed { put(path, text) }
@@ -55,6 +66,7 @@ private final class FakePhone: PhoneFileStore, @unchecked Sendable {
 
     func makeFolder(_ path: String) async throws {
         try check()
+        if refused.contains(path) { throw Problem.refused }
         guard lock.withLock({ folders.insert(path).inserted }) else { throw Problem.conflict }
     }
 
@@ -62,11 +74,22 @@ private final class FakePhone: PhoneFileStore, @unchecked Sendable {
         await onCopy?()
         try check()
         if isFull { throw Problem.full }
+        if refused.contains(remote) { throw Problem.refused }
         let data = try Data(contentsOf: local)
         try lock.withLock {
             if files[remote] != nil, !overwrite { throw Problem.conflict }
             files[remote] = data
         }
+        if losesAnswer {
+            losesAnswer = false
+            throw Problem.offline
+        }
+    }
+
+    func size(of path: String) async throws -> UInt64 {
+        try check()
+        guard let data = lock.withLock({ files[path] }) else { throw Problem.gone }
+        return UInt64(data.count)
     }
 
     func download(_ remote: String, to local: URL) async throws {
@@ -96,14 +119,38 @@ private final class FakePhone: PhoneFileStore, @unchecked Sendable {
 
     func isConflict(_ error: Error) -> Bool { error as? Problem == .conflict }
 
+    func waits(_ file: CopiedFile) { told.add("\(file.name) \(file.toPhone ? "to phone" : "to Mac") waits") }
+    func settled(_ file: CopiedFile, arrived: Bool) { told.add("\(file.name) \(arrived ? "arrived" : "failed")") }
+
+    func linkState() async -> LinkState {
+        onLook?()
+        return isGone ? .gone : isOffline ? .away : .up
+    }
+
+    func fault(_ error: Error) -> CopyFault {
+        switch error as? Problem {
+        case .offline: return .link
+        case .full: return .full
+        default: return .file
+        }
+    }
+
     func explain(_ error: Error) -> String {
         switch error as? Problem {
         case .conflict: return "A file or folder with that name already exists"
         case .gone: return "File or folder not found"
         case .full: return "Not enough free space"
+        case .refused: return "The phone refused it"
         default: return "Phone not connected"
         }
     }
+}
+
+private final class Texts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    var all: [String] { lock.withLock { list } }
+    func add(_ text: String) { lock.withLock { list.append(text) } }
 }
 
 private func scratch() throws -> URL {
@@ -161,9 +208,12 @@ private func write(_ text: String, to url: URL) throws {
         let progress = BatchProgress()
         let saved = Destinations()
         let items = [TestFile("gone.txt", path: "/Download/gone.txt"), phone.item("/Download/a.txt"), phone.item("/Download/trip")]
+        let places = Texts()
         let o = try #require(await PhoneFileCopier.download(items, into: down, from: phone, destinations: held, progress: progress) {
             _ = saved.reserve(in: down, name: $0.lastPathComponent)
+            places.add("\(progress.state.place?.lastPathComponent ?? "-") \(progress.state.isInFolder)")
         })
+        #expect(places.all == ["a (2).txt false", "trip true", "trip true", "trip true"], "a file by its name here, the rest by their folder")
         #expect(o.failed == 1 && o.error == "File or folder not found", "the missing file is reported")
         #expect(o.done == 4)
         #expect(o.saved.map(\.lastPathComponent) == ["a (2).txt", "trip"])
@@ -197,6 +247,173 @@ private func write(_ text: String, to url: URL) throws {
                                                           onConflict: .skip, progress: BatchProgress()))
         #expect(phone.calls == PhoneFileCopier.maxFailures)
         #expect(o.text("uploaded") == "10 files not uploaded: Not enough free space")
+    }
+
+    /// Uploads `count` small files to `phone`'s first folder.
+    private func upload(_ count: Int, to phone: FakePhone, progress: BatchProgress = BatchProgress()) async throws -> BatchOutcome? {
+        let local = try scratch()
+        defer { try? FileManager.default.removeItem(at: local) }
+        let urls = (0..<count).map { local.appendingPathComponent("\($0).txt") }
+        for url in urls { try write("x", to: url) }
+        return await PhoneFileCopier.upload(PhoneFileCopier.sources(urls), into: "/", of: phone, taken: [],
+                                            onConflict: .skip, progress: progress)
+    }
+
+    @Test func aBatchWaitsForALostPhoneAndGoesOn() async throws {
+        let phone = FakePhone()
+        let progress = BatchProgress()
+        let texts = Texts()
+        phone.onCopy = { [unowned phone] in if progress.state.done == 3, texts.all.isEmpty { phone.isOffline = true } }
+        phone.onLook = { [unowned phone] in
+            texts.add(progress.state.detail(doneBytes: nil, totalBytes: nil))
+            if texts.all.count == 4 { phone.isOffline = false }
+        }
+        let o = try #require(try await upload(10, to: phone, progress: progress))
+        #expect(o.text("uploaded") == "10 files uploaded")
+        #expect((0..<10).allSatisfy { phone.text("/\($0).txt") == "x" })
+        #expect(texts.all == Array(repeating: "Waiting for the phone…", count: 4))
+        #expect(progress.state.detail(doneBytes: nil, totalBytes: nil) == "10 of 10 files")
+        #expect(phone.calls == 11, "only the file it was at is repeated")
+        #expect(phone.told.all == ["3.txt to phone waits", "3.txt arrived"], "and only its row waited")
+    }
+
+    @Test func filesThatFailByThemselvesNeverEndTheBatch() async throws {
+        let phone = FakePhone()
+        phone.refused = ["/0.txt", "/1.txt", "/2.txt", "/3.txt"]
+        let o = try #require(try await upload(10, to: phone))
+        #expect(o.done == 6 && o.failed == 4 && phone.calls == 10)
+    }
+
+    @Test func aRefusedFolderKeepsOnlyItsOwnFilesBack() async throws {
+        let phone = FakePhone()
+        phone.refused = ["/trip/a"]
+        let local = try scratch()
+        defer { try? FileManager.default.removeItem(at: local) }
+        for path in ["a/1.txt", "a/deep/2.txt", "ab/3.txt", "4.txt"] { try write("x", to: local.appendingPathComponent("trip/" + path)) }
+        let o = await PhoneFileCopier.upload(PhoneFileCopier.sources([local.appendingPathComponent("trip")]), into: "/", of: phone,
+                                             taken: [], onConflict: .skip, progress: BatchProgress())
+        #expect(o?.done == 2 && o?.failed == 2)
+        #expect(phone.text("/trip/ab/3.txt") == "x" && phone.text("/trip/4.txt") == "x" && !phone.hasFolder("/trip/a/deep"))
+    }
+
+    @Test func aPhoneThatStaysAwayEndsTheBatchOnce() async throws {
+        let phone = FakePhone()
+        phone.isOffline = true
+        phone.linkWaits = LinkWaits(pause: .milliseconds(1), limit: .milliseconds(20))
+        let progress = BatchProgress()
+        let o = try #require(try await upload(10, to: phone, progress: progress))
+        #expect(o.text("uploaded") == "10 files not uploaded: Phone not connected")
+        #expect(phone.calls == 1)
+        #expect(phone.told.all == ["0.txt to phone waits", "0.txt failed"])
+        // The next part of the same job asks once and does not wait again.
+        let looks = Texts()
+        phone.onLook = { looks.add("look") }
+        _ = try await upload(10, to: phone, progress: progress)
+        #expect(phone.calls == 2 && looks.all.isEmpty && phone.told.all.count == 2)
+        // The phone is back: everything goes on, and the next loss is waited for.
+        phone.isOffline = false
+        #expect(try await upload(2, to: phone, progress: progress)?.done == 2)
+        #expect(!progress.state.gaveUp)
+    }
+
+    @Test func anotherPhoneIsNotWaitedFor() async throws {
+        let phone = FakePhone()
+        (phone.isOffline, phone.isGone) = (true, true)
+        let o = try #require(try await upload(5, to: phone))
+        #expect(o.failed == 5 && phone.calls == 1)
+    }
+
+    @Test func aLinkThatBreaksOnEveryTryIsGivenUp() async throws {
+        let phone = FakePhone()
+        // It says it is up each time.
+        phone.isOffline = true
+        phone.onLook = { [unowned phone] in phone.isOffline = false }
+        phone.onCopy = { [unowned phone] in phone.isOffline = true }
+        let o = try #require(try await upload(10, to: phone))
+        #expect(o.failed == 10)
+        #expect(phone.calls == PhoneFileCopier.maxFailures * PhoneFileCopier.maxTries)
+    }
+
+    @Test func cancelEndsTheWait() async throws {
+        let phone = FakePhone()
+        phone.isOffline = true
+        phone.linkWaits = LinkWaits(pause: .seconds(60), limit: .seconds(60))
+        let progress = BatchProgress()
+        let task = Task { try await upload(3, to: phone, progress: progress) }
+        let start = ContinuousClock.now
+        while !progress.state.isWaiting, ContinuousClock.now - start < .seconds(10) { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(progress.state.isWaiting)
+        task.cancel()
+        #expect(try await task.value == nil)
+        #expect(ContinuousClock.now - start < .seconds(30))
+        #expect(!progress.state.isWaiting && phone.calls == 1)
+        #expect(phone.told.all == ["0.txt to phone waits", "0.txt failed"], "a row doesn't wait for ever")
+    }
+
+    @Test func aFileThatArrivedAlthoughTheAnswerWasLostCounts() async throws {
+        let phone = FakePhone()
+        phone.losesAnswer = true
+        #expect(try await upload(2, to: phone)?.text("uploaded") == "2 files uploaded")
+        // Somebody else's file took the name meanwhile: it stays, and this one is reported.
+        let other = FakePhone()
+        other.isOffline = true
+        other.onLook = { [unowned other] in
+            other.put("/0.txt", "theirs")
+            other.isOffline = false
+        }
+        let o = try await upload(2, to: other)
+        #expect(o?.done == 1 && o?.error == "A file or folder with that name already exists")
+        #expect(other.text("/0.txt") == "theirs")
+    }
+
+    @Test func aFolderDownloadOutlivesALostLink() async throws {
+        let phone = FakePhone(["/trip/a.txt": "1", "/trip/b.txt": "2", "/trip/c.txt": "3"])
+        let down = try scratch()
+        defer { try? FileManager.default.removeItem(at: down) }
+        phone.isOffline = true
+        phone.onLook = { [unowned phone] in phone.isOffline = false }
+        let o = await PhoneFileCopier.download([phone.item("/trip")], into: down, from: phone, destinations: Destinations(),
+                                               progress: BatchProgress())
+        #expect(o?.done == 3 && o?.failed == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: down.path) == ["trip"])
+    }
+
+    @Test func aShareGoesOnAfterABadFileAndALostLink() async throws {
+        let phone = FakePhone(["/s/0": "a", "/s/2": "c", "/s/3": "d"])
+        let down = try scratch()
+        defer { try? FileManager.default.removeItem(at: down) }
+        try write("mine", to: down.appendingPathComponent("p.jpg"))
+        let copies = Texts()
+        phone.onCopy = { [unowned phone] in
+            copies.add("copy")
+            if copies.all.count == 3 { phone.isOffline = true }
+        }
+        phone.onLook = { [unowned phone] in phone.isOffline = false }
+        let held = Destinations()
+        let progress = BatchProgress()
+        let o = await PhoneFileCopier.receive(["p.jpg", "gone.jpg", "p.jpg", "q.jpg"], into: down, over: phone, destinations: held,
+                                              progress: progress) {
+            try await phone.download("/s/\($0)", to: $1)
+        }
+        #expect(progress.state.total == 4 && progress.state.done == 4)
+        #expect(progress.state.current == "q.jpg", "the name it has on this Mac")
+        #expect(progress.state.place?.lastPathComponent == "q.jpg")
+        #expect(o.saved.map(\.lastPathComponent) == ["p (2).jpg", "p (3).jpg", "q.jpg"], "one name twice, and none replaced")
+        #expect(o.failed == 1 && o.error == "File or folder not found")
+        #expect(copies.all.count == 5 && held.isEmpty)
+        #expect(try String(contentsOf: down.appendingPathComponent("p.jpg"), encoding: .utf8) == "mine")
+    }
+
+    @Test func aShareFromAPhoneThatStaysAwaySaysHowManyCame() async throws {
+        let phone = FakePhone(["/s/0": "a", "/s/1": "b", "/s/2": "c"])
+        let down = try scratch()
+        defer { try? FileManager.default.removeItem(at: down) }
+        phone.linkWaits = LinkWaits(pause: .milliseconds(1), limit: .milliseconds(20))
+        phone.onCopy = { [unowned phone] in if phone.calls == 1 { phone.isOffline = true } }
+        let o = await PhoneFileCopier.receive(["0", "1", "2"], into: down, over: phone, destinations: Destinations()) {
+            try await phone.download("/s/\($0)", to: $1)
+        }
+        #expect(o.saved.count == 1 && o.failed == 2 && o.error == "Phone not connected")
     }
 
     @Test func cancelStopsBeforeTheNextFile() async throws {
@@ -316,6 +533,29 @@ private func write(_ text: String, to url: URL) throws {
         #expect(refused != nil && phone.calls == 0)
         let done = await PhoneFileCopier.delete([phone.item("/a.txt"), phone.item("/trip")], on: phone)
         #expect(done == nil && phone.text("/a.txt") == nil && phone.text("/trip/b.txt") == nil)
+    }
+
+    @Test func otherAppsAreToldTheFileOrItsFolder() {
+        let film = URL(fileURLWithPath: "/d/film.mp4"), trip = URL(fileURLWithPath: "/d/trip"), own = URL(fileURLWithPath: "/d/Conduit")
+        var s = BatchProgress.State(total: 3, done: 1, current: "film.mp4")
+        #expect(s.part(folder: nil, doneBytes: 5, totalBytes: 10) == nil, "no place yet")
+        s.place = film
+        #expect(s.part(folder: nil, doneBytes: 5, totalBytes: 10) == CopyPart(place: film, done: 5, total: 10, isBytes: true))
+        #expect(s.part(folder: nil, doneBytes: 10, totalBytes: 10)?.done == 9, "never complete before it has its name")
+        #expect(s.part(folder: nil, doneBytes: nil, totalBytes: nil) == nil)
+        #expect(s.part(folder: nil, doneBytes: 0, totalBytes: 0) == nil)
+        // How much is in a folder is not known: files are counted.
+        #expect(s.part(folder: own, doneBytes: 5, totalBytes: 10) == CopyPart(place: own, done: 500, total: 1000, isBytes: false))
+        s.place = trip
+        s.isInFolder = true
+        #expect(s.part(folder: nil, doneBytes: nil, totalBytes: nil) == CopyPart(place: trip, done: 333, total: 1000, isBytes: false))
+        s.done = 3
+        #expect(s.part(folder: nil, doneBytes: nil, totalBytes: nil)?.done == 999)
+        // One file is told in bytes, also when it is the only one in its folder.
+        s.total = 1
+        s.done = 0
+        #expect(s.part(folder: own, doneBytes: 5, totalBytes: 10) == CopyPart(place: own, done: 5, total: 10, isBytes: true))
+        #expect(s.part(folder: own, doneBytes: nil, totalBytes: nil) == nil)
     }
 
     @Test func progressReadsPlainly() {

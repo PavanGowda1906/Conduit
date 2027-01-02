@@ -30,8 +30,8 @@ import Testing
         #expect(h.graceDeadline == at(NotificationFeedHealth.grace))
         #expect(!h.isLive(at: at(NotificationFeedHealth.grace)))
         let banner = h.banner(at: at(30), time: { _ in "11:47 PM" })
-        #expect(banner == "Not live: the phone is disconnected. Showing notifications as of 11:47 PM.")
-        #expect(h.statusLine(at: at(30)) == "Phone notifications: not live (phone disconnected)")
+        #expect(banner == "The phone isn't connected. These are from 11:47 PM.")
+        #expect(h.statusLine(at: at(30)) == "The phone isn't connected")
         h.didSync(listenerBound: true, at: at(40))
         #expect(h.isLive(at: at(40)))
     }
@@ -43,7 +43,7 @@ import Testing
         h.markStale(.syncFailed, at: at(20))
         #expect(h.staleSince == t0)
         #expect(h.reason == .syncFailed)
-        #expect(h.statusLine(at: at(21)) == "Phone notifications: not live (retrying)")
+        #expect(h.statusLine(at: at(21)) == "The phone's notifications can't be read. Trying again")
     }
 
     /// An unbound listener's list is not authoritative: it marks stale instead of going live.
@@ -52,7 +52,7 @@ import Testing
         h.didSync(listenerBound: false, at: t0)
         #expect(h.reason == .listenerOff)
         #expect(!h.isLive(at: at(10)))
-        #expect(h.banner(at: at(10), time: { _ in "9:00" })?.hasPrefix("Not live: Conduit's notification access") == true)
+        #expect(h.banner(at: at(10), time: { _ in "9:00" })?.hasPrefix("The phone's notifications don't arrive") == true)
     }
 
     struct Row { let key: String; let time: Int64; let quiet: Bool }

@@ -107,8 +107,6 @@ impl Card {
         root.add_css_class("sc-card");
         root.set_visible(false);
         root.set_accessible_role(gtk::AccessibleRole::Group);
-        set_accessible_label(&root, "Screenshot from phone", false);
-
         let (badge, _) = pixel::circle("screenshot", 24, 14, true);
         badge.add_css_class("px-lit");
         let name = name_label("", &["sc-name", "cg-ink"]);
@@ -127,11 +125,14 @@ impl Card {
         picture.add_css_class("sc-picture");
         picture.set_can_shrink(true);
         picture.set_overflow(gtk::Overflow::Hidden);
-        picture.set_alternative_text(Some("Screenshot preview"));
+        picture.set_alternative_text(Some("Preview"));
         // A tall screenshot would ask for more than its place.
         let frame = adw::Clamp::builder().orientation(gtk::Orientation::Vertical).child(&picture).build();
         root.append(&frame);
         let size = text("", &["sc-small", "cg-numeric", "cg-ink-muted"]);
+        size.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        size.set_max_width_chars(1);
+        size.set_hexpand(true);
         root.append(&size);
 
         let copy = PillButton::new("", "Copy", Role::Primary).button;
@@ -249,8 +250,10 @@ impl Card {
     }
 
     fn show(self: &Rc<Self>, shot: ScreenshotInfo, picture: &gdk::Texture) {
-        self.name.set_text(&shot.name);
-        self.size.set_text(&format!("{} × {}", shot.width, shot.height));
+        let title = crate::features::policy::new_picture(&shot.vfs_path);
+        self.name.set_text(title);
+        set_accessible_label(&self.root, title, false);
+        self.size.set_text(&format!("{} · {} × {}", shot.name, shot.width, shot.height));
         self.picture.set_paintable(Some(picture));
         let h = (self.overlay.height() - OTHERS_H).clamp(80, PICTURE_H);
         self.picture.set_size_request(-1, h);
@@ -342,7 +345,7 @@ fn samples(card: &Rc<Card>) {
         let Some(c) = me.upgrade() else { return };
         let shot = ScreenshotInfo {
             media_id: 0,
-            vfs_path: String::new(),
+            vfs_path: "/Pictures/Screenshots/Sample_screenshot_20261225_101500.png".into(),
             name: "Sample_screenshot_20261225_101500.png".into(),
             mime: "image/png".into(),
             size_bytes: 1_800_000,

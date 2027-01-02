@@ -5,6 +5,8 @@ import android.content.Context
 import android.database.ContentObserver
 import android.database.Cursor
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,6 +15,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -25,8 +28,11 @@ interface ScreenshotWatchPlatform {
     /** Max existing `_ID` plus the wall clock instant at which watching started. */
     fun captureBaseline(): ScreenshotBaseline
 
-    /** Finalized images indexed after the baseline id, ordered by `_ID`. */
+    /** Images indexed after the baseline id, ordered by `_ID`; one still being saved is marked `isPending`. */
     fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate>
+
+    /** The images with these ids as they are now, ordered by `_ID`; one that is gone is left out. */
+    fun lookAgain(mediaIds: Collection<Long>): List<ScreenshotCandidate>
 
     /** Scaled JPEG preview (long edge <= [HandoffCodec.PREVIEW_MAX_EDGE], <= 64 KiB). */
     fun preview(candidate: ScreenshotCandidate): ByteArray?
@@ -66,6 +72,13 @@ class ScreenshotObserverBridge(
     private var registration: AutoCloseable? = null
     private var owner: Any? = null
     private var baseline: ScreenshotBaseline? = null
+
+    /**
+     * Pictures a scan went past before they were ready: still being saved, or without a preview yet. They are
+     * asked for by id, so the scan floor moves on without them. The value is the row as it was last seen. A new
+     * map per watch; only the scan thread changes it.
+     */
+    private var unfinished = LinkedHashMap<Long, ScreenshotCandidate>()
     private var scanQueued = false
 
     @Volatile
@@ -135,6 +148,7 @@ class ScreenshotObserverBridge(
         registration = null
         owner = null
         baseline = null
+        unfinished = LinkedHashMap()
         scanQueued = false
         deduplicator.clear()
         return reg
@@ -158,12 +172,17 @@ class ScreenshotObserverBridge(
     private fun scan() {
         val baseline: ScreenshotBaseline
         val owner: Any
+        val unfinished: LinkedHashMap<Long, ScreenshotCandidate>
         synchronized(lock) {
             baseline = this.baseline ?: return
             owner = this.owner ?: return
+            unfinished = this.unfinished
         }
         val candidates = try {
-            platform.newCandidates(baseline)
+            val again = if (unfinished.isEmpty()) emptyList() else platform.lookAgain(unfinished.keys.toList())
+            // Deleted before it was finished.
+            unfinished.keys.retainAll(again.mapTo(HashSet()) { it.mediaId })
+            again + platform.newCandidates(baseline)
         } catch (_: SecurityException) {
             return
         } catch (_: RuntimeException) {
@@ -172,8 +191,20 @@ class ScreenshotObserverBridge(
         var newestId = baseline.maxMediaId
         for (candidate in candidates) {
             newestId = maxOf(newestId, candidate.mediaId)
-            if (!ScreenshotClassifier.isHandoffImage(candidate.relativePath, candidate.isPending)) continue
-            if (!ScreenshotClassifier.isNewerThanBaseline(candidate.mediaId, candidate.takenMs, baseline)) continue
+            val before = unfinished.remove(candidate.mediaId)
+            if (!ScreenshotClassifier.isHandoffImage(candidate.relativePath, isPending = false)) continue
+            // The id of one seen before was checked then; the floor has passed it since.
+            val from = if (before == null) baseline else baseline.copy(maxMediaId = 0)
+            if (candidate.isPending) {
+                if (candidate.mediaId > from.maxMediaId) unfinished[candidate.mediaId] = candidate
+                continue
+            }
+            if (!ScreenshotClassifier.isNewerThanBaseline(candidate.mediaId, candidate.takenMs, from)) continue
+            // Nothing happened to it since its preview failed.
+            if (candidate == before) {
+                unfinished[candidate.mediaId] = candidate
+                continue
+            }
             val vfsPath = candidate.vfsPath ?: continue
             if (!HandoffCodec.isHandoffImagePath(vfsPath)) continue
             try {
@@ -189,15 +220,18 @@ class ScreenshotObserverBridge(
                 null
             } catch (_: RuntimeException) {
                 null
-            } ?: continue
+            }
+            if (preview == null) {
+                unfinished[candidate.mediaId] = candidate
+                continue
+            }
             if (!HandoffCodec.isJpeg(preview) || preview.size > HandoffCodec.MAX_PREVIEW_JPEG_BYTES) continue
             // A stale scan that outlived its watcher must not consume ids in the new dedupe set.
             val stillWatching = synchronized(lock) {
                 !closed && this.owner === owner && this.baseline === baseline
             }
             if (!stillWatching) return
-            // Consume an id only once its preview is ready; the scan floor advances regardless, so
-            // an undecodable row is not retried forever.
+            // Consume an id only once its preview is ready.
             if (!deduplicator.firstSighting(candidate.mediaId)) continue
             val event = ScreenshotEvent(
                 mediaId = candidate.mediaId,
@@ -216,6 +250,9 @@ class ScreenshotObserverBridge(
                 // A closed session must never break the observer.
             }
         }
+        // Some phones leave entries behind that never get finished: only the newest few are kept.
+        while (unfinished.size > MAX_UNFINISHED) unfinished.remove(unfinished.keys.first())
+        if (newestId == baseline.maxMediaId) return
         // Move the query floor past everything this scan saw, even filtered rows. Dedupe is
         // bounded, so without this an evicted id would be emitted again on a later callback.
         synchronized(lock) {
@@ -223,6 +260,12 @@ class ScreenshotObserverBridge(
                 this.baseline = baseline.copy(maxMediaId = newestId)
             }
         }
+        // A scan reads a limited number of rows: look for more until there is nothing new.
+        scheduleScan()
+    }
+
+    private companion object {
+        const val MAX_UNFINISHED = 32
     }
 }
 
@@ -265,40 +308,45 @@ class AndroidScreenshotWatchPlatform(
         return ScreenshotBaseline(maxId, now)
     }
 
-    override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> {
-        val selection = "${MediaStore.MediaColumns._ID} > ? AND ${MediaStore.Images.Media.IS_PENDING} = 0"
-        val args = arrayOf(baseline.maxMediaId.toString())
+    override fun newCandidates(baseline: ScreenshotBaseline): List<ScreenshotCandidate> =
+        query("${MediaStore.MediaColumns._ID} > ?", arrayOf(baseline.maxMediaId.toString()))
+
+    override fun lookAgain(mediaIds: Collection<Long>): List<ScreenshotCandidate> =
+        query("${MediaStore.MediaColumns._ID} IN (${mediaIds.joinToString { "?" }})", mediaIds.map(Long::toString).toTypedArray())
+
+    private fun query(selection: String, args: Array<String>): List<ScreenshotCandidate> {
+        // Android 9 has neither column: a file shows up there once it is written, and its folder is in DATA.
+        val hasPending = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val sort = "${MediaStore.MediaColumns._ID} ASC"
         @Suppress("DEPRECATION") // DATA is needed to map MediaStore rows onto VFS paths.
-        val projection = arrayOf(
+        val projection = listOfNotNull(
             MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.RELATIVE_PATH.takeIf { hasPending },
             MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
+            MediaStore.Images.Media.ORIENTATION,
             MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.MediaColumns.DATE_ADDED,
             MediaStore.MediaColumns.DATA,
-            MediaStore.Images.Media.IS_PENDING,
-        )
+            MediaStore.Images.Media.IS_PENDING.takeIf { hasPending },
+        ).toTypedArray()
+        val images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val extras = Bundle().apply {
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
                 putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
                 putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sort)
                 putInt(ContentResolver.QUERY_ARG_LIMIT, MAX_NEW_ROWS)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
             }
-            resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, extras, null)
+            resolver.query(images, projection, extras, null)
         } else {
-            resolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                args,
-                "$sort LIMIT $MAX_NEW_ROWS",
-            )
+            @Suppress("DEPRECATION") // Android 10's way to include them.
+            val uri = if (hasPending) MediaStore.setIncludePending(images) else images
+            resolver.query(uri, projection, selection, args, "$sort LIMIT $MAX_NEW_ROWS")
         }
         return cursor?.use { readRows(it) } ?: emptyList()
     }
@@ -306,34 +354,36 @@ class AndroidScreenshotWatchPlatform(
     @Suppress("DEPRECATION")
     private fun readRows(cursor: Cursor): List<ScreenshotCandidate> {
         val id = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-        val relative = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
+        val relative = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) // -1: not on this Android
         val name = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
         val mime = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
         val size = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
         val width = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
         val height = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
+        val orientation = cursor.getColumnIndex(MediaStore.Images.Media.ORIENTATION)
         val taken = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
         val added = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
         val data = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATA)
-        val pending = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.IS_PENDING)
+        val pending = cursor.getColumnIndex(MediaStore.Images.Media.IS_PENDING)
         val rows = ArrayList<ScreenshotCandidate>()
         while (cursor.moveToNext()) {
             val absolute = cursor.getString(data)
             val displayName = cursor.getString(name) ?: absolute?.let { File(it).name } ?: continue
             val vfsFromData = absolute?.let { jail.virtualOf(File(it)) }
-            val relativePath = cursor.getString(relative)
+            val relativePath = relative.takeIf { it >= 0 }?.let(cursor::getString)
                 ?: vfsFromData?.substringBeforeLast('/', "")?.trimStart('/')
             val vfsPath = vfsFromData
                 ?: relativePath?.let { ScreenshotClassifier.canonicalVirtualPath(it, displayName) }
                 ?: continue
-            val mimeType = normalizedMime(cursor.getString(mime), displayName)
-            var imageWidth = cursor.getInt(width)
-            var imageHeight = cursor.getInt(height)
-            if ((imageWidth <= 0 || imageHeight <= 0) && absolute != null) {
-                val bounds = boundsOf(absolute)
+            val mimeType = ScreenshotClassifier.mimeForTheComputer(cursor.getString(mime), displayName)
+            val degrees = if (orientation >= 0) cursor.getInt(orientation) else 0
+            var (seenWidth, seenHeight) = ScreenshotClassifier.sizeAsSeen(cursor.getInt(width), cursor.getInt(height), degrees)
+            val isPending = pending >= 0 && cursor.getInt(pending) != 0
+            if ((seenWidth <= 0 || seenHeight <= 0) && absolute != null && !isPending) {
+                val bounds = sizeInFile(absolute)
                 if (bounds != null) {
-                    imageWidth = bounds.first
-                    imageHeight = bounds.second
+                    seenWidth = bounds.first
+                    seenHeight = bounds.second
                 }
             }
             val takenMs = cursor.getLong(taken).takeIf { it > 0 }
@@ -348,25 +398,27 @@ class AndroidScreenshotWatchPlatform(
                 name = displayName,
                 mime = mimeType,
                 sizeBytes = bytes,
-                width = imageWidth,
-                height = imageHeight,
+                width = seenWidth,
+                height = seenHeight,
                 takenMs = takenMs,
-                isPending = cursor.getInt(pending) != 0,
+                isPending = isPending,
             )
         }
         return rows
     }
 
-    private fun normalizedMime(mime: String?, name: String): String = when {
-        mime == "image/jpeg" || mime == "image/png" -> mime
-        name.endsWith(".jpg", ignoreCase = true) || name.endsWith(".jpeg", ignoreCase = true) -> "image/jpeg"
-        else -> "image/png"
-    }
-
-    private fun boundsOf(path: String): Pair<Int, Int>? {
+    /** For a row Android has not filled in yet. */
+    private fun sizeInFile(path: String): Pair<Int, Int>? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, options)
-        return if (options.outWidth > 0 && options.outHeight > 0) options.outWidth to options.outHeight else null
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
+        val turn = try {
+            ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } catch (_: IOException) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
+        val lies = turn in ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
+        return ScreenshotClassifier.sizeAsSeen(options.outWidth, options.outHeight, if (lies) 90 else 0)
     }
 
     override fun preview(candidate: ScreenshotCandidate): ByteArray? {
@@ -380,18 +432,19 @@ class AndroidScreenshotWatchPlatform(
                 null
             }
         } ?: return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= HandoffCodec.PREVIEW_MAX_EDGE * 2) {
-            sample *= 2
-        }
+        // Unlike BitmapFactory it turns a photo the way the phone was held.
         val bitmap = try {
-            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(File(path))) { decoder, info, _ ->
+                var sample = 1
+                while (maxOf(info.size.width, info.size.height) / (sample * 2) >= HandoffCodec.PREVIEW_MAX_EDGE * 2) sample *= 2
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (_: IOException) {
+            return null // Not written to the end yet, or no picture.
         } catch (_: RuntimeException) {
-            null
-        } ?: return null
+            return null
+        }
         return try {
             JpegFit.encode(bitmap, HandoffCodec.PREVIEW_MAX_EDGE, HandoffCodec.MAX_PREVIEW_JPEG_BYTES, HandoffCodec::isJpeg)
         } finally {

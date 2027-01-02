@@ -57,6 +57,12 @@ public enum PhoneShellCommand {
              "--windowingMode", String(windowingMode.rawValue), "-n", componentArg(component)]
     }
 
+    /// Dials at once, also on a dark and locked phone: Android lets its shell call (tried on simulated phones, 9 to 17). It never calls an
+    /// emergency number this way; at most the phone's dial pad opens with it.
+    public static func call(_ number: PhoneNumber) -> [String] {
+        ["cmd", "activity", "start-activity", "-a", "android.intent.action.CALL", "-d", "tel:" + number.dial]
+    }
+
     /// Relaunching a task's launcher activity brings that task to the front.
     public static func focus(component: String, display: Int) throws -> [String] {
         try ["cmd", "activity", "start-activity", "--display", displayArg(display), "-n", componentArg(component)]
@@ -66,8 +72,12 @@ public enum PhoneShellCommand {
     /// component as the trampoline's launch, so Android reuses that task instead of stacking a
     /// second root activity on it.
     public static func focusLauncher(component: String, display: Int) throws -> [String] {
+        try front(componentArg(component), display: display)
+    }
+
+    private static func front(_ component: String, display: Int) throws -> [String] {
         try ["cmd", "activity", "start-activity", "--display", displayArg(display), "-a", "android.intent.action.MAIN",
-             "-c", "android.intent.category.LAUNCHER", "-n", componentArg(component)]
+             "-c", "android.intent.category.LAUNCHER", "-n", component]
     }
 
     /// Opens an app as a window without the trampoline, with the intent the raises use, so Android finds
@@ -118,7 +128,7 @@ public enum PhoneShellCommand {
     /// V2437), which would also read as a drag to the tiler. Bounds with a negative edge (a window
     /// pushed partly off the display) are not re-sent, since `task resize` refuses them.
     public static func raise(_ target: RaiseTarget, display: Int) throws -> [String] {
-        var tokens = try focusLauncher(component: target.component, display: display)
+        var tokens = try front(listedComponentArg(target.component), display: display)
         if let b = target.bounds, b.left >= 0, b.top >= 0 {
             tokens.append(";")
             tokens += try ["cmd", "activity", "task", "resize", taskArg(target.taskId),
@@ -282,9 +292,12 @@ public enum PhoneShellCommand {
     /// a brightness step of 1, held for 0.4 s, then the user's level again. scrcpy's "on" leaves the
     /// V2437 powered but black, and only a held change lights it (manual and automatic brightness).
     /// The level is put back only if nobody changed it meanwhile.
+    /// A phone that folds has two panels, and one of them is always off: only all of them off is dark.
+    /// Android 9 and 10 write the panel's power as a number.
     public static func lightScreen(wakeIfAsleep: Bool) -> [String] {
         ["if ! dumpsys power | grep 'mWakefulness=Awake' >/dev/null; then \(wakeIfAsleep ? "input keyevent 224" : ":"); exit 0; fi; "
-            + "n=0; while dumpsys SurfaceFlinger | grep 'powerMode=Off' >/dev/null; do "
+            + "P=$(dumpsys SurfaceFlinger --display-id | grep -c '(HWC display '); [ $P -ge 1 ] || P=1; "
+            + "n=0; while [ $(dumpsys SurfaceFlinger | grep -cE 'powerMode=(Off|0)') -ge $P ]; do "
             + "n=$((n+1)); [ $n -ge 10 ] && { echo 'Error: the phone panel is still off'; exit 0; }; sleep 0.2; done; "
             + "L=$(settings get system screen_brightness); "
             + "case $L in ''|*[!0-9]*) echo 'Error: unknown brightness'; exit 0;; esac; "
@@ -302,7 +315,7 @@ public enum PhoneShellCommand {
 
     /// 1: a double-tap on the home screen puts the phone to sleep. The launcher obeys a shell write
     /// at once. Other brands do not have it (`null`).
-    private static let doubleTapSetting = "vivo_dblclick_to_off_screen"
+    static let doubleTapSetting = "vivo_dblclick_to_off_screen"
     /// Holds the process id of the watcher that owns the setting; gone after a restart.
     public static let doubleTapOwnerProperty = "debug.conduit.tap"
 
@@ -358,9 +371,6 @@ public enum PhoneShellCommand {
         [try onlyOn(serialNo) + "settings put system \(doubleTapSetting) 1; "
             + "[ \"$(settings get system \(doubleTapSetting))\" = 1 ] || echo 'Error: the setting did not change'; exit 0"]
     }
-
-    /// Prints `HOME` if a double-click in the mirror just now was one on the home screen.
-    public static let homeInFront: [String] = [homeChecks + "at_home && still_home && echo HOME; exit 0"]
 
     /// `at_home`: the launcher is in front, with nothing over it (the shade takes the focus).
     /// `still_home`: also a moment later, so the tap opened nothing; the phone is awake, and the
@@ -422,6 +432,12 @@ public enum PhoneShellCommand {
         return String(id)
     }
 
+    /// Also an inner class, in quotes: the device shell would expand its `$`. The check lets no quote through.
+    private static func listedComponentArg(_ component: String) throws -> String {
+        guard AndroidName.isListedComponent(component) else { throw Failure.invalidArgument("component") }
+        return component.contains("$") ? "'\(component)'" : component
+    }
+
     private static func componentArg(_ component: String) throws -> String {
         guard AndroidName.isValidComponent(component) else { throw Failure.invalidArgument("component") }
         return component
@@ -434,6 +450,19 @@ public enum PhoneShellOutput {
     public static func refusal(in output: String) -> String? {
         output.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first { $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Unknown command") }
+            .first { $0.hasPrefix("Error") || $0.contains("Exception") || $0.hasPrefix("Security exception") || isUnknown($0) }
+    }
+
+    /// The phone's shell does not know the command at all (an older Android release).
+    public static func isUnknown(_ line: String) -> Bool {
+        ["Unknown command", "No shell command implementation", "cmd: Can't find service"].contains { line.hasPrefix($0) }
+    }
+
+    /// No app on the phone does such a thing.
+    public static func isUnresolved(_ line: String) -> Bool { line.contains("unable to resolve Intent") }
+
+    /// The app has no such activity (any more). `Error type 3` comes first, the sentence after it.
+    public static func isMissingActivity(_ line: String) -> Bool {
+        line == "Error type 3" || (line.hasPrefix("Error: Activity class {") && line.hasSuffix("does not exist."))
     }
 }

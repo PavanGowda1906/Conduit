@@ -166,6 +166,8 @@ final class ScrcpySessionManager {
         case spawnFailed(String)
         /// That key still runs or is still starting (R-36): the start did nothing.
         case alreadyRunning
+        /// The phone's Android can't do this (`ScrcpyNeeds`).
+        case phoneTooOld(String)
 
         var errorDescription: String? {
             switch self {
@@ -173,6 +175,7 @@ final class ScrcpySessionManager {
             case .scrcpyNotFound: return "scrcpy not found (brew install scrcpy)"
             case .invalidConfig(let e): return "Invalid scrcpy settings (\(e))"
             case .spawnFailed(let m): return "Could not start scrcpy: \(m)"
+            case .phoneTooOld(let m): return m
             }
         }
     }
@@ -186,11 +189,15 @@ final class ScrcpySessionManager {
     var onRecordingClosed: ((ScrcpySessionKey, Int32, String?) -> Void)?
     /// scrcpy's server switched the phone's panel (`true`: on), in the order it logged it.
     var onPanelReport: ((ScrcpySessionKey, Bool) -> Void)?
+    /// The phone takes no clicks and keys from this window. Once for each.
+    var onInputRefused: (() -> Void)?
     /// The mirrored picture was double-clicked. The click itself has already gone to the phone.
     var onDoubleClick: ((ScrcpySessionKey) -> Void)?
     /// The session starts again with Android's own video encoder: its virtual display is gone and
     /// the next one is reported like the first.
     var onRestart: ((ScrcpySessionKey) -> Void)?
+    /// The Android API level of the phone in use, while it is known.
+    var phoneSdk: () -> Int? = { nil }
     /// Game Mode and controllers for a window that starts (`GameModeController`).
     var inputFor: (ScrcpyMode) -> ScrcpyInput = { _ in ScrcpyInput() }
     /// A window opened with these.
@@ -209,11 +216,15 @@ final class ScrcpySessionManager {
     /// (`TrueMouseController`).
     var onMouseWindow: ((ScrcpySessionKey, ScrcpyMouseWindow) -> Void)?
     var onTrueMouseStuck: ((ScrcpySessionKey) -> Void)?
+    /// A click on the Mirror's picture woke the phone.
+    var onWokePhone: (() -> Void)?
+    /// A paste or drop on a window that Conduit has to bring to the phone (`HandOverController`).
+    var onHandOver: ((ScrcpySessionKey, ScrcpyNotice) -> Void)?
     var sendsTrueMouse: Bool { scrcpyExecutable?.sendsTrueMouse ?? false }
     /// The client's answer to `setGameMode`.
     var onGameMode: ((ScrcpySessionKey, _ on: Bool) -> Void)?
     private static let log = Logger(subsystem: "com.conduit.mac", category: "scrcpy")
-    /// The last failed Mirror / Camera / PC Mode session, shown on Mirror & Camera. App Windows
+    /// The last failed Mirror / Camera / PC Mode session, shown on Mirror. App Windows
     /// report their own failures in the Apps tab (`AppWindowController`), the sound on Home.
     private(set) var lastError: String?
 
@@ -258,8 +269,12 @@ final class ScrcpySessionManager {
         var hasPluggedInKeyboard = false
         /// Switched on while it ran, as the client answered.
         var isInGameMode = false
+        /// The user knows that this phone takes no clicks.
+        var saidInputRefused = false
         /// Where its client looks for the pipe to the mouse helper, and the phone it runs on.
         var mouse: (gate: String, serial: String)?
+        /// Where its client looks for what the phone shows (`PhoneFront`).
+        var front: String?
     }
 
     /// How a session stopped by `stopAndWait` ended.
@@ -277,6 +292,8 @@ final class ScrcpySessionManager {
     static let recordingFinalizeTimeout: Duration = .seconds(3)
 
     private var sessions: [ScrcpySessionKey: Session] = [:]
+    /// What `setPhoneFront` said last, and to which session.
+    private var toldFront: (path: String, front: PhoneFront)?
     /// Keys whose process is being spawned; `true` once a stop was requested meanwhile.
     private var launching: [ScrcpySessionKey: Bool] = [:]
     private var launchingOverBridge: Set<ScrcpySessionKey> = []
@@ -310,9 +327,15 @@ final class ScrcpySessionManager {
         var switchesGameMode: Bool = false
         /// True when it also has `scrcpy-true-mouse.patch`.
         var sendsTrueMouse: Bool = false
+        /// True when it also has `scrcpy-home-click.patch`.
+        var keepsHomeClicks: Bool = false
+        /// True when it also has `scrcpy-hand-over.patch`.
+        var reportsDrops: Bool = false
     }
 
     private let scrcpyExecutable: ScrcpyExecutable? = ScrcpySessionManager.locateScrcpy()
+    /// Where every client looks at a paste (`HandOver.variable`).
+    let handOverMark = FileManager.default.temporaryDirectory.appendingPathComponent("conduit-hand-over-\(UUID().uuidString)")
     var scrcpyPath: String? { scrcpyExecutable?.path }
     /// Whether the running scrcpy can rotate its camera window without a relaunch.
     var supportsRuntimeRotation: Bool { scrcpyExecutable?.supportsRuntimeRotation ?? false }
@@ -335,7 +358,9 @@ final class ScrcpySessionManager {
                                     hasServerFilePerSession: has("/data/local/tmp/conduit-scrcpy-"),
                                     reportsPictureDelay: has(ScrcpyNotice.pictureDelayVariable),
                                     switchesGameMode: has(ScrcpyNotice.gameModeMarker),
-                                    sendsTrueMouse: has(TrueMouseCommand.variable))
+                                    sendsTrueMouse: has(TrueMouseCommand.variable),
+                                    keepsHomeClicks: has(PhoneFront.variable),
+                                    reportsDrops: has(HandOver.variable))
         }
         let candidates = ["/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy", "/opt/local/bin/scrcpy",
                           NSHomeDirectory() + "/.local/bin/scrcpy"]
@@ -418,6 +443,12 @@ final class ScrcpySessionManager {
         return s.process.pid
     }
 
+    /// The phone a running session shows.
+    func serial(for key: ScrcpySessionKey) -> String? {
+        guard let s = sessions[key], !s.stopping else { return nil }
+        return s.requested.serial
+    }
+
     /// The virtual display scrcpy reported for a `--new-display` session (Flex Display mirror,
     /// PC Mode); nil while it mirrors the phone's own screen.
     func virtualDisplay(for key: ScrcpySessionKey) -> VirtualDisplayInfo? {
@@ -452,6 +483,21 @@ final class ScrcpySessionManager {
 
     /// A Mirror runs whose client can switch the panel and reports double-clicks.
     var canReplaceDoubleTap: Bool { scrcpyExecutable?.reportsDoubleClick == true && canSetPhonePanel(for: .screen) }
+
+    /// The same, and it shows the phone's own screen with a client that keeps clicks from the home screen.
+    var canWatchHome: Bool { canReplaceDoubleTap && sessions[.screen]?.front != nil && virtualDisplay(for: .screen) == nil }
+
+    /// Tells the Mirror's client what the phone shows. nil: not known, so the phone gets every click.
+    func setPhoneFront(_ front: PhoneFront?) {
+        let path = sessions[.screen]?.front
+        if let told = toldFront, told.path != path || front == nil {
+            unlink(told.path)
+            toldFront = nil
+        }
+        guard let path, let front, toldFront?.front != front else { return }
+        toldFront = (path, front)
+        try? Data([front.mark]).write(to: URL(fileURLWithPath: path), options: .atomic)
+    }
 
     /// Whether the window under `key` can change to a mouse for Game Mode, and back, while it runs. One that
     /// started with it can't: that needs another start.
@@ -536,6 +582,11 @@ final class ScrcpySessionManager {
         } catch let e as ScrcpyConfigError {
             throw LaunchError.invalidConfig(e)
         }
+        if let why = ScrcpyNeeds.problem(config.mode, arguments: args, sdk: phoneSdk()) {
+            if Self.reportsGlobally(key) { lastError = why }
+            onChange?()
+            throw LaunchError.phoneTooOld(why)
+        }
         if key != .sound { lastError = nil }
         launching[key] = false
         if config.forwardsPhoneSound { launchingWithSound.insert(key) }
@@ -568,6 +619,13 @@ final class ScrcpySessionManager {
             mouse = (gate, serial)
             env[TrueMouseCommand.variable] = gate
         }
+        var front: String?
+        if key == .screen, case .screen(let options) = config.mode, !options.flexDisplay, scrcpyExecutable?.keepsHomeClicks == true {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent("conduit-front-\(UUID().uuidString)").path
+            front = path
+            env[PhoneFront.variable] = path
+        }
+        if key != .camera, key != .sound, scrcpyExecutable?.reportsDrops == true { env[HandOver.variable] = handOverMark.path }
         let proc: ScrcpyProcess
         do {
             proc = try await Self.spawn(path: scrcpyPath, arguments: args, environment: env, linesAtOnce: config.reportsFrames, onDisplay: { [weak self] p, info in
@@ -591,6 +649,12 @@ final class ScrcpySessionManager {
                             self.onGameMode?(key, on)
                             self.onChange?()
                         case .trueMouseStuck: self.onTrueMouseStuck?(key)
+                        case .wokePhone: self.onWokePhone?()
+                        case .pasted, .dragged, .dropped: self.onHandOver?(key, notice)
+                        case .inputRefused:
+                            guard !s.saidInputRefused else { return }
+                            self.sessions[key]?.saidInputRefused = true
+                            self.onInputRefused?()
                         }
                     }
                 }
@@ -613,7 +677,7 @@ final class ScrcpySessionManager {
                                 avoidsOpus: config.avoidsOpus,
                                 input: config.input, quarterTurns: config.quarterTurns,
                                 hasPluggedInKeyboard: args.contains("--keyboard=\(ScrcpyKeyboardMode.uhid.rawValue)"),
-                                mouse: mouse)
+                                mouse: mouse, front: front)
         // F-56: scrcpy may have exited before this registration; its exit callback then found no
         // session and did nothing, which left a zombie entry. Settle it now.
         if proc.exit.exitStatus != nil {
@@ -983,9 +1047,9 @@ final class ScrcpySessionManager {
             // The server's `New display ... (id=N)` line arrives on stdout; it is scanned and dropped.
             // The frame count has to come every second (`LineTerminal`).
             let terminal = linesAtOnce ? LineTerminal() : nil
-            let outPipe = terminal == nil ? Pipe() : nil
+            let outPipe = terminal == nil ? Pipe.closedToOthers() : nil
             p.standardOutput = terminal?.childEnd ?? outPipe
-            let errPipe = Pipe()
+            let errPipe = Pipe.closedToOthers()
             p.standardError = errPipe
             let handle = ScrcpyProcess(process: p)
             let readOutput: @Sendable (Data) -> Void = { [watcher = handle.displayWatcher] chunk in

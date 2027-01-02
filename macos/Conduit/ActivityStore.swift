@@ -11,6 +11,8 @@ struct TransferActivity: Equatable {
         var totalBytes: UInt64
         var doneBytes: UInt64
         var state: TransferMonitor.Row.State
+        /// The link is away; it goes on when the phone is back.
+        var isWaiting = false
     }
 
     var files: [File]
@@ -23,6 +25,10 @@ struct TransferActivity: Equatable {
     var receipt: TransferReceipt?
 
     var isRunning: Bool { endedAt == nil }
+    var isWaiting: Bool {
+        let running = files.filter { $0.state == .running }
+        return isRunning && !running.isEmpty && running.allSatisfy(\.isWaiting)
+    }
     var totalBytes: UInt64 { files.reduce(0) { $0 + $1.totalBytes } }
     var doneBytes: UInt64 { files.reduce(0) { $0 + ($1.state == .done ? $1.totalBytes : $1.doneBytes) } }
     var failedCount: Int { files.filter { $0.state == .failed }.count }

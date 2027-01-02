@@ -360,7 +360,7 @@ impl Catalog {
             return done(Ok(demo::details(app)));
         }
         let (Ok(cmd), Ok((adb, serial))) = (shell::apps::package_details(&app.package), self.phone_target()) else {
-            return done(Err("Needs the phone on USB, or Wireless scrcpy armed for Wi-Fi."));
+            return done(Err("Plug in the cable, or turn on Screen over Wi-Fi in Settings."));
         };
         let pkg = app.package.clone();
         self.ctx.hub.spawn(
@@ -771,7 +771,7 @@ impl Catalog {
         // USB, or the armed encrypted Wi-Fi bridge.
         let serial = crate::scrcpy_ui::get(&self.ctx)
             .stream_target()
-            .ok_or("This needs the phone on USB or Wireless scrcpy (arm it in Settings).")?;
+            .ok_or("Plug in the cable, or turn on Screen over Wi-Fi in Settings.")?;
         Ok((adb, serial))
     }
 
@@ -967,7 +967,7 @@ impl Catalog {
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         let dialog = gtk::FileDialog::new();
-        dialog.set_title("Install APK on Phone");
+        dialog.set_title("Choose an app file (.apk)");
         dialog.set_accept_label(Some("Install"));
         dialog.set_modal(true);
         dialog.set_filters(Some(&filters));
@@ -1162,7 +1162,7 @@ pub(crate) fn check_apk(path: &Path) -> Result<ApkFile, &'static str> {
         .and_then(|mut f| f.read_exact(&mut magic))
         .map_err(|_| "Couldn't read that file")?;
     if &magic != b"PK\x03\x04" {
-        return Err("That file isn't an APK (it isn't a ZIP archive)");
+        return Err("This file isn't an Android app");
     }
     let name = path
         .file_name()
@@ -1431,6 +1431,7 @@ pub(crate) fn installer_name(installer: Option<&str>, system: bool) -> String {
 /// An Android API level as its release name.
 pub(crate) fn android_name(sdk: u32) -> String {
     let v = match sdk {
+        37 => "17",
         36 => "16",
         35 => "15",
         34 => "14",

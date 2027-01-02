@@ -84,11 +84,21 @@ final class WirelessVideoWindowController: NSWindowController, NSWindowDelegate 
     func present() {
         PixelFonts.registerIfNeeded()
         refresh()
-        window?.center()
+        placeBesideConduit()
         NSApp.activate(ignoringOtherApps: true)
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         scheduleControlsHide(afterNanos: Self.controlsIdleNanos)
+    }
+
+    /// In the middle of the screen Conduit's own window is on, which need not be the main one.
+    private func placeBesideConduit() {
+        guard let window else { return }
+        window.center()
+        guard let area = NSApp.windows.first(where: { $0 !== window && $0.isVisible && $0.canBecomeMain })?.screen?.visibleFrame else { return }
+        let size = NSSize(width: min(window.frame.width, area.width), height: min(window.frame.height, area.height))
+        window.setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width, height: size.height),
+                        display: false)
     }
 
     func refresh() {
@@ -521,7 +531,7 @@ private struct WirelessStatusPill: View {
                         pill(icon: "lock", text: streamingLine, error: false)
                         if model.kind == .mirror && !controller.inputAvailable {
                             pill(icon: "visibility",
-                                 text: "View-only: turn on Conduit Input on the phone, then tap",
+                                 text: "You can only watch. Allow Control from the computer on the phone, then tap",
                                  error: false)
                         }
                         if let s = controller.statusLine { pill(icon: "info", text: s, error: false) }
@@ -588,9 +598,11 @@ private struct WirelessToolbar: View {
 
     @ViewBuilder
     private var cameraControls: some View {
-        iconButton(controller.lens == .back ? "camera_front" : "camera_rear",
-                   help: controller.lens == .back ? "Switch to front camera" : "Switch to back camera") {
-            controller.flipLens()
+        if controller.hasBothLenses() {
+            iconButton(controller.lens == .back ? "camera_front" : "camera_rear",
+                       help: controller.lens == .back ? "Switch to front camera" : "Switch to back camera") {
+                controller.flipLens()
+            }
         }
         Menu {
             ForEach(WirelessMediaController.Orientation.allCases, id: \.self) { o in
@@ -605,7 +617,7 @@ private struct WirelessToolbar: View {
         .fixedSize()
         .help("Orientation")
         if controller.maxZoom > 1.01 {
-            PixelSlider(value: Binding(get: { controller.zoom }, set: { controller.zoom = $0 }), in: 1...controller.maxZoom)
+            PixelSlider("Zoom", value: Binding(get: { controller.zoom }, set: { controller.zoom = $0 }), in: 1...controller.maxZoom)
                 .frame(width: 110, height: 24)
                 .help("Zoom \(String(format: "%.1f×", controller.zoom))")
         }
@@ -613,7 +625,7 @@ private struct WirelessToolbar: View {
             controller.torch.toggle()
         }
         .disabled(!controller.torchAvailable || controller.lens == .front)
-        iconButton("photo_camera", help: "Snapshot to clipboard and Downloads/Conduit") {
+        iconButton("photo_camera", help: "Snapshot to clipboard and Downloads") {
             controller.snapshot()
         }
     }
@@ -628,12 +640,13 @@ private struct WirelessToolbar: View {
     private func iconButton(_ icon: String, help: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             PixelIcon(icon, size: 18, isFilled: active)
-                .foregroundStyle(active ? palette.onPrimaryContainer : palette.onSurface)
+                .foregroundStyle(active ? palette.strong.text : palette.onSurface)
                 .frame(width: 34, height: 34)
-                .background(active ? palette.primaryContainer : palette.surfaceContainerLow, in: Circle())
+                .background(active ? palette.strong.color : palette.surfaceContainerLow, in: Circle())
         }
         .buttonStyle(PixelTactileButtonStyle())
         .help(help)
+        .accessibilityLabel(help)
         // Never disabled for a view-only mirror: a press is how the Mac learns that Conduit Input
         // was turned on after the stream started (`WirelessMediaController.send`).
     }

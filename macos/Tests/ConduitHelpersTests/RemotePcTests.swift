@@ -169,7 +169,7 @@ import Testing
     @Test func thePhoneIsToldWhatWorksHere() {
         let off = RemotePcStatus.build(allowed: false, controlling: true, canControl: true, canShow: true)
         #expect(!off.enabled && !off.controlling && off.caps == 0)
-        #expect(off.detail.contains("Allow this phone to control this Mac"))
+        #expect(off.detail.contains("Let this phone control this Mac"))
 
         let all = RemotePcStatus.build(allowed: true, controlling: true, canControl: true, canShow: true)
         #expect(all.enabled && all.controlling && all.caps == 255 && all.detail.isEmpty)
@@ -194,8 +194,8 @@ import Testing
     }
 
     @Test func onlyPhonesTheUserAllowedMayControl() {
-        #expect(!RemotePcAllowed([]).contains("a"))
-        let one = RemotePcAllowed([]).setting("a", true)
+        #expect(!ChosenPhones([]).contains("a"))
+        let one = ChosenPhones([]).setting("a", true)
         #expect(one.contains("a") && !one.contains("b") && !one.contains(nil))
         #expect(one.setting("a", true).peers == ["a"])
         #expect(one.setting("b", true).setting("a", false).peers == ["b"])

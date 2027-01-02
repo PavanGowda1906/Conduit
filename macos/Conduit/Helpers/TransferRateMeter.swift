@@ -7,18 +7,21 @@ public struct TransferSnapshot: Equatable, Sendable, Identifiable {
     public let toMac: Bool
     public let totalBytes: UInt64
     public let doneBytes: UInt64
+    /// The link is away; it goes on when the phone is back.
+    public let isWaiting: Bool
 
-    public init(id: UInt64, name: String, toMac: Bool, totalBytes: UInt64, doneBytes: UInt64) {
+    public init(id: UInt64, name: String, toMac: Bool, totalBytes: UInt64, doneBytes: UInt64, isWaiting: Bool = false) {
         self.id = id
         self.name = name
         self.toMac = toMac
         self.totalBytes = totalBytes
         self.doneBytes = doneBytes
+        self.isWaiting = isWaiting
     }
 
-    /// 0...1; an empty file counts as complete.
+    /// 0...1; an empty file counts as complete. One that waits may not have told its size yet.
     public var fraction: Double {
-        totalBytes == 0 ? 1 : min(1, Double(doneBytes) / Double(totalBytes))
+        totalBytes == 0 ? (isWaiting ? 0 : 1) : min(1, Double(doneBytes) / Double(totalBytes))
     }
 }
 

@@ -10,8 +10,10 @@ import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -63,12 +65,14 @@ interface ClipboardPlatform {
     fun readImage(maxBytes: Int): ClipImage?
 }
 
-class ClipboardBridge(private val platform: ClipboardPlatform) {
+/** [onReceived] hears that the computer put something here (true: a picture), never what. */
+class ClipboardBridge(private val platform: ClipboardPlatform, private val onReceived: (image: Boolean) -> Unit = {}) {
     fun setText(text: String) {
         if (text.toByteArray(Charsets.UTF_8).size > DeviceCodec.MAX_CLIP_TEXT_BYTES) {
             throw DeviceException(Rpc.STATUS_PAYLOAD_TOO_LARGE, "text too large")
         }
         platform.writeText(text)
+        onReceived(false)
     }
 
     fun getText(): String {
@@ -82,6 +86,7 @@ class ClipboardBridge(private val platform: ClipboardPlatform) {
     fun setImage(mime: String, bytes: ByteArray) {
         ClipboardValidation.validateImage(mime, bytes)
         platform.writeImage(ClipImage(mime, bytes))
+        onReceived(true)
     }
 
     fun getImage(): ClipImage {
@@ -129,7 +134,9 @@ class AndroidClipboardPlatform(context: Context) : ClipboardPlatform {
     private val app = context.applicationContext
     private val clipboard = app.getSystemService(ClipboardManager::class.java)
 
-    override val appInForeground: Boolean get() = AppForeground.isForeground
+    /** Android 9 lets any app read the clipboard at any time. */
+    override val appInForeground: Boolean
+        get() = AppForeground.isForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
 
     override fun writeText(text: String) {
         ClipImageProvider.clear()
@@ -193,6 +200,7 @@ class ClipImageProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("read-only")
         val img = current(uri) ?: throw FileNotFoundException("gone")
+        callingPackage?.let { HandOver.read(it, SystemClock.elapsedRealtime()) }
         // F-55: openPipeHelper writes on the platform's shared pool, not a new thread per open.
         return openPipeHelper(uri, img.mime, null, img) { output, _, _, _, data ->
             ParcelFileDescriptor.AutoCloseOutputStream(output).use { out ->
@@ -233,9 +241,15 @@ class ClipImageProvider : ContentProvider() {
 
         fun publish(context: Context, img: ClipImage): Uri {
             image = img
-            val id = ++serial
-            return Uri.Builder().scheme("content").authority(authority(context)).appendPath("image").appendPath(id.toString()).build()
+            ++serial
+            return uri(context)
         }
+
+        private fun uri(context: Context): Uri =
+            Uri.Builder().scheme("content").authority(authority(context)).appendPath("image").appendPath(serial.toString()).build()
+
+        /** The picture last put on the clipboard, and its type. */
+        fun currentUri(context: Context): Pair<Uri, String>? = image?.let { uri(context) to it.mime }
 
         fun clear() {
             image = null

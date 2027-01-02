@@ -25,6 +25,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     /// The route strings are rebuilt only when the tunnel's route or ping changed.
     private var routeKey: RouteKey?
     private var routeIcon = "link_off"
+    /// "Cable", "Wi-Fi"; how long an answer takes is in the tooltip.
+    private var routeName = "Cable"
     private var routeBadge: String?
     /// Reads and sets the phone's volume and brightness.
     weak var levels: PcModeLevelController?
@@ -88,7 +90,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     private func updateLiveFields(_ model: TaskbarTrayModel) {
         updateRoute()
         let connected = environment.tunnel.state == .active
-        model.set(\.routeText, connected ? routeBadge : nil)
+        model.set(\.routeText, connected ? routeName : nil)
+        model.set(\.routeHelp, connected ? routeBadge : nil)
         model.set(\.routeIcon, connected ? routeIcon : nil)
         let battery = environment.telemetry.battery
         model.set(\.batteryPercent, battery.map { Int($0.levelPct) })
@@ -158,6 +161,7 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         guard key != routeKey else { return }
         routeKey = key
         routeIcon = tunnel.routeIconName
+        routeName = tunnel.isWifiRoute ? tunnel.routeShortName : "Cable"
         routeBadge = tunnel.routeBadge
     }
 
@@ -286,6 +290,8 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         }
     }
 
+    func undoClearNotifications() { environment.notifications.undoClear() }
+
     // MARK: Quick Settings
 
     func toggleQuickSettings() {
@@ -328,8 +334,9 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
         }
         m.set(\.isConnected, connected)
         m.set(\.routeIcon, connected ? routeIcon : "link_off")
-        m.set(\.routeText, connected ? (routeBadge ?? tunnel.routeShortName) : "Offline")
-        m.set(\.displayLine, pcMode.display.map { PcModeTrayText.displayLine(id: $0.displayId, width: $0.width, height: $0.height) })
+        m.set(\.routeText, connected ? routeName : "Not connected")
+        m.set(\.routeHelp, connected ? routeBadge : nil)
+        m.set(\.displayLine, pcMode.display.map { PcModeTrayText.displayLine(width: $0.width, height: $0.height) })
         m.set(\.clipboardSync, env.clipboard.autoSyncEnabled)
         let mount: QuickSettingsMountState
         if env.mounts.isBusy {
@@ -473,10 +480,10 @@ final class PcModeTrayController: NotificationsPopoverActions, QuickSettingsActi
     /// How the PC Mode session reaches the phone: `USB`, or `Wi-Fi` through the encrypted bridge.
     private func sessionRouteName() -> String? {
         if let serial = environment.pcMode.sessionSerial {
-            return WirelessScrcpy.isBridgeSerial(serial) ? "Wi-Fi" : "USB"
+            return WirelessScrcpy.isBridgeSerial(serial) ? "Wi-Fi" : "Cable"
         }
         switch environment.streamRoute {
-        case .usbScrcpy: return "USB"
+        case .usbScrcpy: return "Cable"
         case .bridgeScrcpy: return "Wi-Fi"
         default: return nil
         }

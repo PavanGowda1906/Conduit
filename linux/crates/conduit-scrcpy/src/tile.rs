@@ -27,16 +27,6 @@ impl TileLayout {
         TileLayout::Monocle,
     ];
 
-    pub fn short_label(self) -> &'static str {
-        match self {
-            TileLayout::Split50 => "50/50",
-            TileLayout::Split60 => "60/40",
-            TileLayout::MasterStack => "Master+Stack",
-            TileLayout::Grid2x2 => "2×2",
-            TileLayout::Monocle => "Monocle",
-        }
-    }
-
     /// Stable key for settings files (the Swift raw values).
     pub fn key(self) -> &'static str {
         match self {

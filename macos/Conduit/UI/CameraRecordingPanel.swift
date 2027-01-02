@@ -8,15 +8,17 @@ struct CameraRecordingPanel: View {
     @ObservedObject var recorder: CameraRecordingController
     /// The current route can record (USB or Wireless scrcpy).
     let routeAllowsRecording: Bool
+    /// scrcpy, which records, has no camera on this phone's Android.
+    var isTooOld = false
 
     @Environment(\.pixelPalette) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("RECORDING")
-                    .font(PixelTypography.labelSmall)
-                    .foregroundStyle(palette.outline)
+                Text("Recording")
+                    .font(PixelTypography.labelMedium)
+                    .foregroundStyle(palette.onSurfaceVariant)
                 Spacer()
                 Text(summary)
                     .font(PixelTypography.labelSmall)
@@ -30,15 +32,15 @@ struct CameraRecordingPanel: View {
             .help(recordHelp)
 
             HStack(alignment: .top, spacing: 12) {
-                choice("AUDIO", help: "Mic records the phone's microphone with the video; it is not played on the Mac. Muted records video only.") {
+                choice("Sound", help: "Records the phone's microphone with the video. It is not played on this Mac.") {
                     PixelSegmentedButtons(
-                        [PixelSegment(true, "Mic"), PixelSegment(false, "Muted")],
+                        [PixelSegment(true, "Microphone"), PixelSegment(false, "None")],
                         selection: settingBinding(\.includeMicrophone),
                         height: 32,
                         trackColor: palette.surfaceContainerHigh
                     )
                 }
-                choice("FORMAT", help: "MP4 plays everywhere. MKV stays playable even if the recording is cut off (crash or unplugged cable).") {
+                choice("Format", help: "MP4 plays everywhere. MKV stays playable even if the recording is cut off (crash or unplugged cable).") {
                     PixelSegmentedButtons(
                         CameraRecordingFormat.allCases.map { PixelSegment($0, $0.title) },
                         selection: settingBinding(\.format),
@@ -55,19 +57,19 @@ struct CameraRecordingPanel: View {
                     recorder.chooseFolder()
                 }
                 .disabled(recorder.isActive)
-                PixelPillButton("Open", icon: "folder_open", role: .tonal, height: 44) {
+                PixelPillButton("Open", icon: "folder_open", role: .surface, height: 44) {
                     recorder.openFolder()
                 }
                 .help("Show the recordings folder in Finder")
             }
 
             if recorder.isActive {
-                Text("Lens, orientation, aspect ratio, zoom and torch stay as they are until the recording stops. The preview keeps turning upright; the file keeps the orientation it started with.")
+                Text("Lens, picture, zoom and light stay as they are until the recording stops. The file keeps the direction it started with.")
                     .font(PixelTypography.labelSmall)
                     .foregroundStyle(palette.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !routeAllowsRecording {
-                Text("Recording needs scrcpy over USB or Wireless scrcpy.")
+                Text(recordingNeeds + ".")
                     .font(PixelTypography.labelSmall)
                     .foregroundStyle(palette.onSurfaceVariant)
             }
@@ -90,11 +92,15 @@ struct CameraRecordingPanel: View {
     // MARK: Pieces
 
     private var summary: String {
-        "\(recorder.settings.format.title) · \(recorder.settings.includeMicrophone ? "Mic" : "Muted")"
+        "\(recorder.settings.format.title) · \(recorder.settings.includeMicrophone ? "with sound" : "no sound")"
     }
 
     private var folderName: String {
         recorder.directoryURL.lastPathComponent
+    }
+
+    private var recordingNeeds: String {
+        isTooOld ? "Recording needs Android 12 or later on the phone" : "Recording needs the cable, or Screen over Wi-Fi"
     }
 
     private var recordHelp: String {
@@ -102,9 +108,9 @@ struct CameraRecordingPanel: View {
         case .idle:
             return routeAllowsRecording
                 ? "Record the phone camera to \(recorder.directoryURL.path)"
-                : "Recording needs scrcpy over USB or Wireless scrcpy"
+                : recordingNeeds
         case .starting: return "Starting the recording"
-        case .recording: return "Stop and save the recording, then go back to the preview"
+        case .recording: return "Stop and save the recording. The camera stays open"
         case .finalizing: return "Saving the recording"
         }
     }
@@ -112,8 +118,8 @@ struct CameraRecordingPanel: View {
     private func choice<Content: View>(_ title: String, help: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(PixelTypography.labelSmall)
-                .foregroundStyle(palette.outline)
+                .font(PixelTypography.labelMedium)
+                .foregroundStyle(palette.onSurfaceVariant)
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -141,11 +147,12 @@ struct CameraRecordingPanel: View {
             } label: {
                 PixelIcon("close", size: 16, weight: .medium)
                     .foregroundStyle(palette.onErrorContainer)
-                    .frame(width: 24, height: 24)
+                    .frame(width: 28, height: 28)
                     .contentShape(Circle())
             }
             .buttonStyle(PixelPlainButtonStyle(focusShape: .capsule))
             .help("Dismiss")
+            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -163,9 +170,9 @@ struct CameraRecordingPanel: View {
                         .foregroundStyle(palette.primary)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("LAST RECORDING")
+                    Text("Last recording")
                         .font(PixelTypography.labelSmall)
-                        .foregroundStyle(palette.outline)
+                        .foregroundStyle(palette.onSurfaceVariant)
                     Text(take.fileName)
                         .font(PixelTypography.labelLarge)
                         .foregroundStyle(palette.onSurface)
@@ -178,11 +185,11 @@ struct CameraRecordingPanel: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
-                PixelPillButton("Open", icon: "play_arrow", role: .tonal, height: 32, fillWidth: true) {
+                PixelPillButton("Open", icon: "play_arrow", role: .surface, height: 32, fillWidth: true) {
                     recorder.openLastRecording()
                 }
                 .help("Open in the default video player")
-                PixelPillButton("Reveal in Finder", icon: "folder_open", role: .surface, height: 32, fillWidth: true) {
+                PixelPillButton("Show in Finder", icon: "folder_open", role: .surface, height: 32, fillWidth: true) {
                     recorder.revealLastRecording()
                 }
             }
@@ -240,14 +247,14 @@ struct CameraRecordButton: View {
         }
         .buttonStyle(PixelTactileButtonStyle())
         .onHover { hovering = $0 }
-        .accessibilityLabel(recording ? "Stop Recording, \(CameraRecordingPlanner.formatElapsed(elapsed))" : title)
+        .accessibilityLabel(recording ? "Stop recording, \(CameraRecordingPlanner.formatElapsed(elapsed))" : title)
     }
 
     private var title: String {
         switch phase {
         case .idle: return "Record"
         case .starting: return "Starting…"
-        case .recording: return "Stop Recording"
+        case .recording: return "Stop recording"
         case .finalizing: return "Saving…"
         }
     }
@@ -276,7 +283,7 @@ private struct RecordingFolderButton: View {
                 PixelIcon("folder", size: 18, isFilled: true)
                     .foregroundStyle(palette.primary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Save Folder")
+                    Text("Saved in")
                         .font(PixelTypography.labelSmall)
                         .foregroundStyle(palette.onSurfaceVariant)
                     Text(name)

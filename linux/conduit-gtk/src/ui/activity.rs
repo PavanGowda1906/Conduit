@@ -1,6 +1,6 @@
 //! Activity: what moved between the phone and this computer in this session, as in the Mac app
-//! (`ActivityView.swift`). Oldest at the top, newest at the bottom: the newest entry is open with a
-//! preview and its actions, the others are one line each and open on a click. In memory only.
+//! (`ActivityView.swift`), newest first: the newest entry is open with a preview and its actions, the
+//! others are one line each and open on a click. In memory only.
 //!
 //! Names, links and texts are shown, never logged.
 
@@ -30,7 +30,11 @@ pub fn brief(what: &Activity) -> Brief {
     let b = |symbol, title: &str, detail: String| Brief { symbol, title: title.to_owned(), detail, failed: false };
     match what {
         Activity::Screenshot(s, _) => {
-            b("screenshot", "Screenshot from phone", format!("{} × {} · {}", s.width, s.height, policy::format_bytes(s.size_bytes)))
+            let (symbol, title) = match policy::is_photo(&s.vfs_path) {
+                true => ("photo_library", "Photo from phone"),
+                false => ("screenshot", "Screenshot from phone"),
+            };
+            b(symbol, title, format!("{} × {} · {}", s.width, s.height, policy::format_bytes(s.size_bytes)))
         }
         Activity::LinkIn(url) => b(sym::LINK, "Link from phone", policy::url_host(url)),
         Activity::LinkOut(url) => b(sym::LINK, "Link sent to phone", policy::url_host(url)),
@@ -62,7 +66,11 @@ pub fn when(now_ms: i64, then_ms: i64) -> String {
 }
 
 pub fn count_text(n: usize) -> String {
-    if n == 1 { "1 event".to_owned() } else { format!("{n} events") }
+    match n {
+        0 => String::new(),
+        1 => "1 event".to_owned(),
+        _ => format!("{n} events"),
+    }
 }
 
 struct Live {
@@ -110,8 +118,8 @@ struct Page {
 
 pub fn build(ctx: &Ctx) -> gtk::Widget {
     let handoff = Rc::clone(&features::start(ctx).handoff);
-    let head = PageHead::new("Activity", "Transfers, screenshots and handoffs from this session. Newest at the bottom.");
-    let clear = PillButton::new(sym::DELETE, "Clear", Role::Tonal).button;
+    let head = PageHead::new("Activity", "Files, screenshots, links and texts since Conduit started.");
+    let clear = PillButton::new("", "Clear", Role::Surface).button;
     head.actions.append(&clear);
 
     let empty = pixel::empty(
@@ -119,6 +127,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         "Nothing yet",
         "Files you move, phone screenshots, and links or text you share between this computer and your phone show up here.",
     );
+    let files = PillButton::new("", "Go to Files", Role::Tonal).button;
+    files.set_halign(gtk::Align::Center);
+    let c = ctx.clone();
+    files.connect_clicked(move |_| c.navigate(crate::ui::Section::Files));
+    empty.append(&files);
     empty.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM);
     let feed = gtk::Box::new(gtk::Orientation::Vertical, 6);
     feed.set_margin_bottom(crate::design::tokens::PAGE_BOTTOM);
@@ -219,17 +232,16 @@ impl Page {
         if e.is_empty() && crate::design::demo::enabled() {
             e = samples();
         }
-        e.reverse();
         e
     }
 
     fn render(self: &Rc<Self>) {
         let entries = self.entries();
         self.head.set_count(&count_text(entries.len()));
-        self.clear.set_sensitive(!entries.is_empty());
+        self.clear.set_visible(!entries.is_empty());
         self.empty.set_visible(entries.is_empty());
         self.scroll.set_visible(!entries.is_empty());
-        let newest = entries.last().map(|e| e.id);
+        let newest = entries.first().map(|e| e.id);
         let opened = self.opened.borrow().clone();
         let look: Vec<(u64, bool, String)> =
             entries.iter().map(|e| (e.id, Some(e.id) == newest || opened.contains(&e.id), shape(&e.what))).collect();
@@ -241,8 +253,8 @@ impl Page {
             }
             return self.tell_time();
         }
-        // The newest one is new, or it grew (graph, files, buttons): keep it in view.
-        let grew = self.shown.borrow().last() != look.last();
+        // The newest one is new, or it grew (graph, files, buttons): show it.
+        let grew = self.shown.borrow().first() != look.first();
         while let Some(c) = self.feed.first_child() {
             self.feed.remove(&c);
         }
@@ -254,11 +266,7 @@ impl Page {
         }
         self.shown.replace(look);
         if grew {
-            // Once the new entry has its height.
-            let adj = self.scroll.vadjustment();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
-                adj.set_value(adj.upper() - adj.page_size());
-            });
+            self.scroll.vadjustment().set_value(0.0);
         }
     }
 
@@ -374,7 +382,7 @@ impl Page {
                 };
                 let (a, b) = (s.clone(), s.clone());
                 chip("Copy", true, Box::new(move |h| h.copy_screenshot(&a, say(h))));
-                chip("Save to Desktop", false, Box::new(move |h| h.save_screenshot(&b, say(h))));
+                chip("Save to desktop", false, Box::new(move |h| h.save_screenshot(&b, say(h))));
                 col.append(&buttons);
                 if let Some(words) = said {
                     col.append(&text(words, &["cg-caption", "cg-ink-muted"]));
@@ -417,7 +425,7 @@ fn sample_shot() -> conduit_ffi::ScreenshotInfo {
     let picture = crate::design::backdrop::procedural_scene(180, 400, 0.58, true, 11).texture();
     conduit_ffi::ScreenshotInfo {
         media_id: 0,
-        vfs_path: String::new(),
+        vfs_path: "/Pictures/Screenshots/sample.png".into(),
         name: "Sample_screenshot_20261225_101500.png".into(),
         mime: "image/png".into(),
         size_bytes: 1_800_000,
@@ -435,7 +443,7 @@ fn samples() -> Vec<ActivityEntry> {
     let now = policy::now_ms();
     let e = |id, minutes: i64, what| ActivityEntry { id, at_ms: now - minutes * 60_000, what };
     let sent = |name: &str| Batch {
-        files: vec![Row { file: Snapshot { id: 1, name: name.into(), incoming: false, total: 840_000, done: 840_000 }, state: FileState::Done }],
+        files: vec![Row { file: Snapshot { id: 1, name: name.into(), incoming: false, total: 840_000, done: 840_000, waiting: false }, state: FileState::Done }],
         started_ms: 0,
         ended_ms: Some(900),
         ..Batch::default()
@@ -480,6 +488,6 @@ mod tests {
     #[test]
     fn times_and_counts_read_plainly() {
         assert_eq!((when(5_000, 4_000), when(5 * 60_000, 0)), ("now".into(), "5 min ago".into()));
-        assert_eq!((count_text(0), count_text(1), count_text(2)), ("0 events".into(), "1 event".into(), "2 events".into()));
+        assert_eq!((count_text(0), count_text(1), count_text(2)), ("".into(), "1 event".into(), "2 events".into()));
     }
 }

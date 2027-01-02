@@ -100,18 +100,13 @@ extension GlassColors {
             onSurface: ThemeRGB(p.onSurface), onSurfaceVariant: ThemeRGB(p.onSurfaceVariant),
             outline: ThemeRGB(p.outline), primary: ThemeRGB(p.primary), onPrimary: ThemeRGB(p.onPrimary),
             error: ThemeRGB(p.error),
-            primaryFill: Pair(fill: ThemeRGB(p.primaryContainer), text: ThemeRGB(p.onPrimaryContainer)),
+            primaryFill: Pair(fill: ThemeRGB(p.strong.color), text: ThemeRGB(p.strong.text)),
             errorFill: Pair(fill: ThemeRGB(p.errorContainer), text: ThemeRGB(p.onErrorContainer))
         )
     }
 }
 
-extension PixelPalette {
-    /// `primary` as a hovered button's fill: glass changes only `primary` text.
-    func hoverFill(_ glass: PixelGlass?) -> Color { glass?.theme.primary ?? primary }
-}
-
-private extension ThemeRGB {
+extension ThemeRGB {
     init(_ color: Color) {
         let c = NSColor(color).usingColorSpace(.sRGB) ?? .black
         self.init(r: c.redComponent, g: c.greenComponent, b: c.blueComponent)
@@ -121,7 +116,7 @@ private extension ThemeRGB {
 private extension PixelPalette {
     /// `surface` stays solid, as `overAmbient` keeps it.
     func glass(_ text: GlassRecipe.Text, opacity: Double) -> PixelPalette {
-        PixelPalette(
+        var palette = PixelPalette(
             isDark: isDark, seedHex: seedHex, surface: surface,
             surfaceContainerLowest: surfaceContainerLowest.opacity(opacity),
             surfaceContainerLow: surfaceContainerLow.opacity(opacity),
@@ -135,5 +130,7 @@ private extension PixelPalette {
             outline: Color(text.outline), outlineVariant: outlineVariant,
             error: Color(text.error), errorContainer: errorContainer, onErrorContainer: onErrorContainer
         )
+        palette.ownStrong = strong
+        return palette
     }
 }

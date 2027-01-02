@@ -279,6 +279,7 @@ mod tests {
             is_media: false,
             is_silent: false,
             is_alerting: false,
+            is_call: false,
             title: "t".into(),
             text: text.into(),
             actions: vec![],

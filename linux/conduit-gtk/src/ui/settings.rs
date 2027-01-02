@@ -1,14 +1,13 @@
-//! The content of the Settings window, laid out like the Mac's `UI/SettingsView.swift`: group names in
-//! capitals over rows with an icon in a circle, a title, a line and the control at the end, in the Mac's order.
-//! What only this app has (mirror and camera, the interface font, the health of this computer with its
-//! firewall) follows after the Mac's groups, About closes the page.
+//! The content of the Settings window, in the groups and the order the Mac has (`UI/SettingsView.swift`): one
+//! page with a list of the groups ([`GROUPS`]) at its side, or above it in a narrow window. In a group are
+//! parts with a small name over rows: an icon in a circle, a title, a line and the control at the end.
 //!
 //! Every switch writes the setting and applies it live (directly, or through
 //! `session::sync_live_settings`); switches whose effect needs something missing say so in
 //! their subtitle instead of pretending.
 //!
-//! Every row and group has an id (its widget name). [`show_category`] and the search beside the title
-//! ([`INDEX`]) scroll to one and mark it for a moment.
+//! Every row and part has an id (its widget name). [`show_category`] and the search beside the title
+//! ([`INDEX`]) open what it is folded into, scroll to it and mark it for a moment.
 //!
 //! `CONDUIT_DEMO=1` (the screenshot harness) fills the phones and permissions with labelled sample
 //! data; every control stays wired to the real state.
@@ -22,6 +21,7 @@ use crate::design::widgets::controls::pixel_switch;
 use crate::design::widgets::lens::SegmentedControl;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
+use crate::mirror::parts::{fold, unfold};
 use crate::scrcpy_ui::{mirror_prefs, pc_sizes, pcmode, prefs};
 use crate::session;
 use crate::state::{state_label, Changes, PairingActivity, SecretLocation, StateData};
@@ -42,11 +42,34 @@ use std::time::Duration;
 
 pub(crate) mod mirror_part;
 pub(crate) mod phone_setup;
+#[cfg(test)]
+mod reach_tests;
+mod row;
 
 pub(crate) const MODES: [TransportMode; 3] = [TransportMode::Auto, TransportMode::UsbOnly, TransportMode::WifiOnly];
-pub(crate) const MODE_LABELS: [&str; 3] = ["Auto", "USB Only", "Wi-Fi Only"];
+pub(crate) const MODE_LABELS: [&str; 3] = ["Auto", "Cable", "Wi-Fi"];
 
-/// One thing the search finds: the panel it is in, its title, further words people look for, and
+/// The groups in page order, each with its symbol.
+pub const GROUPS: [(&str, &str); 8] = [
+    (PHONE, sym::PHONE),
+    (ALERTS, sym::ALERTS),
+    (SHARING, sym::CLIPBOARD),
+    (MIRROR, sym::SCREEN),
+    (LOOK, sym::PALETTE),
+    (SHORTCUTS, sym::KEYBOARD),
+    (COMPUTER, sym::DESKTOP),
+    (ABOUT, sym::INFO),
+];
+const PHONE: &str = "Phone";
+const ALERTS: &str = "Alerts and calls";
+const SHARING: &str = "Clipboard and files";
+const MIRROR: &str = "Mirror and PC Mode";
+const LOOK: &str = "Look";
+const SHORTCUTS: &str = "Shortcuts";
+const COMPUTER: &str = "This computer";
+const ABOUT: &str = "About";
+
+/// One thing the search finds: the group it is in, its title, further words people look for, and
 /// the id (widget name) of its row or panel.
 pub struct Entry {
     pub place: &'static str,
@@ -59,52 +82,57 @@ pub(crate) const fn entry(place: &'static str, id: &'static str, title: &'static
     Entry { place, title, words, id }
 }
 
-/// The setting rows and groups the search finds, in page order.
+/// The setting rows and parts the search finds, in page order. `words` keeps what a setting was called before.
 pub const INDEX: &[Entry] = &[
-    entry("Device pairing & wireless", "phone", "Your phones", "paired device rename unpair forget switch add pair qr code"),
-    entry("Device pairing & wireless", "auto_switch_phone", "Switch Automatically", "nearby other phone"),
-    entry("Device pairing & wireless", "connection", "Connection Mode", "usb cable wi-fi wifi automatic transport route"),
-    entry("Device pairing & wireless", "link_facts", "Link & Encryption", "keys pairing keyring latency address wi-fi wifi android version model"),
-    entry("Set up your phone", "phone_setup", "Set Up the Phone", "permissions grant automatic accessibility notification access"),
-    entry("Control this computer", "remote", "Control this computer from the phone", "remote touchpad keyboard mouse input allow"),
-    entry("Wireless scrcpy", "wireless", "Wireless scrcpy", "adb arm disarm bridge wi-fi wifi"),
-    entry("Wireless scrcpy", "idle_disarm", "Idle Auto-Disarm", "timer turn off unused bridge"),
-    entry("Wallpaper & Style", "appearance", "Theme and look", "dark light colour color accent wallpaper glass pixel transparency blur opacity tint terminal"),
-    entry("Phone permissions", "permissions", "Phone Permissions", "notification access all files restricted settings grant"),
-    entry("Phone permissions", "calls", "Call Alerts", "incoming answer decline ringing awareness"),
-    entry("Preferences", "home_player", "Now Playing on Home", "music player media tall side top artwork horizontal vertical"),
-    entry("Preferences", "autostart", "Open at Login", "autostart start boot"),
-    entry("Preferences", "start_hidden", "Start in the Background", "tray hidden"),
-    entry("Preferences", "auto_pair_over_usb", "Pair Automatically over USB", "cable plug in zero click trust"),
-    entry("Preferences", "find_phone_behind_router", "Find Phone Behind a Router", "tether ethernet network extender hop"),
-    entry("Preferences", "clipboard_autosync", "Auto-Sync Clipboard", "copy paste"),
-    entry("Preferences", "floating_alerts", "Floating Alerts", "notifications desktop toast popup"),
-    entry("Preferences", "hide_sensitive_apps", "Hide Sensitive Apps", "bank wallet authenticator privacy redact"),
-    entry("Preferences", "screenshot_popups", "Screenshot Handoff", "preview picture popup"),
-    entry("Preferences", "auto_copy_screenshots", "Auto-Copy Screenshots", "clipboard picture image"),
-    entry("Mirror", "game_controllers", "Game Controllers", "gamepad joystick controller play"),
-    entry("Mirror", "stream_meter", "Show Stream Numbers", "meter latency delay lag statistics"),
-    entry("PC Mode", "pc_move_apps", "Move Apps to Phone When PC Mode Closes", "keep apps end"),
-    entry("PC Mode", "pc_right_click", "Right-Click", "right click mouse context menu back"),
-    entry("PC Mode", "pc_resolution", "Resolution", "desktop display size match screen 4k 1080p"),
-    entry("PC Mode", "pc_density", "Text and Window Size", "density scale dpi compact large"),
-    entry("PC Mode", "pc_style", "Window", "full screen windowed borderless"),
-    entry("PC Mode", "pc_monitor", "Monitor", "display screen"),
-    entry("PC Mode", "pc_audio", "Play Sound Here", "audio speakers"),
-    entry("Keyboard shortcuts", "keyboard", "Keyboard Shortcuts", "keys bindings hotkey global hyprland"),
-    entry("Local tools", "tools", "Tool paths", "adb scrcpy path program location"),
-    entry("Mirror & camera", "mirror_quality", "Mirror Quality", "preset resolution sharp data saver balanced"),
-    entry("Mirror & camera", "mirror_fps", "Frame Rate", "fps hz smooth 120 60"),
-    entry("Mirror & camera", "mirror_bit_rate", "Bit Rate", "mbit bandwidth"),
-    entry("Mirror & camera", "mirror_view", "Show the Mirror In", "scrcpy window app"),
-    entry("Mirror & camera", "stay_awake", "Stay Awake", "sleep screen timeout"),
-    entry("Mirror & camera", "turn_screen_off", "Turn Phone Screen Off", "dark display"),
-    entry("Mirror & camera", "camera_view", "Show the Camera In", "scrcpy window app"),
-    entry("Mirror & camera", "webcam", "Webcam Device", "v4l2loopback video call camera"),
-    entry("Interface font", "font", "Interface Font", "typeface text inter"),
-    entry("This computer", "computer", "This Computer", "health missing install tray keyring fuse clipboard tools webcam"),
-    entry("This computer", "firewall", "Firewall", "ufw firewalld port blocked pairing"),
-    entry("Conduit", "about", "About Conduit", "version privacy telemetry account what's new changelog"),
+    entry(PHONE, "phone", "Your phones", "paired device rename unpair forget switch add pair qr code"),
+    entry(PHONE, "auto_switch_phone", "Switch phones by itself", "automatically nearby other phone"),
+    entry(PHONE, "connection", "Connect over", "connection mode usb cable wi-fi wifi only automatic transport route"),
+    entry(PHONE, "auto_pair_over_usb", "Pair by itself over the cable", "automatically usb plug in zero click trust"),
+    entry(PHONE, "find_phone_behind_router", "Find the phone behind a router", "tether ethernet network extender hop"),
+    entry(PHONE, "phone_setup", "Set up your phone", "permissions grant automatic accessibility notification access keep allowed call hold keypad speaker broken cracked dead dark black screen display mirror opens by itself"),
+    entry(PHONE, "permissions", "What the phone reports", "phone permissions notification access all files restricted settings grant"),
+    entry(PHONE, "remote", "Let this phone control this computer", "remote touchpad keyboard mouse input allow"),
+    entry(PHONE, "link_facts", "Details", "link encryption keys pairing keyring latency address lan wi-fi wifi android version model peer"),
+    entry(ALERTS, "floating_alerts", "Floating alerts", "notifications desktop toast popup"),
+    entry(ALERTS, "hide_sensitive_apps", "Hide sensitive apps", "bank wallet authenticator privacy redact"),
+    entry(ALERTS, "calls", "Call alerts", "incoming answer decline ringing awareness"),
+    entry(ALERTS, "call_sound", "Record calls, talk through this computer", "recording calls voice hands-free folder where saved turn off disable"),
+    entry(ALERTS, "call_devices", "Sound of calls on this computer", "microphone speaker headphones headset input output device choose"),
+    entry(ALERTS, "test_alert", "Test alert", "try notification sample"),
+    entry(SHARING, "clipboard_autosync", "Shared clipboard", "copy paste auto-sync"),
+    entry(SHARING, "screenshot_popups", "Photos and screenshots", "phone screenshots handoff camera photo preview picture popup"),
+    entry(SHARING, "auto_copy_screenshots", "Copy photos and screenshots by itself", "auto-copy clipboard photo picture image"),
+    entry(SHARING, "save_new_pictures", "Save new photos and screenshots by itself", "backup folder pictures camera automatic keep import"),
+    entry(MIRROR, "wireless", "Screen over Wi-Fi", "wireless scrcpy adb arm disarm bridge wi-fi wifi"),
+    entry(MIRROR, "idle_disarm", "Turn off when unused", "idle auto-disarm timer bridge"),
+    entry(MIRROR, "mirror_when_app_opens", "Turn on Mirror when app opens", "automatic start launch login by itself screen phone"),
+    entry(MIRROR, "mirror_quality", "Picture quality", "mirror preset resolution sharp data saver balanced"),
+    entry(MIRROR, "mirror_fps", "Frame rate", "fps hz smooth 120 60"),
+    entry(MIRROR, "mirror_bit_rate", "Bit rate (Mbit/s)", "mbps bandwidth"),
+    entry(MIRROR, "mirror_view", "Open the phone's screen in", "show the mirror scrcpy window app"),
+    entry(MIRROR, "stay_awake", "Stay awake", "sleep screen timeout"),
+    entry(MIRROR, "turn_screen_off", "Turn the phone's screen off", "dark display"),
+    entry(MIRROR, "camera_view", "Open the camera in", "show scrcpy window app"),
+    entry(MIRROR, "webcam", "Webcam device", "v4l2loopback video call camera"),
+    entry(MIRROR, "game_controllers", "Game controllers", "gamepad joystick controller play"),
+    entry(MIRROR, "stream_meter", "Show stream numbers", "meter latency delay lag statistics"),
+    entry(MIRROR, "pc_resolution", "Display resolution", "pc mode desktop size match screen 4k 1080p"),
+    entry(MIRROR, "pc_density", "Text and window size", "density scale dpi compact large"),
+    entry(MIRROR, "pc_style", "Window", "full screen windowed borderless"),
+    entry(MIRROR, "pc_monitor", "Screen", "monitor display"),
+    entry(MIRROR, "pc_audio", "Phone sound here", "play audio passthrough speakers pc mode"),
+    entry(MIRROR, "pc_right_click", "Right click goes back", "right-click mouse context menu"),
+    entry(MIRROR, "pc_move_apps", "Keep apps open on the phone when PC Mode ends", "move apps to phone closes"),
+    entry(LOOK, "appearance", "Theme and look", "dark mode light colour color accent wallpaper & style glass pixel transparency blur opacity tint terminal"),
+    entry(LOOK, "home_player", "Now playing on Home", "music player media tall side top artwork horizontal vertical"),
+    entry(LOOK, "font", "Interface font", "typeface text inter"),
+    entry(SHORTCUTS, "keyboard", "Keyboard shortcuts", "keys bindings hotkey global hyprland"),
+    entry(COMPUTER, "autostart", "Open at login", "autostart start boot"),
+    entry(COMPUTER, "start_hidden", "Start in the background", "tray hidden"),
+    entry(COMPUTER, "computer", "What works here", "health missing install tray keyring fuse clipboard tools webcam"),
+    entry(COMPUTER, "firewall", "Firewall", "ufw firewalld port blocked pairing"),
+    entry(COMPUTER, "tools", "Tool paths", "local adb scrcpy path program location"),
+    entry(ABOUT, "about", "About Conduit", "version privacy telemetry account what's new changelog help"),
 ];
 
 /// Ids that stand for more than one row ([`show_category`] also takes any row's id).
@@ -150,7 +178,7 @@ thread_local! {
     static PAGE: RefCell<glib::WeakRef<gtk::ScrolledWindow>> = RefCell::new(glib::WeakRef::new());
 }
 
-/// Opens Settings scrolled to the group or row `id` (see [`PANELS`] and [`INDEX`]).
+/// Opens Settings scrolled to the part or row `id` (see [`PANELS`] and [`INDEX`]).
 pub fn show_category(ctx: &Ctx, id: &str) {
     if mac::enabled() {
         return crate::ui::mac::settings::show(ctx, id);
@@ -181,17 +209,32 @@ pub(crate) fn scroll_to(scroll: &gtk::ScrolledWindow, id: &str) {
         log::warn!("settings: nothing named {id}");
         return;
     };
+    unfold(&w);
     // Focus first: the viewport follows it, and the position below has the last word.
     if !w.grab_focus() {
         w.child_focus(gtk::DirectionType::TabForward);
     }
+    // What was just unfolded has its place after the next frame.
+    let first = Cell::new(true);
+    let id = id.to_owned();
+    scroll.add_tick_callback(move |scroll, _| {
+        if first.replace(false) {
+            return glib::ControlFlow::Continue;
+        }
+        bring_up(scroll, &w, PANELS.contains(&id.as_str()));
+        glib::ControlFlow::Break
+    });
+}
+
+/// Scrolls `w` to the top and marks it for a moment.
+fn bring_up(scroll: &gtk::ScrolledWindow, w: &gtk::Widget, whole: bool) {
     // Measured in the content: a viewport moves it, so there the place depends on the scrolling.
     let Some(child) = scroll.child() else { return };
     let child = child.downcast_ref::<gtk::Viewport>().and_then(|v| v.child()).unwrap_or(child);
     if let Some(p) = w.compute_point(&child, &gtk::graphene::Point::zero()) {
         let adj = scroll.vadjustment();
         // A row lands below the top edge with some of its group above it.
-        let top = f64::from(p.y()) - f64::from(if PANELS.contains(&id) { space::L } else { space::XXL * 2 });
+        let top = f64::from(p.y()) - f64::from(if whole { space::L } else { space::XXL * 2 });
         adj.set_value(top.clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
     }
     w.add_css_class("cs-found");
@@ -226,7 +269,7 @@ fn search_box() -> gtk::SearchEntry {
     entry.add_css_class("cs-on-page");
     entry.add_css_class("cs-find");
     entry.set_placeholder_text(Some("Search settings"));
-    entry.set_width_chars(16);
+    entry.set_width_chars(8);
     entry.set_max_width_chars(24);
     entry.set_valign(gtk::Align::Center);
     set_accessible_label(&entry, "Search settings", false);
@@ -256,6 +299,7 @@ fn search_box() -> gtk::SearchEntry {
     pop.set_offset(0, 6);
     // The entry keeps the keyboard while typing.
     pop.set_autohide(false);
+    pop.set_hexpand(false);
     pop.set_parent(&entry);
     entry.connect_destroy({
         let pop = pop.downgrade();
@@ -351,45 +395,69 @@ fn search_box() -> gtk::SearchEntry {
     entry
 }
 
-const SUBTITLE: &str = "Pairing & wireless, wallpaper & style, phone permissions, continuity toggles, keyboard shortcuts & local tools";
+/// A group of the page: its name over its parts, which keep their ids.
+fn group(title: &str, id: &str, parts: &[(&str, gtk::Widget)]) -> gtk::Box {
+    let root = gtk::Box::new(gtk::Orientation::Vertical, space::L);
+    root.set_widget_name(id);
+    let name = text(title, &["cg-title", "cg-ink"]);
+    name.set_accessible_role(gtk::AccessibleRole::Heading);
+    root.append(&name);
+    for (id, w) in parts {
+        if !id.is_empty() {
+            w.set_widget_name(id);
+        }
+        root.append(w);
+    }
+    root
+}
 
 pub fn build(ctx: &Ctx) -> gtk::Widget {
     ensure_css();
-    let head = PageHead::new("Settings", SUBTITLE);
-    flow(&head.root);
+    crate::mirror::parts::install_css();
+    let head = PageHead::new("Settings", "");
+    head.subtitle.set_visible(false);
     head.actions.append(&search_box());
+    head.root.set_margin_top(12);
 
-    let page = gtk::Box::new(gtk::Orientation::Vertical, space::L);
-    page.set_margin_top(12);
+    let page = gtk::Box::new(gtk::Orientation::Vertical, space::XXL);
+    page.set_margin_top(4);
     page.set_margin_bottom(MARGIN);
-    page.set_margin_start(MARGIN);
-    page.set_margin_end(MARGIN);
-    page.append(&head.root);
     let shortcuts = match crate::shortcuts::coordinator() {
         Some(coord) => crate::shortcuts::editor::panel_widget(&coord),
         None => shortcuts_unavailable(),
     };
-    for (id, w) in [
-        ("", pairing_group(ctx)),
-        ("phone_setup", phone_setup::group(ctx)),
-        ("remote", remote_group(ctx)),
-        ("wireless", wireless_group(ctx)),
-        ("appearance", crate::theme::studio::card(ctx, &crate::theme::install(ctx))),
-        ("permissions", permissions_group(ctx)),
-        ("alerts", preferences_group(ctx)),
-        ("mirror", mirror_part::group(ctx)),
-        ("pcmode", pc_mode_group(ctx)),
-        ("keyboard", shortcuts),
-        ("tools", tools_group(ctx)),
-        ("mirroring", mirror_group(ctx)),
-        ("font", font_group(ctx)),
-        ("computer", computer_group(ctx)),
-        ("about", about_card(ctx)),
-    ] {
-        if !id.is_empty() {
-            w.set_widget_name(id);
-        }
-        page.append(&w);
+    shortcuts.set_widget_name("keyboard");
+    let shortcuts = fold(ctx, "shortcuts", ["Show all shortcuts", "Hide shortcuts"], "Show all shortcuts", &shortcuts);
+    let groups = [
+        group(PHONE, "", &[
+            ("", pairing_group(ctx)),
+            ("phone_setup", phone_setup::group(ctx)),
+            ("permissions", permissions_group(ctx)),
+            ("remote", remote_group(ctx)),
+            ("", details(ctx)),
+        ]),
+        group(ALERTS, "alerts", &[("", alerts_group(ctx))]),
+        group(SHARING, "", &[("", sharing_group(ctx))]),
+        group(MIRROR, "mirror", &[
+            ("wireless", wireless_group(ctx)),
+            ("mirroring", mirror_group(ctx)),
+            ("pcmode", pc_mode_group(ctx)),
+        ]),
+        group(LOOK, "", &[
+            ("appearance", crate::theme::studio::card(ctx, &crate::theme::install(ctx))),
+            ("", home_group(ctx)),
+            ("font", font_group(ctx)),
+        ]),
+        group(SHORTCUTS, "", &[("", shortcuts.upcast())]),
+        group(COMPUTER, "", &[
+            ("", startup_group(ctx)),
+            ("computer", computer_group(ctx)),
+            ("tools", tools_group(ctx)),
+        ]),
+        group(ABOUT, "about", &[("", about_card(ctx))]),
+    ];
+    for g in &groups {
+        page.append(g);
     }
 
     let scroll = gtk::ScrolledWindow::new();
@@ -398,28 +466,131 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     scroll.set_hexpand(true);
     scroll.set_child(Some(&page));
     PAGE.with(|p| p.borrow().set(Some(&scroll)));
+    let (side, list) = group_list(&scroll, groups);
 
+    let below = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    below.append(&side);
+    below.append(&scroll);
+    let all = gtk::Box::new(gtk::Orientation::Vertical, space::M);
+    all.append(&head.root);
+    all.append(&below);
     let bin = adw::BreakpointBin::new();
     bin.set_size_request(320, 240);
-    bin.set_child(Some(&scroll));
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-        adw::BreakpointConditionLengthType::MaxWidth,
-        NARROW_PX,
-        adw::LengthUnit::Px,
-    ));
-    for side in ["margin-start", "margin-end"] {
-        narrow.add_setter(&page, side, Some(&MARGIN_NARROW.to_value()));
+    bin.set_child(Some(&all));
+    // Before the setters, which go back to what they find now.
+    for w in [head.root.upcast_ref::<gtk::Widget>(), page.upcast_ref(), side.upcast_ref()] {
+        w.set_margin_start(MARGIN);
     }
-    let weak = page.downgrade();
-    narrow.connect_apply(move |_| set_narrow(&weak, true));
-    let weak = page.downgrade();
-    narrow.connect_unapply(move |_| set_narrow(&weak, false));
-    bin.add_breakpoint(narrow);
+    for w in [&head.root, &page] {
+        w.set_margin_end(MARGIN);
+    }
+    for (width, margin) in [(SIDE_PX, MARGIN), (NARROW_PX, MARGIN_NARROW)] {
+        let b = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            width,
+            adw::LengthUnit::Px,
+        ));
+        for w in [below.upcast_ref::<gtk::Widget>(), side.upcast_ref()] {
+            b.add_setter(w, "margin-start", Some(&0.to_value()));
+        }
+        b.add_setter(&below, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
+        b.add_setter(&below, "spacing", Some(&space::M.to_value()));
+        b.add_setter(&list, "orientation", Some(&gtk::Orientation::Horizontal.to_value()));
+        b.add_setter(&list, "margin-start", Some(&margin.to_value()));
+        b.add_setter(&list, "margin-end", Some(&margin.to_value()));
+        b.add_setter(&side, "hscrollbar-policy", Some(&gtk::PolicyType::External.to_value()));
+        b.add_setter(&side, "vscrollbar-policy", Some(&gtk::PolicyType::Never.to_value()));
+        for w in [&head.root, &page] {
+            b.add_setter(w, "margin-start", Some(&margin.to_value()));
+            b.add_setter(w, "margin-end", Some(&margin.to_value()));
+        }
+        if width == NARROW_PX {
+            let weak = page.downgrade();
+            b.connect_apply(move |_| set_narrow(&weak, true));
+            let weak = page.downgrade();
+            b.connect_unapply(move |_| set_narrow(&weak, false));
+        }
+        bin.add_breakpoint(b);
+    }
     bin.upcast()
+}
+
+/// The names of the groups, each leading to its own; the one in view is marked.
+fn group_list(scroll: &gtk::ScrolledWindow, groups: [gtk::Box; GROUPS.len()]) -> (gtk::ScrolledWindow, gtk::Box) {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let side = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&list).build();
+    side.set_propagate_natural_width(true);
+    side.set_propagate_natural_height(true);
+    for (title, symbol) in GROUPS {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.append(&crate::design::icon(symbol, 18, false));
+        line.append(&text(title, &["cg-label"]));
+        let b = gtk::ToggleButton::builder().child(&line).build();
+        b.add_css_class("cs-tab");
+        set_accessible_label(&b, title, false);
+        b.set_group(list.first_child().and_downcast::<gtk::ToggleButton>().as_ref());
+        list.append(&b);
+    }
+    let mark = {
+        let (side, list) = (side.downgrade(), list.downgrade());
+        move |i: usize| {
+            let (Some(side), Some(list)) = (side.upgrade(), list.upgrade()) else { return };
+            let Some(tab) = tabs(&list).nth(i) else { return };
+            tab.set_active(true);
+            // In a strip it may be out of sight.
+            if let Some(b) = tab.compute_bounds(&list) {
+                let x = f64::from(b.x());
+                side.hadjustment().clamp_page(x, x + f64::from(b.width()) + f64::from(2 * list.margin_start()));
+            }
+        }
+    };
+    let tops = {
+        let groups = groups.map(|g| g.downgrade());
+        // In the page, which the viewport moves only after the scroll position has changed.
+        move || -> Vec<f64> {
+            let top = |g: &gtk::Box| Some(f64::from(g.compute_bounds(&g.parent()?)?.y()));
+            groups.iter().map(|g| g.upgrade().as_ref().and_then(top).unwrap_or(f64::MAX)).collect()
+        }
+    };
+    for (i, b) in tabs(&list).enumerate() {
+        let (scroll, tops, mark) = (scroll.downgrade(), tops.clone(), mark.clone());
+        b.connect_clicked(move |_| {
+            if let Some(s) = scroll.upgrade() {
+                s.vadjustment().set_value(tops()[i]);
+            }
+            // The last ones are too short to get to the top.
+            mark(i);
+        });
+    }
+    let follow = move |v: &gtk::Adjustment| mark(group_at(&tops(), v.value(), v.upper() - v.page_size()));
+    scroll.vadjustment().connect_value_changed(follow.clone());
+    scroll.vadjustment().connect_changed(move |v| {
+        // Not while the page is being laid out.
+        let (follow, v) = (follow.clone(), v.clone());
+        glib::idle_add_local_once(move || follow(&v));
+    });
+    if let Some(first) = tabs(&list).next() {
+        first.set_active(true);
+    }
+    (side, list)
+}
+
+fn tabs(list: &gtk::Box) -> impl Iterator<Item = gtk::ToggleButton> {
+    std::iter::successors(list.first_child(), |w| w.next_sibling()).filter_map(|w| w.downcast().ok())
+}
+
+/// The group in view when the page is scrolled to `at` of `most`.
+fn group_at(tops: &[f64], at: f64, most: f64) -> usize {
+    if at > 0.0 && at >= most - 1.0 {
+        return tops.len() - 1;
+    }
+    tops.iter().rposition(|top| *top <= at + f64::from(space::XXL)).unwrap_or(0)
 }
 
 // ---- Narrow pages -----------------------------------------------------------------------------
 
+/// Up to this width the list of groups is above them, not at the side.
+const SIDE_PX: f64 = 859.0;
 /// Up to this width a row's control stands under its text.
 const NARROW_PX: f64 = 680.0;
 const MARGIN: i32 = 28;
@@ -479,10 +650,10 @@ pub struct HeroView {
 
 /// [`HeroView`] for the real state.
 pub fn hero_view(d: &StateData) -> HeroView {
-    let route = match d.route_badge() {
-        Some(r) => r,
-        None if d.session.state == ConnState::Disconnected => "Offline".to_owned(),
-        None => state_label(d.session.state).to_owned(),
+    let route = match d.is_active() {
+        true => way(d).to_owned(),
+        false if d.session.state == ConnState::Disconnected => "Offline".to_owned(),
+        false => state_label(d.session.state).to_owned(),
     };
     let wifi = lan_line(d);
     let busy = d.pairing != PairingActivity::Idle;
@@ -505,18 +676,18 @@ pub fn hero_view(d: &StateData) -> HeroView {
             let lead = if busy {
                 "Pairing in progress. Follow the steps on the phone.".to_owned()
             } else if d.is_active() {
-                format!(
-                    "Linked over {}, end-to-end encrypted. Session keys are new for every connection.",
-                    d.route_label()
-                )
+                match way(d) {
+                    CABLE => "Connected by cable.".to_owned(),
+                    air => format!("Connected over {air}, encrypted from end to end."),
+                }
             } else if let Some(problem) = d.problem_text() {
                 problem
             } else {
-                "Paired, not linked right now. Plug in USB or join the phone's Wi-Fi and Conduit reconnects by itself."
+                "Not connected. Plug in the cable, or bring the phone onto the same Wi-Fi. It connects by itself."
                     .to_owned()
             };
             HeroView {
-                meta: format!("{name} · paired · id {}", short_id(&p.peer_id)),
+                meta: format!("{name} · paired"),
                 lead,
                 paired: true,
                 route,
@@ -528,8 +699,7 @@ pub fn hero_view(d: &StateData) -> HeroView {
             lead: if busy {
                 "Pairing in progress. Follow the steps on the phone.".to_owned()
             } else {
-                "Pair once with a QR code or a short code. After that Conduit links over USB or encrypted Wi-Fi by \
-                 itself, with no account and no server."
+                "Set it up once. After that it connects by itself, by cable or over Wi-Fi, with no account and no server."
                     .to_owned()
             },
             paired: false,
@@ -539,14 +709,24 @@ pub fn hero_view(d: &StateData) -> HeroView {
     }
 }
 
+const CABLE: &str = "Cable";
+
+/// What carries the link: the cable, "Wi-Fi" or "Ethernet".
+pub(crate) fn way(d: &StateData) -> &'static str {
+    match d.session.route {
+        conduit_ffi::ActiveRoute::Usb => CABLE,
+        _ => d.air_name(),
+    }
+}
+
 /// Labelled sample for demo runs (`CONDUIT_DEMO=1`).
 pub fn demo_hero_view() -> HeroView {
     use crate::design::demo;
     HeroView {
         meta: format!("{} · paired · sample data", demo::LENS_MODEL),
-        lead: "Linked over USB, end-to-end encrypted. Session keys are new for every connection.".to_owned(),
+        lead: "Connected by cable.".to_owned(),
         paired: true,
-        route: format!("USB · {} ms", demo::LENS_LATENCY_MS),
+        route: CABLE.to_owned(),
         wifi: "On, listening. Dialing: 192.0.2.24 (sample)".to_owned(),
     }
 }
@@ -556,7 +736,7 @@ pub fn lan_line(d: &StateData) -> String {
     let dial = if d.lan_hosts.is_empty() { "none known".to_owned() } else { d.lan_hosts.join(", ") };
     match &d.phone_lan {
         Some(l) if !l.wireless_enabled => {
-            format!("Encrypted Wi-Fi is off on the phone (USB only). Dialing: {dial}")
+            format!("Wi-Fi is off in the phone's Conduit app. Dialing: {dial}")
         }
         Some(l) if l.listening => format!("On, listening. Dialing: {dial}"),
         Some(_) => format!("On, not listening on a network yet. Dialing: {dial}"),
@@ -583,7 +763,7 @@ pub fn key_storage_line(loc: Option<SecretLocation>) -> &'static str {
 
 /// The phones, how they are reached, and pairing.
 fn pairing_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Device pairing & wireless");
+    let (root, _) = section("Your phones");
     let list = switch_list();
     root.append(&list);
 
@@ -597,7 +777,7 @@ fn pairing_group(ctx: &Ctx) -> gtk::Widget {
         ctx,
         "auto_switch_phone",
         sym::DEVICES,
-        "Switch Automatically",
+        "Switch phones by itself",
         "When this phone is gone and another one is nearby",
         auto,
         |s, v| s.auto_switch_phone = v,
@@ -607,7 +787,7 @@ fn pairing_group(ctx: &Ctx) -> gtk::Widget {
 
     let current = ctx.state.with(|d| d.transport_mode);
     let at = |m: TransportMode| MODES.iter().position(|x| *x == m).unwrap_or(0);
-    let mode = segment_row("connection", "sync_alt", "Connection Mode", mode_note(current), &MODE_LABELS);
+    let mode = segment_row("connection", "sync_alt", "Connect over", mode_note(current), &MODE_LABELS);
     mode.row.light(true);
     mode.set(at(current));
     mode.on_change(ctx, |ctx, i| {
@@ -617,23 +797,13 @@ fn pairing_group(ctx: &Ctx) -> gtk::Widget {
     });
     list.append(&mode.row.row);
 
-    let link = SettingRow::new(Some(sym::LOCK), "Link & Encryption", "");
-    link.row.set_widget_name("link_facts");
-    link.row.set_activatable(false);
-    let facts = Facts::new();
-    facts.root.set_margin_top(6);
-    let phone = facts.add("Phone");
-    let route = facts.add("Route");
-    facts.add("Session keys").set_text("New for every connection (P-256, forward secrecy)");
-    let storage = facts.add("Pairing key");
-    let wifi = facts.add("Phone Wi-Fi");
-    link.add_under(&facts.root);
-    list.append(&link.row);
+    list.append(&auto_pair_row(ctx));
+    list.append(&behind_router_row(ctx));
 
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     flow(&buttons);
-    let qr = PillButton::new("qr_code_2", "Pair via QR", Role::Primary);
-    let code = PillButton::new("key", "Pair via Code", Role::Surface);
+    let qr = PillButton::new("qr_code_2", "", Role::Primary);
+    let code = PillButton::new("key", "Pair with a code", Role::Surface);
     let unpair = PillButton::new(sym::LINK_OFF, "Unpair", Role::Danger);
     unpair.button.set_hexpand(true);
     unpair.button.set_halign(gtk::Align::End);
@@ -671,18 +841,9 @@ fn pairing_group(ctx: &Ctx) -> gtk::Widget {
         auto.set_visible(demo || d.phones.len() > 1);
         mode.set(at(d.transport_mode));
         mode.row.set_subtitle(mode_note(d.transport_mode));
-        phone.set_text(&if demo {
-            format!("{} · Android 16 (sample)", crate::design::demo::LENS_MODEL)
-        } else {
-            phone_line(d)
-        });
-        route.set_text(&v.route);
-        wifi.set_text(&v.wifi);
-        storage.set_text(key_storage_line(d.secret_location));
-        link.light(demo || d.is_active());
 
         let idle = d.pairing == PairingActivity::Idle;
-        qr.set("qr_code_2", if v.paired { "Pair Another via QR" } else { "Pair via QR" }, Role::Primary);
+        qr.set("qr_code_2", "Pair a phone", if v.paired { Role::Surface } else { Role::Primary });
         // Nothing to press while the keyring is being read.
         for b in [&qr, &code] {
             b.button.set_sensitive(idle && d.paired.is_some());
@@ -693,11 +854,37 @@ fn pairing_group(ctx: &Ctx) -> gtk::Widget {
     root.upcast()
 }
 
+/// What only somebody who looks for a fault wants to know, folded away.
+fn details(ctx: &Ctx) -> gtk::Widget {
+    let facts = Facts::new();
+    facts.root.set_widget_name("link_facts");
+    facts.root.add_css_class("cs-cell");
+    let phone = facts.add("Phone");
+    let route = facts.add("Route");
+    let id = facts.add("Phone's id");
+    facts.add("Session keys").set_text("New for every connection (P-256, forward secrecy)");
+    let storage = facts.add("Pairing key");
+    let wifi = facts.add("Phone's Wi-Fi");
+    let demo = crate::design::demo::enabled();
+    ctx.state.listen(move |d: &StateData, ch: Changes| {
+        if !ch.contains(Changes::PAIRING | Changes::SESSION | Changes::PHONE_INFO | Changes::LATENCY | Changes::PHONES) {
+            return;
+        }
+        let v = if demo { demo_hero_view() } else { hero_view(d) };
+        phone.set_text(&if demo { format!("{} · Android 16 (sample)", crate::design::demo::LENS_MODEL) } else { phone_line(d) });
+        route.set_text(&d.route_badge().unwrap_or(v.route));
+        id.set_text(&d.paired_summary().map_or_else(|| "None".to_owned(), |p| short_id(&p.peer_id)));
+        storage.set_text(key_storage_line(d.secret_location));
+        wifi.set_text(&v.wifi);
+    });
+    fold(ctx, "phone_details", ["Details"; 2], "Details of the connection", &facts.root).upcast()
+}
+
 pub(crate) fn mode_note(m: TransportMode) -> &'static str {
     match m {
-        TransportMode::Auto => "USB when plugged in, otherwise encrypted Wi-Fi",
-        TransportMode::UsbOnly => "Only over the USB cable, never over Wi-Fi",
-        TransportMode::WifiOnly => "Only over the encrypted local network, even with a cable plugged in",
+        TransportMode::Auto => "By cable when it is plugged in, else over Wi-Fi",
+        TransportMode::UsbOnly => "Only by cable, never over Wi-Fi",
+        TransportMode::WifiOnly => "Only over the local network, also with the cable plugged in",
     }
 }
 
@@ -804,7 +991,7 @@ pub fn capabilities(c: &Capabilities) -> Vec<Capability> {
             ok: c.scrcpy.is_some(),
             detail: match &c.scrcpy {
                 Some(v) => format!("Version {v}"),
-                None => "Not found: install scrcpy for App windows and the camera.".to_owned(),
+                None => "Not in this copy of Conduit. App windows and recordings need it; Conduit's downloads bring it.".to_owned(),
             },
         },
         Capability {
@@ -814,7 +1001,7 @@ pub fn capabilities(c: &Capabilities) -> Vec<Capability> {
             ok: c.adb.is_some(),
             detail: match &c.adb {
                 Some(p) => p.display().to_string(),
-                None => "Not found: install android-tools (Arch, Fedora) or adb (Debian, Ubuntu). USB needs it.".to_owned(),
+                None => "Not found: install android-tools (Arch, Fedora) or adb (Debian, Ubuntu). The cable needs it.".to_owned(),
             },
         },
         Capability {
@@ -824,9 +1011,9 @@ pub fn capabilities(c: &Capabilities) -> Vec<Capability> {
             ok: clip_ok,
             detail: match (c.wayland, c.wl_clipboard, c.xclip) {
                 (true, true, _) => "wl-clipboard (Wayland)".to_owned(),
-                (true, false, _) => "Install wl-clipboard for clipboard sync on Wayland.".to_owned(),
+                (true, false, _) => "Install wl-clipboard for the shared clipboard on Wayland.".to_owned(),
                 (false, _, true) => "xclip (X11)".to_owned(),
-                (false, _, false) => "Install xclip for clipboard sync on X11.".to_owned(),
+                (false, _, false) => "Install xclip for the shared clipboard on X11.".to_owned(),
             },
         },
     ]
@@ -867,7 +1054,7 @@ pub fn session_line(c: &Capabilities) -> String {
 }
 
 fn computer_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("This computer");
+    let (root, _) = section("What works here");
     let list = plain_list();
     let sum = SettingRow::new(Some(sym::DESKTOP), "Checking this computer…", "");
     let count = StatusChip::plain();
@@ -935,17 +1122,17 @@ pub const PERMISSIONS: &[PermissionSpec] = &[
     PermissionSpec {
         id: "notification_access",
         symbol: sym::ALERTS,
-        title: "Notification Access",
-        subtitle: "Read posted alerts and verification codes from the phone",
+        title: "Notification access",
+        subtitle: "The phone's alerts and codes show up here",
         state: |d| d.permissions.as_ref().map(|p| p.notification_listener_granted),
         adb_fix: Some(&["cmd", "notification", "allow_listener", "com.conduit.companion/com.conduit.companion.NotificationRelayService"]),
-        on_phone: "On the phone: Settings › Apps › Conduit › ⋮ › Allow restricted settings, then turn on Notification access for Conduit.",
+        on_phone: "On the phone, open Conduit › Setup › Notification access. If Android calls it a restricted setting, the same page says how to allow it.",
     },
     PermissionSpec {
         id: "listener_bound",
         symbol: sym::LINK,
-        title: "Notification Listener Bound",
-        subtitle: "Android's listener service is bound to Conduit",
+        title: "Alerts service is running",
+        subtitle: "Android started it, so alerts arrive",
         state: |d| d.permissions.as_ref().map(|p| p.notification_listener_bound),
         adb_fix: None,
         on_phone: "Android starts it once access is on. If it stays off, turn Notification access off and on again for Conduit, or reopen the Conduit app on the phone.",
@@ -953,20 +1140,20 @@ pub const PERMISSIONS: &[PermissionSpec] = &[
     PermissionSpec {
         id: "post_notifications",
         symbol: sym::CHAT,
-        title: "Post Notifications",
-        subtitle: "Lets the companion's background service stay visible and alive",
+        title: "Show notifications",
+        subtitle: "Keeps Conduit running on the phone",
         state: |d| d.permissions.as_ref().map(|p| p.post_notifications_granted),
         adb_fix: Some(&["pm", "grant", "com.conduit.companion", "android.permission.POST_NOTIFICATIONS"]),
-        on_phone: "On the phone: Settings › Apps › Conduit › Notifications › Allow notifications.",
+        on_phone: "On the phone, open Conduit › Setup › Show notifications.",
     },
     PermissionSpec {
         id: "all_files",
         symbol: "folder_shared",
-        title: "All Files Access",
-        subtitle: "Browse, upload and mount shared storage",
+        title: "All files access",
+        subtitle: "Browse, send and get the phone's files",
         state: |d| d.permissions.as_ref().map(|p| p.all_files_access),
         adb_fix: Some(&["appops", "set", "--uid", "com.conduit.companion", "MANAGE_EXTERNAL_STORAGE", "allow"]),
-        on_phone: "On the phone: Settings › Apps › Conduit › Permissions › Files › Allow management of all files.",
+        on_phone: "On the phone, open Conduit › Setup › All files access.",
     },
 ];
 
@@ -976,7 +1163,7 @@ pub fn permissions_summary(values: &[Option<bool>]) -> Option<String> {
         return None;
     }
     let ok = values.iter().filter(|v| **v == Some(true)).count();
-    Some(if ok == values.len() { "All granted".to_owned() } else { format!("{ok} of {} granted", values.len()) })
+    Some(if ok == values.len() { "All allowed".to_owned() } else { format!("{ok} of {} allowed", values.len()) })
 }
 
 /// Runs a permission's adb fix on the paired phone over USB (`adb -s <serial> shell <argv>`),
@@ -984,7 +1171,7 @@ pub fn permissions_summary(values: &[Option<bool>]) -> Option<String> {
 /// green when the phone itself reports the permission.
 pub(crate) fn run_permission_fix(ctx: &Ctx, spec: &'static PermissionSpec, button: &gtk::Button) {
     let (Some(argv), Some(adb), Some(serial)) = (spec.adb_fix, ctx.adb(), ctx.phone_serial()) else {
-        ctx.toast("Plug the phone in over USB to fix this from here");
+        ctx.toast("Plug in the cable to fix this from here");
         return;
     };
     // Only fixed commands for the companion itself ever run.
@@ -1017,7 +1204,7 @@ pub(crate) fn run_permission_fix(ctx: &Ctx, spec: &'static PermissionSpec, butto
                 }
                 Err(e) => {
                     log::warn!("permission fix {} failed: {e}", spec.id);
-                    ctx2.toast("adb couldn't reach the phone. Check the cable and USB debugging");
+                    ctx2.toast("The phone can't be reached. Check the cable and USB debugging");
                 }
             }
         },
@@ -1025,8 +1212,8 @@ pub(crate) fn run_permission_fix(ctx: &Ctx, spec: &'static PermissionSpec, butto
 }
 
 fn permissions_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, head) = section("Phone permissions");
-    let meta = text("", &["cg-caption", "cg-ink-muted"]);
+    let (root, head) = section("What the phone reports");
+    let meta = wrap_label("", &["cg-caption", "cg-ink-muted"]);
     let refresh = PillButton::new("refresh", "Refresh", Role::Tonal).button;
     refresh.set_tooltip_text(Some("Ask the phone again"));
     head.append(&meta);
@@ -1035,13 +1222,9 @@ fn permissions_group(ctx: &Ctx) -> gtk::Widget {
     refresh.connect_clicked(move |_| session::refresh_phone_info_now(&c));
     let list = switch_list();
     permission_rows(ctx, &list, &meta, &refresh);
-    let calls = crate::features::calls::call_alerts_row(ctx);
-    calls.set_widget_name("calls");
-    list.append(&calls);
     root.append(&list);
     root.append(&note(
-        "As the phone reports them; Conduit never assumes. On Android 15 and 16, allow restricted settings first: Settings › \
-         Apps › Conduit › ⋮ › Allow restricted settings. Fix over USB runs one adb command on the paired phone only.",
+        "Android may call Notification access a restricted setting: Conduit › Setup on the phone says how to allow it.",
     ));
     root.upcast()
 }
@@ -1055,9 +1238,9 @@ pub(crate) fn permission_rows(ctx: &Ctx, list: &gtk::ListBox, meta: &gtk::Label,
         r.row.set_activatable(false);
         let chip_w = StatusChip::new();
         chip_w.set("Unknown", Health::Unknown);
-        let fix = small_button("Fix over USB", true);
+        let fix = small_button("Fix by cable", true);
         fix.set_visible(false);
-        set_accessible_label(&fix, &format!("Fix {} over USB", spec.title), false);
+        set_accessible_label(&fix, &format!("Fix {} by cable", spec.title), false);
         {
             let ctx = ctx.clone();
             fix.connect_clicked(move |b| run_permission_fix(&ctx, spec, b));
@@ -1087,9 +1270,9 @@ pub(crate) fn permission_rows(ctx: &Ctx, list: &gtk::ListBox, meta: &gtk::Label,
             fix.set_visible(missing && spec.adb_fix.is_some());
             fix.set_sensitive(usb_ready && !demo);
             fix.set_tooltip_text(Some(if usb_ready {
-                "Grant it with one adb command on the paired phone"
+                "Allows it on the paired phone"
             } else {
-                "Plug the phone in over USB (USB debugging allowed) to fix this from here"
+                "Plug in the cable, with USB debugging allowed, to fix this from here"
             }));
         }
         let meta_text = if demo {
@@ -1102,35 +1285,30 @@ pub(crate) fn permission_rows(ctx: &Ctx, list: &gtk::ListBox, meta: &gtk::Label,
     });
 }
 
-// ---- Connection: Wireless scrcpy, firewall --------------------------------------------------------
+// ---- Screen over Wi-Fi, firewall --------------------------------------------------------
 
 fn wireless_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Wireless scrcpy");
+    let (root, _) = section("Without the cable");
     let list = switch_list();
     let error = note("");
     for c in ["cg-label", "cs-warn-text"] {
         error.add_css_class(c);
     }
-    let arm = PillButton::new(sym::USB, "Arm via USB", Role::Primary).button;
-    let disarm = PillButton::new(sym::LINK_OFF, "Disarm", Role::Surface).button;
-    wireless_rows(ctx, &list, error.clone(), arm.clone(), disarm.clone());
+    let arm = PillButton::new("", "Turn on", Role::Primary).button;
+    let disarm = PillButton::new("", "Pause", Role::Surface).button;
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     flow(&buttons);
-    let open = pixel::link("Open Mirror & Camera", true);
-    open.set_hexpand(true);
-    open.set_halign(gtk::Align::End);
-    for b in [&arm, &disarm, &open] {
+    for b in [&arm, &disarm] {
         buttons.append(b);
     }
     list.append(&bare_row(&buttons));
+    wireless_rows(ctx, &list, error.clone(), arm, disarm);
     list.append(&idle_row(ctx));
-    let c = ctx.clone();
-    open.connect_clicked(move |_| crate::ui::window::show_mirror_page(&c, "mirror"));
     root.append(&list);
     root.append(&error);
     root.append(&note(
-        "Mirror, PC Mode, App windows and Camera over encrypted Wi-Fi through Conduit's own bridge. adb listens on port 5555, \
-         shared with Shizuku.",
+        "The phone's screen, PC Mode, apps in windows and the camera without the cable, over Conduit's encrypted link. Android's \
+         debugging port on the phone (5555) is shared with Shizuku.",
     ));
     root.upcast()
 }
@@ -1141,8 +1319,8 @@ fn idle_row(ctx: &Ctx) -> gtk::ListBoxRow {
     let r = segment_row(
         "idle_disarm",
         "timer",
-        "Idle Auto-Disarm",
-        "Stop the encrypted bridge after no scrcpy use. adb stays on port 5555 for Shizuku; plugging the phone in re-arms.",
+        "Turn off when unused",
+        "After this long without the phone's screen, PC Mode or camera. The cable turns it on again.",
         &idle_labels(),
     );
     let sc = crate::scrcpy_ui::get(ctx);
@@ -1164,12 +1342,12 @@ fn idle_row(ctx: &Ctx) -> gtk::ListBoxRow {
     row
 }
 
-/// Adds the switch with its status to `list` and drives them, the error line and the two buttons.
+/// Puts the switch with its status first in `list` and drives them, the error line and the two buttons.
 pub(crate) fn wireless_rows(ctx: &Ctx, list: &gtk::ListBox, error: gtk::Label, arm: gtk::Button, disarm: gtk::Button) {
-    let (row, sw) = plain_switch_row("wireless_switch", "wifi_tethering", "Wireless scrcpy", "", false);
+    let (row, sw) = plain_switch_row("wireless_switch", "wifi_tethering", "Screen over Wi-Fi", "", false);
     let status = StatusChip::plain();
     row.append_trailing(&status.root);
-    list.append(&row.row);
+    list.prepend(&row.row);
     error.set_visible(false);
 
     let sc = crate::scrcpy_ui::get(ctx);
@@ -1196,12 +1374,17 @@ pub(crate) fn wireless_rows(ctx: &Ctx, list: &gtk::ListBox, error: gtk::Label, a
                 Health::Unknown
             };
             status.set(&st.label(), health);
-            if let Some(l) = arm.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
-                l.set_text(st.arm_label());
+            for (b, words) in [(&arm, st.arm_label()), (&disarm, st.disarm_label())] {
+                match b.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
+                    Some(l) => l.set_text(words),
+                    None => b.set_label(words),
+                }
             }
-            arm.set_sensitive(st.can_arm() && !st.is_armed());
-            arm.set_tooltip_text(st.arm_tooltip());
-            disarm.set_sensitive(st.can_disarm());
+            arm.set_visible(st.can_arm() && !st.is_armed());
+            disarm.set_visible(st.can_disarm());
+            if let Some(row) = arm.ancestor(gtk::ListBoxRow::static_type()) {
+                row.set_visible(arm.get_visible() || disarm.get_visible());
+            }
             let e = sc.wireless.last_error();
             error.set_visible(e.is_some());
             error.set_text(&e.unwrap_or_default());
@@ -1243,7 +1426,7 @@ pub fn firewall_view(fw: Option<conduit_platform::firewall::Firewall>) -> (Strin
         Some(f) => (
             format!("{} blocks incoming connections", f.name()),
             format!(
-                "QR pairing can't reach this computer until port {port}/tcp is open. Run this once in a terminal (pairing with a code over USB works either way):"
+                "QR pairing can't reach this computer until port {port}/tcp is open. Run this once in a terminal (pairing with a code over the cable works either way):"
             ),
             Some(f.allow_command(port)),
         ),
@@ -1295,14 +1478,13 @@ fn firewall_row(ctx: &Ctx) -> gtk::ListBoxRow {
 
 /// The phone as this computer's touchpad and keyboard: the feature's own row (`features::remote_pc`).
 fn remote_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Control this computer");
+    let (root, _) = section("The phone as a touchpad");
     let list = switch_list();
     let service = crate::features::start(ctx).remote_pc.clone();
     list.append(&crate::features::remote_pc::remote_pc_row(ctx, &service));
     root.append(&list);
     root.append(&note(
-        "Off by default. Input arrives only over the encrypted link from the paired phone; no port is opened. Turning it off \
-         removes the virtual input devices at once.",
+        "Only your paired phone can do this, over the encrypted link. No port is opened.",
     ));
     root.upcast()
 }
@@ -1310,8 +1492,8 @@ fn remote_group(ctx: &Ctx) -> gtk::Widget {
 /// Reported state only: "Unknown" until the phone answered.
 pub fn status_word(v: Option<bool>) -> &'static str {
     match v {
-        Some(true) => "Granted",
-        Some(false) => "Not Granted",
+        Some(true) => "Allowed",
+        Some(false) => "Not allowed",
         None => "Unknown",
     }
 }
@@ -1324,57 +1506,90 @@ pub(crate) fn health_of(v: Option<bool>) -> Health {
     }
 }
 
-// ---- Preferences -----------------------------------------------------------------------------------
+// ---- Alerts, sharing, startup -----------------------------------------------------------------------------------
 
-fn preferences_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Preferences");
+fn alerts_group(ctx: &Ctx) -> gtk::Widget {
     let s = ctx.settings.borrow().clone();
     let list = switch_list();
+    list.append(&floating_row(ctx, s.floating_alerts));
+    list.append(&sensitive_row(ctx, s.hide_sensitive_apps));
+    let calls = crate::features::calls::call_alerts_row(ctx);
+    calls.set_widget_name("calls");
+    list.append(&calls);
+    call_sound_rows(ctx, &list);
+    let test = SettingRow::new(Some("notifications_active"), "Test alert", "Shows a sample here. Nothing is sent to the phone");
+    test.row.set_widget_name("test_alert");
+    let show = small_button("Show", false);
+    set_accessible_label(&show, "Show a test alert", false);
+    let c = ctx.clone();
+    show.connect_clicked(move |_| crate::features::start(&c).notifications.show_test_alert());
+    test.set_trailing(&show);
+    list.append(&test.row);
+    list.upcast()
+}
+
+/// The call's sound on this computer: the switch, then the devices.
+pub(crate) fn call_sound_rows(ctx: &Ctx, list: &gtk::ListBox) {
+    use crate::features::calls::sound;
+    let s = &crate::features::start(ctx).calls.sound;
+    list.append(&sound::settings_row(ctx, s));
+    list.append(&sound::devices_row(ctx, s));
+}
+
+fn sharing_group(ctx: &Ctx) -> gtk::Widget {
+    let s = ctx.settings.borrow().clone();
+    let list = switch_list();
+    list.append(&autosync_row(ctx, s.clipboard_autosync));
+    list.append(&screenshot_row(ctx, s.screenshot_popups));
+    list.append(&copy_screenshots_row(ctx, s.auto_copy_screenshots));
+    list.append(&save_pictures_row(ctx, s.save_new_pictures));
+    list.upcast()
+}
+
+fn home_group(ctx: &Ctx) -> gtk::Widget {
+    let list = plain_list();
     list.append(&home_player_row(ctx).row);
+    list.upcast()
+}
+
+fn startup_group(ctx: &Ctx) -> gtk::Widget {
+    let list = switch_list();
     startup_rows(ctx, &list);
-    for r in [
-        auto_pair_row(ctx),
-        behind_router_row(ctx),
-        autosync_row(ctx, s.clipboard_autosync),
-        floating_row(ctx, s.floating_alerts),
-        sensitive_row(ctx, s.hide_sensitive_apps),
-        screenshot_row(ctx, s.screenshot_popups),
-        copy_screenshots_row(ctx, s.auto_copy_screenshots),
-    ] {
-        list.append(&r);
-    }
-    root.append(&list);
-    root.upcast()
+    list.upcast()
 }
 
 fn auto_pair_row(ctx: &Ctx) -> gtk::ListBoxRow {
     let on = ctx.settings.borrow().auto_pair_over_usb;
-    live_switch_row(ctx, "auto_pair_over_usb", "usb", "Pair Automatically over USB", |_| crate::auto_pair::status(), on, |s, v| s.auto_pair_over_usb = v)
+    live_switch_row(ctx, "auto_pair_over_usb", "usb", "Pair by itself over the cable", |_| crate::auto_pair::status(), on, |s, v| s.auto_pair_over_usb = v)
 }
 
 fn behind_router_row(ctx: &Ctx) -> gtk::ListBoxRow {
     let on = ctx.settings.borrow().find_phone_behind_router;
-    live_switch_row(ctx, "find_phone_behind_router", "router", "Find Phone Behind a Router", crate::behind_router::status, on, |s, v| s.find_phone_behind_router = v)
+    live_switch_row(ctx, "find_phone_behind_router", "router", "Find the phone behind a router", crate::behind_router::status, on, |s, v| s.find_phone_behind_router = v)
 }
 
 pub(crate) fn autosync_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "clipboard_autosync", sym::CLIPBOARD, "Auto-Sync Clipboard", "Both ways between this computer and the phone while connected", on, |s, v| s.clipboard_autosync = v, |ctx, v| ctx.hub.set_clipboard_autosync(v))
+    switch_row(ctx, "clipboard_autosync", sym::CLIPBOARD, "Auto-sync clipboard", "What you copy here can be pasted on the phone, and the other way round", on, |s, v| s.clipboard_autosync = v, |ctx, v| ctx.hub.set_clipboard_autosync(v))
 }
 
 pub(crate) fn floating_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "floating_alerts", "flip_to_front", "Floating Alerts", "Phone notifications as desktop notifications, or in-app toasts without a notification daemon", on, |s, v| s.floating_alerts = v, |_, _| {})
+    switch_row(ctx, "floating_alerts", "flip_to_front", "Floating alerts", "The phone's alerts also show up on this desktop", on, |s, v| s.floating_alerts = v, |_, _| {})
 }
 
 pub(crate) fn sensitive_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "hide_sensitive_apps", "visibility_off", "Hide Sensitive Apps", "Redact banking, wallet, authenticator, and password-manager alerts", on, |s, v| s.hide_sensitive_apps = v, |ctx, v| ctx.hub.set_hide_sensitive_apps(v))
+    switch_row(ctx, "hide_sensitive_apps", "visibility_off", "Hide sensitive apps", "Alerts of banking, wallet, authenticator and password apps show no text", on, |s, v| s.hide_sensitive_apps = v, |ctx, v| ctx.hub.set_hide_sensitive_apps(v))
 }
 
 pub(crate) fn screenshot_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "screenshot_popups", "screenshot", "Screenshot Handoff", "A preview when you take a screenshot on the phone", on, |s, v| s.screenshot_popups = v, |_, _| {})
+    switch_row(ctx, "screenshot_popups", "screenshot", "Photos and screenshots", "New ones of the phone appear here as a preview", on, |s, v| s.screenshot_popups = v, |_, _| {})
 }
 
 pub(crate) fn copy_screenshots_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "auto_copy_screenshots", sym::COPY, "Auto-Copy Screenshots", "Full-resolution phone screenshots go to this computer's clipboard", on, |s, v| s.auto_copy_screenshots = v, |_, _| {})
+    switch_row(ctx, "auto_copy_screenshots", sym::COPY, "Copy photos and screenshots by itself", "Each one is in this computer's clipboard at once, in full size", on, |s, v| s.auto_copy_screenshots = v, |_, _| {})
+}
+
+pub(crate) fn save_pictures_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
+    switch_row(ctx, "save_new_pictures", sym::DOWNLOAD, "Save new photos and screenshots by itself", "Each one taken while the phone is connected also goes into Pictures › Conduit", on, |s, v| s.save_new_pictures = v, |_, _| {})
 }
 
 /// An empty group of rows in the look that runs.
@@ -1389,20 +1604,19 @@ pub(crate) fn plain_list() -> gtk::ListBox {
     list
 }
 
-/// A switch in the look that runs. In the old look its row is the focus stop, in the new one it is.
+/// A switch in the look that runs. It takes the keyboard, not its row: a row can't say whether it is on.
 pub(crate) fn row_switch(on: bool, label: &str) -> gtk::Switch {
     if mac::enabled() {
         return mac::switch(on, label);
     }
     let sw = pixel_switch();
     sw.set_active(on);
-    sw.set_focusable(false);
     set_accessible_label(&sw, label, false);
     sw
 }
 
 /// A small button in a row.
-fn small_button(label: &str, accent: bool) -> gtk::Button {
+pub(crate) fn small_button(label: &str, accent: bool) -> gtk::Button {
     if mac::enabled() {
         mac::button(label, None, mac::Kind::Normal)
     } else {
@@ -1439,7 +1653,7 @@ fn find_switch(w: &gtk::Widget) -> Option<gtk::Switch> {
 }
 
 /// A row (widget name `id`) with a switch bound to one `Settings` field; `apply` pushes the value to the live
-/// client. The whole row toggles it (click, Enter or Space).
+/// client. A click anywhere on the row toggles it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn switch_row(
     ctx: &Ctx,
@@ -1769,11 +1983,14 @@ fn font_group(ctx: &Ctx) -> gtk::Widget {
         };
         let name = o.string();
         l.set_text(&name);
+        item.set_accessible_label(&name);
         // Each family previews in itself.
         l.set_attributes(Some(&family_attrs(&name, None)));
     });
     let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
     list.add_css_class("cs-font-list");
+    // Up and Down go through the fonts, Tab goes on to what follows.
+    list.set_tab_behavior(gtk::ListTabBehavior::Item);
     set_accessible_label(&list, "Installed fonts", false);
     let scroller = gtk::ScrolledWindow::new();
     scroller.add_css_class("cs-font-scroller");
@@ -1847,7 +2064,7 @@ fn font_group(ctx: &Ctx) -> gtk::Widget {
 /// Bit rates offered, in Mbit/s; a value set with the Mirror page's slider is added when it is
 /// not one of these.
 const BIT_RATES: [u32; 9] = [2, 4, 6, 8, 12, 16, 20, 24, 32];
-const VIEWS: [&str; 2] = ["This app", "A scrcpy window"];
+const VIEWS: [&str; 2] = ["Conduit", "A separate window"];
 
 /// The bit rates to offer when `current` is the setting.
 pub fn bit_rate_choices(current: u32) -> Vec<u32> {
@@ -1862,11 +2079,11 @@ pub fn bit_rate_choices(current: u32) -> Vec<u32> {
 /// What the choices above it really give: `in_app` is what the encrypted stream asks the phone
 /// for with them; scrcpy uses them as they are.
 pub fn quality_note(in_app: &MirrorQuality, fps: u32, mbps: u32) -> String {
-    let now = format!("In this app: up to {} px, {} fps, {} Mbit/s.", in_app.max_edge, in_app.fps, in_app.mbps);
+    let now = format!("Now: up to {} px, {} fps, {} Mbit/s.", in_app.max_edge, in_app.fps, in_app.mbps);
     if in_app.fps_wanted.is_some() || in_app.mbps_wanted.is_some() {
         format!(
-            "{now} Conduit's encrypted stream stops at {MAX_FPS} fps and {MAX_MBPS} Mbit/s. A scrcpy window, over USB or \
-             Wireless scrcpy, uses your choice of {fps} fps and {mbps} Mbit/s."
+            "{now} The basic view stops at {MAX_FPS} fps and {MAX_MBPS} Mbit/s. By cable or with Screen over Wi-Fi you get \
+             your choice of {fps} fps and {mbps} Mbit/s."
         )
     } else if in_app.slow_link {
         format!("{now} This link carries no more right now.")
@@ -1876,35 +2093,37 @@ pub fn quality_note(in_app: &MirrorQuality, fps: u32, mbps: u32) -> String {
 }
 
 fn mirror_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Mirror & camera");
+    let (root, _) = section("Phone screen and camera");
     let s = ctx.settings.borrow().clone();
     let list = switch_list();
     let says = note("");
+    list.append(&mirror_part::when_app_opens_row(ctx));
     mirror_rows(ctx, &list, says.clone());
     list.append(&stay_awake_row(ctx, s.stay_awake));
     list.append(&screen_off_row(ctx, s.turn_screen_off));
     camera_rows(ctx, &list);
+    mirror_part::rows(ctx, &list);
     root.append(&list);
     root.append(&says);
     root.upcast()
 }
 
 pub(crate) fn stay_awake_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "stay_awake", sym::BATTERY, "Stay Awake", "Keep the phone awake while mirroring over USB", on, |s, v| s.stay_awake = v, |_, _| {})
+    switch_row(ctx, "stay_awake", sym::BATTERY, "Stay awake", "The phone doesn't sleep while it is plugged in", on, |s, v| s.stay_awake = v, |_, _| {})
 }
 
 pub(crate) fn screen_off_row(ctx: &Ctx, on: bool) -> gtk::ListBoxRow {
-    switch_row(ctx, "turn_screen_off", sym::DARK_MODE, "Turn Phone Screen Off", "Mirror with the phone's own screen off", on, |s, v| s.turn_screen_off = v, |_, _| {})
+    switch_row(ctx, "turn_screen_off", sym::DARK_MODE, "Turn the phone's screen off", "While you use it here. The phone stays unlocked", on, |s, v| s.turn_screen_off = v, |_, _| {})
 }
 
 /// What the picture is asked for and where it is shown; `note` says what that really gives.
 pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
-    let preset = choice_row("mirror_quality", sym::MIRROR, "Mirror Quality", "", &Preset::USER_CHOICES.map(Preset::title));
+    let preset = choice_row("mirror_quality", "tune", "Picture quality", "", &Preset::USER_CHOICES.map(Preset::title));
     let mut fps_labels = vec![mirror_prefs::AUTO_FPS.to_owned()];
     fps_labels.extend(prefs::FPS_CHOICES.iter().map(|f| format!("{f} fps")));
-    let fps = choice_row("mirror_fps", sym::SPEED, "Frame Rate", "", &refs(&fps_labels));
-    let rate = choice_row("mirror_bit_rate", sym::BOLT, "Bit Rate", "", &[]);
-    let view = segment_row("mirror_view", sym::SCREEN, "Show the Mirror In", "", &VIEWS);
+    let fps = choice_row("mirror_fps", sym::SPEED, "Frame rate", "", &refs(&fps_labels));
+    let rate = choice_row("mirror_bit_rate", sym::BOLT, "Bit rate (Mbit/s)", "", &[]);
+    let view = segment_row("mirror_view", sym::PHONE, "Open the phone's screen in", "", &VIEWS);
     for r in [&preset, &fps, &rate, &view] {
         list.append(&r.row.row);
     }
@@ -1954,7 +2173,7 @@ pub(crate) fn mirror_rows(ctx: &Ctx, list: &gtk::ListBox, note: gtk::Label) {
         fps.set(if mirror_prefs::auto_fps(&s.extra) { 0 } else { at });
         let choices = bit_rate_choices(s.mirror_bit_rate_mbps);
         if *rates.borrow() != choices {
-            let labels: Vec<String> = choices.iter().map(|m| format!("{m} Mbit/s")).collect();
+            let labels: Vec<String> = choices.iter().map(u32::to_string).collect();
             rates.replace(choices);
             rate.set_choices(&refs(&labels));
         }
@@ -1978,9 +2197,9 @@ const WEBCAM_NOTE: &str = "The phone's camera as a webcam for any app";
 
 /// The camera's rows, at the end of the mirror's, after what belongs to both.
 pub(crate) fn camera_rows(ctx: &Ctx, list: &gtk::ListBox) {
-    let view = segment_row("camera_view", sym::CAMERA, "Show the Camera In", "", &VIEWS);
+    let view = segment_row("camera_view", sym::CAMERA, "Open the camera in", "", &VIEWS);
     list.append(&view.row.row);
-    let sink = choice_row("webcam", sym::VIDEOCAM, "Webcam Device", WEBCAM_NOTE, &["None"]);
+    let sink = choice_row("webcam", sym::VIDEOCAM, "Webcam device", WEBCAM_NOTE, &["None"]);
     list.append(&sink.row.row);
     view.on_change(ctx, |ctx, i| {
         ctx.update_settings(move |s| prefs::write_camera_prefers_scrcpy(&mut s.extra, i == 1));
@@ -2035,7 +2254,6 @@ pub fn webcam_choices(mut found: Vec<String>, chosen: Option<&str>) -> (Vec<Stri
 
 const DENSITIES: [DesktopDensity; 3] = [DesktopDensity::Compact, DesktopDensity::Standard, DesktopDensity::Large];
 const STYLES: [DesktopWindowStyle; 2] = [DesktopWindowStyle::FullScreen, DesktopWindowStyle::Windowed];
-const CLICKS: [PcModeRightClick; 2] = [PcModeRightClick::ContextMenu, PcModeRightClick::Back];
 
 /// Labels for the resolution menu and the chosen entry, the same as on the PC Mode card. A size set by hand
 /// gets its own entry at the end.
@@ -2062,7 +2280,7 @@ fn pc_mode_group(ctx: &Ctx) -> gtk::Widget {
     flow(&offer);
     let words = wrap_label("", &["cg-body"]);
     words.set_hexpand(true);
-    let button = PillButton::new(sym::DESKTOP, "Match Screen", Role::Primary).button;
+    let button = PillButton::new(sym::DESKTOP, "Match screen", Role::Primary).button;
     button.set_halign(gtk::Align::Start);
     offer.append(&words);
     offer.append(&button);
@@ -2085,8 +2303,8 @@ pub(crate) struct PcOffer {
 /// What the right button does, and how to get the other one.
 fn click_note(c: PcModeRightClick) -> &'static str {
     match c {
-        PcModeRightClick::ContextMenu => "Opens app context menus. Shift-click for Back",
-        PcModeRightClick::Back => "Right-click is Android Back, middle-click Home. Shift-click for context menus",
+        PcModeRightClick::ContextMenu => "Off opens the app's menu. With Shift it goes back",
+        PcModeRightClick::Back => "The middle button goes Home. With Shift the app's menu opens",
     }
 }
 
@@ -2094,20 +2312,19 @@ fn click_note(c: PcModeRightClick) -> &'static str {
 pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, offer: PcOffer, note: gtk::Label) {
     let sc = crate::scrcpy_ui::get(ctx);
     let PcOffer { root: offer, text: offer_text, button: use_screen } = offer;
-    let res = choice_row("pc_resolution", sym::DESKTOP, "Resolution", "", &[]);
-    let density = segment_row("pc_density", sym::APPS, "Text and Window Size", "", &["Compact", "Standard", "Large"]);
-    let style = segment_row("pc_style", sym::SCREEN, "Window", "", &["Full Screen", "Windowed"]);
-    let monitor = choice_row("pc_monitor", sym::DEVICES, "Monitor", "", &[]);
-    let (audio_row, audio) = plain_switch_row("pc_audio", sym::MUSIC, "Play Sound Here", "Off keeps it on the phone", true);
-    let (move_row, move_apps) = plain_switch_row("pc_move_apps", sym::DESKTOP, "Move Apps to Phone When PC Mode Closes", "Off: apps on the PC Mode desktop close with it and the phone screen is untouched", false);
-    let click = segment_row("pc_right_click", "mouse", "Right-Click", "", &CLICKS.map(PcModeRightClick::title));
-    // Both may be one list: the Mac's two rows, then ours.
-    more.append(&move_row.row);
-    more.append(&click.row.row);
+    let res = choice_row("pc_resolution", sym::DESKTOP, "Display resolution", "", &[]);
+    let density = segment_row("pc_density", sym::APPS, "Text and window size", "", &["Compact", "Standard", "Large"]);
+    let style = segment_row("pc_style", sym::SCREEN, "Window", "", &["Full screen", "Window"]);
+    let monitor = choice_row("pc_monitor", sym::DEVICES, "Screen", "", &[]);
+    let (audio_row, audio) = plain_switch_row("pc_audio", sym::VOLUME_UP, "Phone sound here", "PC Mode's sound plays on this computer", true);
+    let (move_row, move_apps) = plain_switch_row("pc_move_apps", sym::PHONE, "Keep apps open on the phone when PC Mode ends", "Off closes them with the desktop", false);
+    let (click_row, click) = plain_switch_row("pc_right_click", "mouse", "Right click goes back", "", false);
     for r in [&res, &density, &style, &monitor] {
         list.append(&r.row.row);
     }
-    more.append(&audio_row.row);
+    for r in [&audio_row, &click_row, &move_row] {
+        more.append(&r.row);
+    }
 
     // Every control edits the settings as they are at that moment.
     let edit = {
@@ -2146,12 +2363,11 @@ pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, 
             }
         }
     });
-    click.on_change(ctx, {
+    click.connect_active_notify({
         let edit = edit.clone();
-        move |_, i| {
-            if let Some(c) = CLICKS.get(i).copied() {
-                edit(&|v| v.right_click = c);
-            }
+        move |s| {
+            let to = if s.is_active() { PcModeRightClick::Back } else { PcModeRightClick::ContextMenu };
+            edit(&|v| v.right_click = to);
         }
     });
     monitor.on_change(ctx, {
@@ -2189,9 +2405,9 @@ pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, 
             // A fixed size brings its own density.
             density.set_sensitive(v.resolution == Resolution::MatchScreen);
             density.row.set_subtitle(if v.resolution == Resolution::MatchScreen { "" } else { "Set by the resolution" });
-            click.row.set_subtitle(click_note(v.right_click));
+            click_row.set_subtitle(click_note(v.right_click));
             style.set(STYLES.iter().position(|x| *x == v.style).unwrap_or(0));
-            click.set(CLICKS.iter().position(|x| *x == v.right_click).unwrap_or(0));
+            click.set_active(v.right_click == PcModeRightClick::Back);
             let found = pcmode::monitors();
             let mut names = vec!["Current".to_owned()];
             let mut ids = vec![None];
@@ -2214,7 +2430,7 @@ pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, 
             if let Some(o) = over {
                 offer_text.set_text(&oversize_note(&o));
             }
-            note.set_text(if s.pcmode.is_active() { "Changes apply the next time PC Mode starts." } else { "" });
+            note.set_text(if s.pcmode.is_active() { "Works from the next time you open PC Mode" } else { "" });
             note.set_visible(s.pcmode.is_active());
         })
     };
@@ -2231,7 +2447,7 @@ pub(crate) fn pc_mode_rows(ctx: &Ctx, list: &gtk::ListBox, more: &gtk::ListBox, 
 
 pub(crate) fn startup_rows(ctx: &Ctx, list: &gtk::ListBox) {
     let s = ctx.settings.borrow().clone();
-    let (hidden_row, hidden) = plain_switch_row("start_hidden", sym::DARK_MODE, "Start in the Background", "", s.start_hidden);
+    let (hidden_row, hidden) = plain_switch_row("start_hidden", sym::DARK_MODE, "Start in the background", "", s.start_hidden);
     {
         let ctx = ctx.clone();
         hidden.connect_active_notify(move |r| {
@@ -2240,7 +2456,7 @@ pub(crate) fn startup_rows(ctx: &Ctx, list: &gtk::ListBox) {
         });
     }
 
-    let (auto_row, auto) = plain_switch_row("autostart", "power_settings_new", "Open at Login", "Start with your desktop and reconnect to the phone by itself (XDG autostart)", s.autostart);
+    let (auto_row, auto) = plain_switch_row("autostart", "power_settings_new", "Open at login", "Starts with your desktop and connects to the phone by itself", s.autostart);
     {
         let ctx = ctx.clone();
         let reverting = Rc::new(Cell::new(false));
@@ -2374,7 +2590,7 @@ fn follows_appimage(entry: &str, file: &str) -> bool {
 // ---- Local tools ------------------------------------------------------------------------------------
 
 fn tools_group(ctx: &Ctx) -> gtk::Widget {
-    let (root, _) = section("Local tools");
+    let (root, _) = section("Tool paths");
     tool_fields(ctx, &root);
     root.append(&note("Leave a path empty to find the tool on PATH. A new adb path applies to new actions and the next start."));
     root.upcast()
@@ -2416,7 +2632,7 @@ pub(crate) fn tool_fields(ctx: &Ctx, fields: &gtk::Box) {
             ctx2.adb().map(|a| a.path().as_path().display().to_string()),
             "Not found. Install android-tools (Arch, Fedora) or adb (Debian, Ubuntu).",
         );
-        scrcpy.say(ctx2.scrcpy_program().map(|p| p.display().to_string()), "Not found. App windows and the camera need it.");
+        scrcpy.say(ctx2.scrcpy_program().map(|p| p.display().to_string()), "Not in this copy of Conduit. App windows and recordings need it.");
     });
 }
 
@@ -2522,22 +2738,13 @@ fn shortcuts_unavailable() -> gtk::Widget {
     root.upcast()
 }
 
-/// "Encrypted Ethernet", "USB".
-fn connection_line(d: &StateData) -> String {
-    match &d.session.route {
-        _ if !d.is_active() => "Not connected".to_owned(),
-        conduit_ffi::ActiveRoute::Usb | conduit_ffi::ActiveRoute::Disconnected => d.route_label().to_owned(),
-        _ => format!("Encrypted {}", d.route_label()),
-    }
-}
-
 fn about_card(ctx: &Ctx) -> gtk::Widget {
     let col = gtk::Box::new(gtk::Orientation::Vertical, 18);
     let only = StatusChip::new();
-    only.set("Local Only", Health::Unknown);
+    only.set("Local only", Health::Unknown);
     crate::design::icon::set_symbol(&only.icon, sym::LOCK);
     only.icon.set_visible(true);
-    let head = card_head(sym::PHONE, "About Conduit", "100% local continuity suite · Zero accounts · Zero telemetry", &only.root);
+    let head = card_head(sym::PHONE, "About Conduit", "Your phone on this computer. No account, no server, no tracking", &only.root);
     col.append(&head);
 
     let cells = gtk::FlowBox::new();
@@ -2559,23 +2766,18 @@ fn about_card(ctx: &Ctx) -> gtk::Widget {
         cells.append(&b);
         v
     };
-    cell("APPLICATION", "Conduit v2");
-    cell("VERSION", VERSION);
-    let connection = cell("CONNECTION", "Not connected");
-    let peer = cell("CONNECTED PEER", "Not connected");
-    let mut child = cells.first_child();
-    while let Some(c) = child {
-        c.set_focusable(false);
-        child = c.next_sibling();
-    }
+    cell("Version", VERSION);
+    let connection = cell("Connection", "Not connected");
+    let peer = cell("Phone", "Not connected");
+    // Nothing to press in here, and Tab would stay in it.
+    cells.set_can_focus(false);
     col.append(&cells);
     col.append(&wrap_label(
-        "Conduit talks only to your paired phone, over USB or an encrypted, paired Wi-Fi link. No account, no \
-         server, no telemetry. Notification text, codes and clipboard contents are shown here and never written \
-         to logs or disk.",
+        "Conduit talks only to your paired phone, by cable or over an encrypted link. Alerts, codes and what you copy \
+         are shown here and never written to a log or a file.",
         &["cg-body", "cg-ink-muted"],
     ));
-    let news = PillButton::new("auto_awesome", "What's New", Role::Tonal).button;
+    let news = PillButton::new("auto_awesome", "What's new", Role::Tonal).button;
     news.set_halign(gtk::Align::Start);
     let c = ctx.clone();
     news.connect_clicked(move |_| crate::ui::whats_new::present(&c));
@@ -2585,9 +2787,9 @@ fn about_card(ctx: &Ctx) -> gtk::Widget {
             let who = d.session.peer.as_ref().filter(|_| d.is_active()).map_or("Not connected", |p| p.device_model.as_str());
             peer.set_text(who);
             peer.set_tooltip_text(Some(who));
-            let how = connection_line(d);
-            connection.set_text(&how);
-            connection.set_tooltip_text(Some(&how));
+            let how = if d.is_active() { way(d) } else { "Not connected" };
+            connection.set_text(how);
+            connection.set_tooltip_text(Some(how));
         }
     });
     page_card(&col).upcast()
@@ -2650,6 +2852,7 @@ entry.cs-entry, searchentry.cs-entry {
   font-size: 14px;
   color: @cg_ink;
 }
+entry.cs-entry > text > placeholder { color: @cg_ink_muted; opacity: 1; }
 entry.cs-entry:focus-within, searchentry.cs-entry:focus-within { box-shadow: inset 0 0 0 2px @cg_lens_accent; }
 /* On the page itself. */
 entry.cs-entry.cs-on-page { background-color: @cg_card; }
@@ -2661,6 +2864,11 @@ list.cs-results { background: none; }
 list.cs-results > row { min-height: 40px; padding: 6px 12px; border-radius: 12px; }
 list.cs-results > row:hover { background-color: alpha(@cg_ink, 0.07); }
 list.cs-results > row:focus-visible { outline: 2px solid @cg_lens_accent; outline-offset: -2px; }
+/* The list of the groups. */
+button.cs-tab { min-height: 36px; padding: 0 16px 0 12px; border: none; border-radius: 999px; background: none; box-shadow: none; color: @cg_ink_body; }
+button.cs-tab:hover { background-color: @cg_card; }
+button.cs-tab:checked { background-color: @cg_card; color: @cg_ink; }
+button.cs-tab:checked .cg-icon, button.cs-tab:checked label { color: @cg_accent_ink; font-weight: 600; }
 /* Just looked for: marked for a moment. */
 .cs-found { outline: 2px solid @cg_lens_accent; outline-offset: -2px; border-radius: 24px; }
 button.cs-keycap:focus-visible, dropdown.cs-dropdown > button:focus-visible {
@@ -2703,6 +2911,7 @@ pub(crate) fn section(title: &str) -> (gtk::Box, gtk::Box) {
     let head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let t = text(&title.to_uppercase(), &["cg-caption", "cg-ink-muted"]);
     t.set_accessible_role(gtk::AccessibleRole::Heading);
+    t.set_wrap(true);
     t.set_hexpand(true);
     set_accessible_label(&t, title, false);
     head.append(&t);
@@ -2751,7 +2960,7 @@ pub(crate) fn card_head(symbol: &str, title: &str, line: &str, end: &impl IsA<gt
 
 /// A row of a group with anything in it.
 fn bare_row(child: &impl IsA<gtk::Widget>) -> gtk::ListBoxRow {
-    let row = gtk::ListBoxRow::new();
+    let row = row::new();
     row.add_css_class("px-row");
     row.set_child(Some(child));
     row.set_activatable(false);
@@ -2902,7 +3111,7 @@ fn home_player_row(ctx: &Ctx) -> SettingRow {
     let r = segment_row(
         "home_player",
         sym::MUSIC,
-        "Now Playing on Home",
+        "Now playing on Home",
         "Horizontal: across the top. Vertical: a tall card at the side, in a wide window.",
         &["Horizontal", "Vertical"],
     );
@@ -3153,7 +3362,7 @@ mod tests {
         assert_eq!(lan_line(&d), "Dialing: none known");
         d.lan_hosts = vec!["192.168.1.9".into()];
         d.phone_lan = Some(conduit_ffi::PhoneLanStatus { wireless_enabled: false, listening: false, port: 27777, hosts: vec![] });
-        assert!(lan_line(&d).contains("off on the phone"));
+        assert!(lan_line(&d).contains("off in the phone"));
         assert_eq!(short_id("abcdef0123456789"), "abcdef01");
     }
 
@@ -3176,8 +3385,8 @@ mod tests {
         }));
         let v = hero_view(&d);
         assert!(v.paired);
-        assert_eq!(v.meta, "Unnamed phone · paired · id 01234567");
-        assert!(v.lead.starts_with("Paired, not linked"));
+        assert_eq!(v.meta, "Unnamed phone · paired");
+        assert!(v.lead.starts_with("Not connected."));
     }
 
     #[test]
@@ -3221,9 +3430,19 @@ mod tests {
     }
 
     #[test]
+    fn the_search_follows_the_groups() {
+        let mut places: Vec<_> = INDEX.iter().map(|e| e.place).collect();
+        places.dedup();
+        assert_eq!(places, GROUPS.map(|g| g.0), "every group, each once and in page order");
+        assert_eq!(group_at(&[0.0, 400.0, 900.0], 0.0, 1000.0), 0);
+        assert_eq!(group_at(&[0.0, 400.0, 900.0], 400.0, 1000.0), 1);
+        assert_eq!(group_at(&[0.0, 400.0, 1200.0], 1000.0, 1000.0), 2, "the last ones are too short to reach the top");
+    }
+
+    #[test]
     fn the_quality_note_tells_the_truth() {
         let q = wireless_video::mirror_quality(Preset::Balanced, 8, 60, false, None);
-        assert_eq!(quality_note(&q, 60, 8), "In this app: up to 1600 px, 60 fps, 8 Mbit/s.");
+        assert_eq!(quality_note(&q, 60, 8), "Now: up to 1600 px, 60 fps, 8 Mbit/s.");
         let q = wireless_video::mirror_quality(Preset::Max, 32, 120, false, None);
         let n = quality_note(&q, 120, 32);
         assert!(n.contains("60 fps, 20 Mbit/s.") && n.contains("stops at 60 fps") && n.contains("120 fps and 32 Mbit/s"), "{n}");
@@ -3261,8 +3480,8 @@ mod tests {
     #[test]
     fn status_words_never_claim_a_grant() {
         assert_eq!(status_word(None), "Unknown");
-        assert_eq!(status_word(Some(false)), "Not Granted");
-        assert_eq!(status_word(Some(true)), "Granted");
+        assert_eq!(status_word(Some(false)), "Not allowed");
+        assert_eq!(status_word(Some(true)), "Allowed");
         assert_eq!(health_of(None), Health::Unknown);
     }
 
@@ -3289,8 +3508,8 @@ mod tests {
     #[test]
     fn permission_checklist_is_honest() {
         assert_eq!(permissions_summary(&[None, None]), None);
-        assert_eq!(permissions_summary(&[Some(true), Some(true)]).as_deref(), Some("All granted"));
-        assert_eq!(permissions_summary(&[Some(true), Some(false), None]).as_deref(), Some("1 of 3 granted"));
+        assert_eq!(permissions_summary(&[Some(true), Some(true)]).as_deref(), Some("All allowed"));
+        assert_eq!(permissions_summary(&[Some(true), Some(false), None]).as_deref(), Some("1 of 3 allowed"));
         // Nothing is reported before the phone answers.
         let d = StateData::default();
         assert!(PERMISSIONS.iter().all(|p| (p.state)(&d).is_none()));

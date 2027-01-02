@@ -80,7 +80,7 @@ impl Capabilities {
         let scrcpy_bin = match scrcpy_path {
             Some(p) if is_executable(p) => Some(p.to_path_buf()),
             Some(_) => None,
-            None => find_in_path("scrcpy"),
+            None => find_scrcpy(),
         };
         if let Some(bin) = scrcpy_bin {
             caps.scrcpy = scrcpy_version(&bin).await;
@@ -107,10 +107,27 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
         let p = PathBuf::from(name);
         return is_executable(&p).then_some(p);
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
+    first_in(name, std::env::var_os("PATH").as_deref())
+}
+
+/// First executable `name` in a `PATH`-style list; relative entries are skipped.
+fn first_in(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    std::env::split_paths(path?).filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| is_executable(p))
+}
+
+/// scrcpy as Conduit uses it when Settings name none: the copy that came with Conduit, whose version is known to
+/// work (`linux/scripts/fetch-scrcpy-client.sh`), else the system's.
+pub fn find_scrcpy() -> Option<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let user = env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")));
+    own_scrcpy(user.as_deref(), Path::new("/")).or_else(|| find_in_path("scrcpy"))
+}
+
+/// A per-user install (`install-user.sh`) first, then the packages.
+fn own_scrcpy(user_data: Option<&Path>, root: &Path) -> Option<PathBuf> {
+    let user = user_data.map(|d| d.join("conduit/scrcpy/scrcpy"));
+    user.into_iter()
+        .chain(["usr/local/lib", "usr/lib"].map(|d| root.join(d).join("conduit/scrcpy/scrcpy")))
         .find(|p| is_executable(p))
 }
 
@@ -164,6 +181,55 @@ pub fn v4l2loopback_devices(class_dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_lookup_finds_executables_only() {
+        let dir = std::env::temp_dir().join(format!("conduit-gtk-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let exe = dir.join("tool");
+        std::fs::write(&exe, b"#!/bin/sh\n").expect("write");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::fs::write(dir.join("plain"), b"x").expect("write");
+        let path = std::env::join_paths([dir.clone()]).expect("join");
+        assert_eq!(first_in("tool", Some(&path)), Some(exe));
+        assert_eq!(first_in("plain", Some(&path)), None);
+        assert_eq!(first_in("tool", None), None);
+        // The same folder spelled relative to the working directory is skipped.
+        let cwd = std::env::current_dir().expect("cwd");
+        let mut rel = std::path::PathBuf::new();
+        for _ in cwd.components().skip(1) {
+            rel.push("..");
+        }
+        rel.push(dir.strip_prefix("/").expect("absolute temp dir"));
+        assert!(rel.join("tool").exists() && rel.is_relative());
+        let rel_path = std::env::join_paths([rel]).expect("join");
+        assert_eq!(first_in("tool", Some(&rel_path)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conduits_own_scrcpy_is_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("conduit-own-scrcpy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("data");
+        let put = |dir: &Path, mode| {
+            std::fs::create_dir_all(dir).unwrap();
+            let p = dir.join("scrcpy");
+            std::fs::write(&p, "x").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p
+        };
+        assert_eq!(own_scrcpy(Some(&data), &root), None);
+        let package = put(&root.join("usr/lib/conduit/scrcpy"), 0o755);
+        assert_eq!(own_scrcpy(Some(&data), &root), Some(package.clone()));
+        let mine = put(&data.join("conduit/scrcpy"), 0o644);
+        assert_eq!(own_scrcpy(Some(&data), &root), Some(package), "not a program");
+        std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(own_scrcpy(Some(&data), &root), Some(mine), "the user's own first");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn scrcpy_version_parsing() {

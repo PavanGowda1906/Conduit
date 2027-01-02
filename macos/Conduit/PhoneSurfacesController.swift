@@ -7,6 +7,7 @@ import Foundation
 final class PhoneSurfacesController {
     private let state: () -> PhoneSurfacesState
     private let press: (PhoneSurface) -> Void
+    private let switchCamera: (WirelessLens) -> Void
 
     private var client: ConduitClient?
     private var subscription: FfiSubscription?
@@ -18,9 +19,11 @@ final class PhoneSurfacesController {
     private var tooOld = false
     private var sending: Task<Void, Never>?
 
-    init(state: @escaping () -> PhoneSurfacesState, press: @escaping (PhoneSurface) -> Void) {
+    init(state: @escaping () -> PhoneSurfacesState, press: @escaping (PhoneSurface) -> Void,
+         switchCamera: @escaping (WirelessLens) -> Void) {
         self.state = state
         self.press = press
+        self.switchCamera = switchCamera
     }
 
     func attach(_ client: ConduitClient) {
@@ -79,20 +82,25 @@ final class PhoneSurfacesController {
     }
 
     private func handle(_ r: Request) {
-        let now = state()
-        guard ask.presses(r.surface, on: r.on, running: now.running.contains(r.surface),
-                          can: now.can.contains(r.surface), now: Date()) else { return }
-        press(r.surface)
+        switch r {
+        case .show(let surface, let on):
+            let now = state()
+            guard ask.presses(surface, on: on, running: now.running.contains(surface),
+                              can: now.can.contains(surface), now: Date()) else { return }
+            press(surface)
+        case .lens(let lens): switchCamera(lens)
+        }
     }
 
-    private struct Request: Sendable {
-        let surface: PhoneSurface
-        let on: Bool
+    private enum Request: Sendable {
+        case show(PhoneSurface, on: Bool)
+        case lens(WirelessLens)
     }
 
     private final class Listener: PhoneSurfaceListener, @unchecked Sendable {
         private let stream: FfiStream<Request>
         init(_ stream: FfiStream<Request>) { self.stream = stream }
-        func onSurfaceRequest(surface: PhoneSurface, on: Bool) { stream.yield(Request(surface: surface, on: on)) }
+        func onSurfaceRequest(surface: PhoneSurface, on: Bool) { stream.yield(.show(surface, on: on)) }
+        func onLensRequest(lens: WirelessLens) { stream.yield(.lens(lens)) }
     }
 }

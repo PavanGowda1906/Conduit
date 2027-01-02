@@ -464,6 +464,7 @@ fn shot_menu(all: &Rc<Captures>, c: &Capture, on: &gtk::Widget, at: Option<(f64,
         MenuItem::Separator,
         item("Move to the trash", ic::TRASH, |a, c| a.delete(c)).destructive(),
     ]);
+    p.set_hexpand(false);
     p.set_parent(on);
     let (x, y) = at.unwrap_or((f64::from(on.width()) / 2.0, f64::from(on.height()) / 2.0));
     p.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));

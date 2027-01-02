@@ -10,6 +10,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.conduit.companion.AndroidVfsBackend
 import com.conduit.companion.CallAwarenessPrefs
+import com.conduit.companion.CallerLookup
 import com.conduit.companion.CompanionPrefs
 import com.conduit.companion.BleBeacon
 import com.conduit.companion.CompanionService
@@ -18,6 +19,7 @@ import com.conduit.companion.NetworkAddressHelper
 import com.conduit.companion.NotificationRelayService
 import com.conduit.companion.PairingServerState
 import com.conduit.companion.PairingSessionManager
+import com.conduit.companion.MakersSaver
 import com.conduit.companion.MediaKind
 import com.conduit.companion.PauseClock
 import com.conduit.companion.PauseState
@@ -30,6 +32,18 @@ import android.app.AppOpsManager
 enum class LinkState { ServiceStopped, Paused, Waiting, ConnectedUsb, ConnectedWifi, ConnectedEthernet }
 
 /** R-79: the permissions and settings Conduit depends on; every `when` over it is exhaustive. */
+/** One thing, one name, wherever the app speaks of it. */
+object Names {
+    const val WIFI = "Wi-Fi"
+    const val CALLS = "Calls"
+    const val CALLER = "Who is calling"
+    const val CONTROL_COMPUTER = "Control the computer"
+    /** Android's own list keeps the service's label, "Conduit Input". */
+    const val CONTROL_FROM = "Control from the computer"
+    /** "Wireless scrcpy" in the code and in the protocol. */
+    const val SCREEN_OVER_WIFI = "Screen over Wi-Fi"
+}
+
 enum class AccessId { Notifications, Files, Post, Battery, Camera, Input, Nearby }
 
 /** One permission or system setting Conduit depends on. */
@@ -62,7 +76,7 @@ enum class PairState {
 
         /**
          * The UI shows a status only once its pairing is known, so a cold start never renders a
-         * paired phone as "No computer yet" (whose status pill would open the QR scanner).
+         * paired phone as an unpaired one (whose status pill would open the QR scanner).
          */
         fun shouldShow(next: CompanionStatus?, current: CompanionStatus?): Boolean =
             next != null && next.pairState != Loading && next != current
@@ -97,26 +111,34 @@ data class CompanionStatus(
     val ringing: Boolean = false,
     /** Live wireless camera or screen stream, if any. */
     val media: MediaKind? = null,
-    /** How this APK was installed; decides whether Restricted settings applies. */
-    val installSource: PhoneSetup.InstallSource = PhoneSetup.InstallSource.Unknown,
-    /** Installer package as Android reports it (null for adb installs). */
-    val installer: String? = null,
     /** Android's `access_restricted_settings` app-op for this app. */
     val restricted: PhoneSetup.RestrictedState = PhoneSetup.RestrictedState.Unknown,
     /** While [link] is Paused: minutes until the computer may connect by itself; null when it stays out. */
     val pauseMinutes: Int? = null,
     /** What the computer can show of this phone and what it shows now; null when it does not say. */
     val surfaces: SurfacesWire.State? = null,
+    /** The maker's own battery saver, where this phone has one that is known. */
+    val saver: MakersSaver? = null,
+    /** The user has seen to it. */
+    val saverDone: Boolean = false,
+    /** Say when the computer puts something on the clipboard here. */
+    val clipNotice: Boolean = false,
+    /** Android's page for Conduit Input was opened from here since the app started. */
+    val inputTried: Boolean = false,
+    /** Whether Conduit looks up who is calling, where the phone's own alert doesn't say it. */
+    val callerLookup: CallerLookup = CallerLookup.NotNeeded,
+    /** At the last call the phone's own alert didn't say who it was. */
+    val callerIsKept: Boolean = false,
 ) {
     /** "MyLaptop", or a generic name when the computer sent none. */
-    val computerLabel get() = computerName ?: if (paired) "Your computer" else "No computer yet"
-    val readyCount get() = access.count { it.granted }
+    val computerLabel get() = computerName ?: "Your computer"
+    val required get() = access.filter { it.required }
     val paired get() = pairState == PairState.Paired
     val connected get() = when (link) {
         LinkState.ConnectedUsb, LinkState.ConnectedWifi, LinkState.ConnectedEthernet -> true
         LinkState.ServiceStopped, LinkState.Paused, LinkState.Waiting -> false
     }
-    val attentionCount get() = access.count { it.required && !it.granted }
+    val attentionCount get() = required.count { !it.granted }
     /** R-79: null instead of a throw during composition when an item is missing. */
     fun access(id: AccessId): AccessItem? = access.firstOrNull { it.id == id }
 
@@ -125,39 +147,44 @@ data class CompanionStatus(
 
     /**
      * R-84: Android 13+ "Restricted settings" blocks both notification access and accessibility
-     * services for sideloaded apps, so the help shows while either is missing.
+     * services for sideloaded apps. The help shows while the first is missing, which Conduit needs,
+     * and for Conduit Input, which is optional, once turning it on was tried in vain.
      */
-    fun showRestrictedHelp(sdkInt: Int): Boolean =
-        sdkInt >= Build.VERSION_CODES.TIRAMISU && (!granted(AccessId.Notifications) || !granted(AccessId.Input))
+    fun showRestrictedHelp(sdkInt: Int): Boolean = sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+        (!granted(AccessId.Notifications) || inputTried && !granted(AccessId.Input))
 
     companion object {
-        /**
-         * Task 15: the same predicate as the file backend. Below Android 11 there is nothing to
-         * grant, so the row says so (not "granted", which the backend would contradict) and is
-         * not counted as needing attention.
-         */
-        fun filesAccessItem(sdkInt: Int, granted: Boolean): AccessItem = when {
-            granted -> AccessItem(
-                AccessId.Files, "All files access", "Your computer can browse and copy files",
-                "folder_shared", true, required = true, actionLabel = "Allow",
-            )
-            sdkInt < Build.VERSION_CODES.R -> AccessItem(
-                AccessId.Files, "All files access", "Needs Android 11 or later; your computer can't browse files on this phone",
-                "folder_shared", false, required = false, actionLabel = "Info",
-            )
-            else -> AccessItem(
-                AccessId.Files, "All files access", "Your computer can't see any files yet",
-                "folder_shared", false, required = true, actionLabel = "Allow",
-            )
+        /** What a permission is for. Never that something works now: that also takes a connected computer. */
+        fun accessLine(id: AccessId, granted: Boolean): String = when (id) {
+            AccessId.Notifications ->
+                if (granted) "Allowed. Your computer can show this phone's notifications while it is connected" else "Your computer can't show this phone's notifications yet"
+            AccessId.Files ->
+                if (granted) "Allowed. Your computer can open and copy this phone's files while it is connected" else "Your computer can't see any files yet"
+            AccessId.Post ->
+                if (granted) "Allowed. A silent notification says whether your computer is connected" else "You can't see whether your computer is connected"
+            AccessId.Battery ->
+                if (granted) "Allowed. Android lets Conduit run in the background" else "Android may stop Conduit in the background"
+            AccessId.Camera ->
+                if (granted) "Allowed. For the pairing code, and to use this phone as a camera" else "Needed for the pairing code, and to use this phone as a camera"
+            AccessId.Input ->
+                if (granted) "Allowed. Your computer can tap and type here while it shows this screen" else "Lets your computer tap and type here while it shows this screen"
+            AccessId.Nearby ->
+                if (granted) "Allowed. Your computer can find this phone over Bluetooth" else "Lets your computer find this phone over Bluetooth when Wi-Fi can't"
         }
 
-        /** Installer as Android reports it; Android 10 cannot say. */
-        private fun installInfo(context: Context): Pair<PhoneSetup.InstallSource, String?> {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return PhoneSetup.InstallSource.Unknown to null
-            val info = runCatching { context.packageManager.getInstallSourceInfo(context.packageName) }.getOrNull()
-                ?: return PhoneSetup.InstallSource.Unknown to null
-            val installer = info.installingPackageName
-            return PhoneSetup.classifyInstaller(installer) to installer
+        /** Task 15: the same predicate as the file backend. */
+        fun filesAccessItem(granted: Boolean) = AccessItem(
+            AccessId.Files, "All files access", accessLine(AccessId.Files, granted),
+            "folder_shared", granted, required = true, actionLabel = "Allow",
+        )
+
+        private fun installSource(context: Context): PhoneSetup.InstallSource {
+            val pm = context.packageManager
+            val installer = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) pm.getInstallSourceInfo(context.packageName).installingPackageName
+                else @Suppress("DEPRECATION") pm.getInstallerPackageName(context.packageName)
+            }.getOrElse { return PhoneSetup.InstallSource.Unknown }
+            return PhoneSetup.classifyInstaller(installer)
         }
 
         /** Reads the `access_restricted_settings` app-op (Android 13+); unknown when Android won't say. */
@@ -187,7 +214,7 @@ data class CompanionStatus(
             fun has(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
 
             val notifGranted = NotificationRelayService.isGranted(context)
-            val filesGranted = AndroidVfsBackend.hasAllFilesAccess()
+            val filesGranted = AndroidVfsBackend.hasAllFilesAccess(context)
             val postGranted = NotificationManagerCompat.from(context).areNotificationsEnabled()
             val battery = context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
             val camera = has(Manifest.permission.CAMERA)
@@ -196,49 +223,24 @@ data class CompanionStatus(
             val telephony = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
             val callPrefs = CallAwarenessPrefs(context)
 
-            val access = listOf(
-                AccessItem(
-                    AccessId.Notifications, "Notification access",
-                    when {
-                        notifGranted && NotificationRelayService.bound -> "Relaying notifications to your computer"
-                        notifGranted -> "Granted, waiting for Android to connect the listener"
-                        else -> "Your computer won't receive notifications"
-                    },
-                    "notifications_active", notifGranted, required = true, actionLabel = "Open",
-                ),
-                filesAccessItem(Build.VERSION.SDK_INT, filesGranted),
-                AccessItem(
-                    AccessId.Post, "Show notifications",
-                    if (postGranted) "Status notification is visible" else "Service runs, but its status is hidden",
-                    "notifications", postGranted, required = true, actionLabel = "Allow",
-                ),
-                AccessItem(
-                    AccessId.Battery, "Unrestricted battery",
-                    if (battery) "Android won't stop Conduit in the background" else "Android may stop Conduit in the background",
-                    "battery_saver", battery, required = true, actionLabel = "Open",
-                ),
-                AccessItem(
-                    AccessId.Camera, "Camera",
-                    if (camera) "Wireless Phone Camera and QR pairing can use it" else "Needed for Phone Camera and QR pairing",
-                    "photo_camera", camera, required = false, actionLabel = "Allow",
-                ),
-                AccessItem(
-                    AccessId.Input, "Conduit Input",
-                    if (input) "Your computer can tap and swipe while mirroring" else "Optional: lets your computer control the phone while mirroring",
-                    "touch_app", input, required = false, actionLabel = "Settings",
-                ),
-            ) + listOfNotNull(
+            fun item(id: AccessId, title: String, icon: String, granted: Boolean, required: Boolean, action: String) =
+                AccessItem(id, title, accessLine(id, granted), icon, granted, required, action)
+
+            val access = listOfNotNull(
+                item(AccessId.Notifications, "Notification access", "notifications_active", notifGranted, required = true, "Open").let {
+                    if (notifGranted && !NotificationRelayService.bound) it.copy(subtitle = "Allowed, but Android hasn't started it yet. If that stays, restart this phone") else it
+                },
+                filesAccessItem(filesGranted),
+                item(AccessId.Post, "Show notifications", "notifications", postGranted, required = true, "Allow"),
+                item(AccessId.Battery, "Unrestricted battery", "battery_saver", battery, required = true, "Open"),
+                item(AccessId.Camera, "Camera", "photo_camera", camera, required = false, "Allow"),
+                item(AccessId.Input, Names.CONTROL_FROM, "touch_app", input, required = false, "Settings"),
                 // Android 12+ only: before that the beacon needs no runtime permission.
-                AccessItem(
-                    AccessId.Nearby, "Nearby devices",
-                    if (nearby) "Your Mac can find this phone over Bluetooth, on any network layout"
-                    else "Optional: lets your Mac find this phone over Bluetooth when Wi-Fi discovery can't",
-                    "bluetooth", nearby, required = false, actionLabel = "Allow",
-                ).takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
+                item(AccessId.Nearby, "Nearby devices", "bluetooth", nearby, required = false, "Allow")
+                    .takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
             )
 
             val bridge = CompanionService.adbBridgeStatus(context)
-            val install = installInfo(context)
             return CompanionStatus(
                 link = link,
                 lanListening = CompanionService.isLanListening,
@@ -250,6 +252,7 @@ data class CompanionStatus(
                 pairingError = snap.lastError,
                 localIps = NetworkAddressHelper.localCandidateIps(),
                 callAwareness = callPrefs.enabled && has(Manifest.permission.READ_PHONE_STATE),
+                clipNotice = CompanionPrefs.clipNotice(context),
                 hasTelephony = telephony,
                 access = access,
                 bridgeEnabled = bridge.enabled,
@@ -258,11 +261,18 @@ data class CompanionStatus(
                 bridgeUserRevoked = CompanionService.adbBridgeUserRevoked(context),
                 ringing = CompanionService.isRinging,
                 media = CompanionService.activeMediaKind,
-                installSource = install.first,
-                installer = install.second,
-                restricted = restrictedState(context, install.first),
+                restricted = restrictedState(context, installSource(context)),
                 pauseMinutes = (pause as? PauseState.Timed)?.let { PauseClock.minutesLeft(it.anchor.leftMs) },
                 surfaces = SurfacesLink.shared.state,
+                saver = MakersSaver.of(context),
+                saverDone = CompanionPrefs.isSaverDone(context),
+                callerLookup = CallerLookup.of(
+                    wanted = callPrefs.lookUpCaller,
+                    callLog = has(Manifest.permission.READ_CALL_LOG),
+                    contacts = has(Manifest.permission.READ_CONTACTS),
+                    alertSaysIt = callPrefs.alertSaysIt,
+                ),
+                callerIsKept = callPrefs.alertSaysIt == false,
             )
         }
     }

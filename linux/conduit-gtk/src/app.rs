@@ -112,6 +112,9 @@ pub fn run() -> glib::ExitCode {
     app.connect_shutdown(|_| {
         crate::features::forget_clips();
         crate::features::end_remote_control();
+        if let Some(f) = crate::features::existing() {
+            f.notifications.tell_cleared_now();
+        }
         if let Some(c) = CONTROLLER.with(|c| c.borrow_mut().take()) {
             // What still has to happen on the phone goes through the client (and its ADB bridge).
             if let Some(s) = crate::scrcpy_ui::existing() {
@@ -296,8 +299,14 @@ impl Controller {
 
     fn present(&self, app: &adw::Application) {
         self.pending_hidden.set(false);
-        self.window(app).present();
+        let window = self.window(app);
+        let opens = !window.is_visible();
+        window.present();
         self.settle_visibility();
+        if opens {
+            crate::mirror::at_open::app_opened(&self.ctx);
+        }
+        crate::mirror::broken::watch(&self.ctx);
     }
 
     fn start_hidden(&self, app: &adw::Application) {
@@ -305,6 +314,8 @@ impl Controller {
         let _ = self.window(app);
         self.pending_hidden.set(true);
         self.settle_visibility();
+        crate::mirror::at_open::app_opened(&self.ctx);
+        crate::mirror::broken::watch(&self.ctx);
     }
 
     /// Once capabilities are known: a hidden start without a tray opens the window after all, and
@@ -410,6 +421,8 @@ impl Controller {
             CallView::Ringing { incoming, can_control } => TrayCall::Ringing { incoming, can_control },
             CallView::Ongoing { can_control, .. } => TrayCall::Ongoing { can_control },
         };
+        status.records_call = f.calls.sound.standing().is_recording();
+        status.caller = f.calls.card().and_then(|c| c.caller);
         status.controlled = f.remote_pc.is_controlling();
         status.screen_recording = crate::mirror::is_recording_screen();
         t.update(status);
@@ -424,6 +437,14 @@ impl Controller {
             TrayCommand::PairCode => {
                 self.present(&app);
                 ui::pairing::present_code(&self.ctx);
+            }
+            TrayCommand::Send => {
+                self.present(&app);
+                ui::send_sheet::present(&self.ctx);
+            }
+            TrayCommand::Settings => {
+                self.present(&app);
+                self.ctx.navigate(Section::Settings);
             }
             TrayCommand::Unpair => {
                 let peer = self.ctx.state.with(|d| d.active_phone().map(|p| p.peer_id.clone()));
@@ -469,6 +490,7 @@ impl Controller {
             }
             TrayCommand::AnswerCall => crate::features::start(&self.ctx).calls.answer(),
             TrayCommand::EndCall => crate::features::start(&self.ctx).calls.end(),
+            TrayCommand::StopCallRecording => crate::features::start(&self.ctx).calls.sound.stop_recording(None),
             TrayCommand::StopRemoteControl => crate::features::start(&self.ctx).remote_pc.stop_here(),
             TrayCommand::Switch(key) => ui::phones::switch_by_key(&self.ctx, key),
             TrayCommand::AddPhone => {
@@ -485,15 +507,13 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
     let line = match &d.paired {
         Some(None) => "Not paired".to_owned(),
         None => "Starting…".to_owned(),
-        Some(Some(_)) => match d.route_badge() {
-            Some(b) => {
-                let battery = d.telemetry.as_ref().filter(|_| d.is_active()).map(|t| t.battery.level_pct.min(100));
-                let parts = [Some(d.phone_name()), Some(b), battery.map(|p| format!("{p}%"))];
-                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
-            }
-            None if !d.client_alive => "Not connected".to_owned(),
-            None => state_label(d.session.state).to_owned(),
-        },
+        Some(Some(_)) if d.is_active() => {
+            let battery = d.telemetry.as_ref().map(|t| format!("{}%", t.battery.level_pct.min(100)));
+            let parts = [Some(d.phone_name()), Some(ui::settings::way(d).to_owned()), battery];
+            parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        }
+        Some(Some(_)) if !d.client_alive => "Not connected".to_owned(),
+        Some(Some(_)) => state_label(d.session.state).to_owned(),
     };
     TrayStatus {
         paired: d.is_paired(),
@@ -504,6 +524,7 @@ fn tray_status_from(d: &StateData) -> TrayStatus {
         recording_line: None,
         ringing: d.is_ringing(),
         call: TrayCall::None,
+        records_call: false,
         others: ui::phones::tray_entries(d),
         wireless_off: d.phone_lan.as_ref().is_some_and(|l| !l.wireless_enabled),
         mode: session::mode_to_setting(d.transport_mode),
@@ -540,11 +561,11 @@ mod tests {
         d.latency_ms = Some(3);
         let s = tray_status_from(&d);
         assert!(s.paired && s.connected && s.client_running);
-        assert_eq!(s.line, "Phone · USB · 3 ms");
+        assert_eq!(s.line, "Phone · Cable");
         assert!(!s.wireless_off, "the phone has not said");
         // The battery comes last, and only while the phone is connected.
         d.telemetry = Some(crate::state::tests::telemetry());
-        assert_eq!(tray_status_from(&d).line, "Phone · USB · 3 ms · 50%");
+        assert_eq!(tray_status_from(&d).line, "Phone · Cable · 50%");
         d.session.state = ConnState::Reconnecting;
         assert!(!tray_status_from(&d).line.contains('%'));
         d.session.state = ConnState::Active;

@@ -78,7 +78,25 @@ fn bind_to(socket: &TcpSocket, v4: bool, index: NonZeroU32) -> io::Result<()> {
     if v4 { socket.bind_device_by_index_v4(Some(index)) } else { socket.bind_device_by_index_v6(Some(index)) }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// Only the way out is chosen here, which is all a dialling socket needs.
+#[cfg(windows)]
+fn bind_to(socket: &TcpSocket, v4: bool, index: NonZeroU32) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, IP_UNICAST_IF, SOCKET};
+
+    // Windows wants the index in network byte order for IPv4 and in host byte order for IPv6.
+    let (level, option, value) = if v4 {
+        (IPPROTO_IP, IP_UNICAST_IF, index.get().to_be_bytes())
+    } else {
+        (IPPROTO_IPV6, IPV6_UNICAST_IF, index.get().to_ne_bytes())
+    };
+    // SAFETY: the borrowed `socket` stays open for the call, and pointer and length describe the
+    // four bytes of `value`, which Windows only reads.
+    let failed = unsafe { setsockopt(socket.as_raw_socket() as SOCKET, level, option, value.as_ptr(), value.len() as i32) };
+    if failed == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn bind_to(_: &TcpSocket, _: bool, _: NonZeroU32) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -91,7 +109,7 @@ mod tests {
 
     const NO_SUCH_INTERFACE: NonZeroU32 = NonZeroU32::new(65_000).unwrap();
 
-    /// The loopback interface stands in for a cable: index 1 on macOS and Linux.
+    /// The loopback interface stands in for a cable: index 1 on macOS, Linux and Windows.
     const LOOPBACK: NonZeroU32 = NonZeroU32::new(1).unwrap();
 
     async fn listener() -> (TcpListener, SocketAddr) {
@@ -105,6 +123,17 @@ mod tests {
         let (_l, addr) = listener().await;
         let s = connect_on(addr, LOOPBACK).await.expect("over the interface");
         assert_eq!(s.peer_addr().expect("peer"), addr);
+    }
+
+    /// IPv6 takes the index in the other byte order on Windows.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn connects_over_the_given_interface_with_ipv6() {
+        let l = TcpListener::bind("[::1]:0").await.expect("bind");
+        let addr = l.local_addr().expect("addr");
+        let s = connect_on(addr, LOOPBACK).await.expect("over the interface");
+        assert_eq!(s.peer_addr().expect("peer"), addr);
+        assert!(connect_on(addr, NO_SUCH_INTERFACE).await.is_err());
     }
 
     #[tokio::test]

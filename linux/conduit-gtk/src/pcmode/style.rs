@@ -434,15 +434,13 @@ pub fn popover(parent: &impl IsA<gtk::Widget>, at: Option<(f64, f64)>, closed: i
     let pop = gtk::Popover::new();
     pop.add_css_class("pc-menu");
     pop.set_has_arrow(false);
-    pop.set_parent(parent);
+    crate::ui::phonefs::hang(&pop, parent.upcast_ref(), at);
     pop.set_position(gtk::PositionType::Top);
-    match at {
-        Some((x, y)) => {
-            pop.set_position(gtk::PositionType::Bottom);
-            pop.set_halign(gtk::Align::Start);
-            pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        }
-        None => pop.set_offset(0, -6),
+    if at.is_some() {
+        pop.set_position(gtk::PositionType::Bottom);
+        pop.set_halign(gtk::Align::Start);
+    } else {
+        pop.set_offset(0, -6);
     }
     pop.connect_closed(move |p| {
         closed();

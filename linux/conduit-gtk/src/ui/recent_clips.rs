@@ -73,7 +73,7 @@ pub fn present(ctx: &Ctx, clips: &Rc<ClipboardSync>) {
     let none = pixel::empty(
         sym::CLIPBOARD,
         "Nothing went over the clipboard yet",
-        "Use Push or Pull on Home, or turn on clipboard sync in Settings.",
+        "Use Send or Get on Home, or turn on Shared clipboard in Settings.",
     );
     let clear = PillButton::new("delete", "Clear all", Role::Surface).button;
     clear.set_halign(gtk::Align::Start);

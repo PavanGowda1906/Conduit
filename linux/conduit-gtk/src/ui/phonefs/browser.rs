@@ -497,6 +497,14 @@ impl Browser {
         }
     }
 
+    /// The phone has more of what is listed than the list holds so far.
+    pub(crate) fn has_more(&self) -> bool {
+        match self.results.borrow().as_ref() {
+            Some((_, more)) => *more,
+            None => self.folder().is_none() && self.total.get() > self.shown.borrow().len(),
+        }
+    }
+
     pub(crate) fn selected(&self) -> Vec<FileItem> {
         let set = self.selection.selection();
         let shown = self.shown.borrow();

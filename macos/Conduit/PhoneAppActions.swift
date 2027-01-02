@@ -2,8 +2,8 @@ import ConduitHelpers
 import ConduitScrcpy
 import Foundation
 
-/// App Info, Uninstall and Install APK for the Apps tab, over adb to the paired phone only: the USB
-/// serial, else the verified Wireless scrcpy bridge. With neither known it refuses instead of
+/// App info, uninstall and install for the Apps page, over adb to the paired phone only: the USB
+/// serial, else the verified bridge of Screen over Wi-Fi. With neither known it refuses instead of
 /// running a plain `adb` that could hit another device. Arguments come from `PhoneAppCommands`.
 enum PhoneAppActions {
     enum ActionError: Error, LocalizedError {
@@ -14,9 +14,9 @@ enum PhoneAppActions {
         var errorDescription: String? {
             switch self {
             case .noPhone:
-                return "This needs the phone on USB or Wireless scrcpy (arm it in Settings)."
+                return "This needs the cable, or Screen over Wi-Fi turned on in Settings."
             case .invalid(.invalidPackage): return "Invalid app identifier"
-            case .invalid(.protectedPackage): return "Conduit's phone companion can't be uninstalled from the Mac."
+            case .invalid(.protectedPackage): return "Conduit on the phone can't be uninstalled from here."
             case .invalid(.invalidApk): return "Choose an .apk file."
             case .phone(let message): return message
             }

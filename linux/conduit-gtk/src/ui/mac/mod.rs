@@ -20,7 +20,6 @@ pub mod shell;
 #[cfg(test)]
 mod shots;
 pub mod style;
-pub mod welcome;
 
 // For toolbars drawn where the shell's own is covered (the pane in a narrow window).
 #[allow(unused_imports)]

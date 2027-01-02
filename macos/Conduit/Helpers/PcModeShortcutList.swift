@@ -10,7 +10,7 @@ public enum PcModeShortcutList {
 
         public var title: String {
             switch self {
-            case .go: return "Open and Switch"
+            case .go: return "Open and switch"
             case .windows: return "Windows"
             case .layouts: return "Layouts"
             case .phone: return "Phone"
@@ -60,5 +60,6 @@ public enum PcModeShortcutList {
         ("Two fingers sideways on the taskbar", "Switch windows"),
         ("⌥-click an app or window", "Close the window"),
         ("Right-click an app or the taskbar", "More actions"),
+        ("Drop files on a window, or ⌘V", "Hand files or a picture to that app"),
     ]
 }

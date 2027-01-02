@@ -66,6 +66,16 @@ fn subscribe_sync_toast_reply_action_dismiss() {
         assert_eq!(s.actions, vec![(fresh.key.clone(), 1u8)]);
     });
 
+    // A click opens it there. Its picture comes as it is, and "none" is an answer of its own.
+    block_on_timeout(10, client.open_notification(fresh.key.clone())).expect("in time").expect("open");
+    phone.with_state(|s| assert_eq!(s.opened, vec![fresh.key.clone()]));
+    let none = block_on_timeout(10, client.notification_picture(fresh.key.clone())).expect("in time");
+    assert!(matches!(none, Err(conduit_ffi::ConduitError::Remote { status: 404 })));
+    let png = b"\x89PNG\r\n\x1a\npixels".to_vec();
+    phone.with_state(|s| s.alert_picture = Some(png.clone()));
+    let got = block_on_timeout(10, client.notification_picture(fresh.key.clone())).expect("in time").expect("picture");
+    assert!(got == png);
+
     // Unknown keys come back as the phone's error, not success.
     let missing = block_on_timeout(10, client.dismiss_notification("0|nope|9|null|1".into())).expect("in time");
     assert!(matches!(missing, Err(conduit_ffi::ConduitError::Remote { status: 404 })));

@@ -266,6 +266,10 @@ class CompanionSession(
         }
         NotificationCodec.METHOD_DISMISS -> Reply(backend.dismiss(NotificationCodec.decodeKeyRequest(req.body)))
         NotificationCodec.METHOD_OPEN -> Reply(backend.open(NotificationCodec.decodeKeyRequest(req.body)))
+        NotificationCodec.METHOD_PICTURE ->
+            backend.picture(NotificationCodec.decodeKeyRequest(req.body))
+                ?.takeIf { AppsCameraCodec.isPng(it) && it.size <= NotificationCodec.MAX_PICTURE_LEN }
+                ?.let { Reply(Rpc.STATUS_OK, it) } ?: Reply(Rpc.STATUS_NOT_FOUND)
         NotificationCodec.METHOD_CLEAR -> {
             if (req.body.isNotEmpty()) throw ProtocolException("unexpected body")
             Reply(backend.clearAll())
@@ -398,6 +402,14 @@ class CompanionSession(
                 Reply(Rpc.STATUS_OK, PlayerCodec.encodeArtwork(device.playerArtwork(PlayerCodec.decodeArtworkRequest(b))))
             DeviceCodec.METHOD_CALL_CONTROL -> {
                 device.callControl(DeviceCodec.decodeActionBody(b))
+                Reply(Rpc.STATUS_OK)
+            }
+            CallCodec.METHOD_CONTROLS -> {
+                if (b.isNotEmpty()) throw ProtocolException("unexpected body")
+                Reply(Rpc.STATUS_OK, CallCodec.encodeControls(device.callControls()))
+            }
+            CallCodec.METHOD_COMMAND -> {
+                device.callCommand(CallCodec.decodeCommand(b))
                 Reply(Rpc.STATUS_OK)
             }
             DeviceCodec.METHOD_RING_START -> {

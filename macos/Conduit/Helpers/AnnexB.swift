@@ -177,7 +177,7 @@ public enum PhoneStreamRoute: Equatable, Sendable {
     /// Stock scrcpy over Wi-Fi through the encrypted ADB bridge: full USB parity.
     case bridgeScrcpy
     /// Native H.264 through the encrypted Protocol v3 tunnel (MediaProjection + accessibility
-    /// taps). No longer chosen automatically (user decision, 2026-12-13): it is far below scrcpy
+    /// taps). For Mirror no longer chosen automatically (user decision, 2026-12-13): it is far below scrcpy
     /// (a capture prompt, slow input, no PC Mode), so off the cable Conduit offers scrcpy over the
     /// bridge or says what brings it back. Kept for the code paths that can still be running.
     case wirelessH264
@@ -195,11 +195,11 @@ public enum PhoneStreamRoute: Equatable, Sendable {
         bridgeHint: String? = nil
     ) -> PhoneStreamRoute {
         if usbAdbAttached || (tunnelActive && !wifiRoute) {
-            return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy missing")
+            return scrcpyAvailable ? .usbScrcpy : .unavailable("scrcpy is missing on the Mac")
         }
         if tunnelActive && wifiRoute && bridgeReady && scrcpyAvailable { return .bridgeScrcpy }
         if tunnelActive && wifiRoute {
-            return .unavailable(scrcpyAvailable ? (bridgeHint ?? bridgeNeededHint) : "scrcpy missing")
+            return .unavailable(scrcpyAvailable ? (bridgeHint ?? bridgeNeededHint) : "scrcpy is missing on the Mac")
         }
         return .unavailable("Connect your phone")
     }
@@ -209,12 +209,18 @@ public enum PhoneStreamRoute: Equatable, Sendable {
         self == .usbScrcpy || self == .bridgeScrcpy
     }
 
+    /// scrcpy shows the camera from Android 12 on; before it the phone's app does. `sdk`: nil while unknown.
+    public func forCamera(sdk: Int?) -> PhoneStreamRoute {
+        guard isScrcpy, let sdk, sdk < 31 else { return self }
+        return .wirelessH264
+    }
+
     /// `medium`: what carries the connection ("Wi-Fi", "Ethernet"; `TunnelModel.routeShortName`).
     public func subtitle(over medium: String) -> String {
         switch self {
-        case .usbScrcpy: return "USB scrcpy"
-        case .bridgeScrcpy: return "Encrypted \(medium) scrcpy"
-        case .wirelessH264: return "Encrypted \(medium) H.264"
+        case .usbScrcpy: return "By cable"
+        case .bridgeScrcpy: return "Over \(medium)"
+        case .wirelessH264: return "Over \(medium), through the phone's app"
         case .unavailable(let why): return why
         }
     }

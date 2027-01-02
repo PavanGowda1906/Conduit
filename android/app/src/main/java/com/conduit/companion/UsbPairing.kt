@@ -23,6 +23,15 @@ import androidx.core.content.ContextCompat
  */
 object UsbPairing {
     const val PATH = "usb_pair"
+
+    /**
+     * The same window for a computer that asks its user to compare the security code first: the pairing is
+     * held ([HeldPairing]) until `usb_pair_confirm/<peer id>`, and `usb_pair_discard/<peer id>` wipes it. A
+     * path of its own, so a phone app that cannot hold a pairing opens no window at all.
+     */
+    const val PATH_HELD = "usb_pair_held"
+    const val PATH_CONFIRM = "usb_pair_confirm"
+    const val PATH_DISCARD = "usb_pair_discard"
     const val TTL_MS = 30_000L
 
     private const val ROOT_UID = 0
@@ -40,6 +49,10 @@ object UsbPairing {
         paused -> Decision.Refuse("paused")
         else -> Decision.Open
     }
+
+    /** A peer id as [PairingProtocol] makes them. */
+    fun validPeerId(id: String?): Boolean =
+        id != null && id.length == PairingProtocol.PEER_ID_LEN * 2 && id.all { it in '0'..'9' || it in 'a'..'f' }
 
     /**
      * Wireless Mode after a pairing nobody tapped: on when the user never chose (unplugging then
@@ -75,7 +88,23 @@ object UsbPairing {
     }
 
     /** One quiet line so a pairing made without a tap is never invisible on the phone. */
-    private fun postNotice(context: Context, macName: String, replaced: Boolean) {
+    private fun postNotice(context: Context, macName: String, replaced: Boolean) = post(
+        context,
+        context.getString(R.string.usb_pair_notice_title),
+        context.getString(
+            if (replaced) R.string.usb_pair_notice_replaced else R.string.usb_pair_notice_text,
+            macName.ifBlank { "Mac" },
+        ),
+    )
+
+    /** The security code to compare, for a phone that does not have Conduit open. */
+    internal fun postCheckNotice(context: Context, creds: PairedCredentials) = post(
+        context,
+        context.getString(R.string.usb_pair_check_title),
+        context.getString(R.string.usb_pair_check_text, creds.deviceName.ifBlank { "Computer" }, creds.sasCode.chunked(3).joinToString(" ")),
+    )
+
+    private fun post(context: Context, title: String, text: String) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -86,19 +115,21 @@ object UsbPairing {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = context.getString(
-            if (replaced) R.string.usb_pair_notice_replaced else R.string.usb_pair_notice_text,
-            macName.ifBlank { "Mac" },
-        )
         val n = NotificationCompat.Builder(context, CompanionService.CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle(context.getString(R.string.usb_pair_notice_title))
+            .setSmallIcon(R.drawable.ic_conduit)
+            .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setTimeoutAfter(NOTICE_TIMEOUT_MS)
             .build()
         runCatching { NotificationManagerCompat.from(context).notify(NOTICE_ID, n) }
+    }
+
+    /** The code to compare is of no use once its pairing ended. */
+    internal fun cancelNotice(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(NOTICE_ID) }
     }
 
     private const val NOTICE_ID = 1900

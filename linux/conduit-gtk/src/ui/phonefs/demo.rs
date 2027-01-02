@@ -1,7 +1,7 @@
 //! Sample content (`CONDUIT_DEMO=1` only; every name reads as a sample).
 
 use super::*;
-use conduit_ffi::{ActiveTransferItem, StorageInfo, TransferDirection, TransferItem, TransferState};
+use conduit_ffi::{ActiveTransferItem, StorageInfo, TransferDirection, TransferState};
 
 pub(crate) const DEMO_COUNTS: [u32; 4] = [4812, 213, 96, 340];
 
@@ -88,6 +88,7 @@ pub(crate) fn demo_transfers() -> Vec<ActiveTransferItem> {
             total_bytes: 96_000_000,
             done_bytes: 59_500_000,
             started_ms: now - 1_600,
+            waiting: false,
         },
         ActiveTransferItem {
             id: 2,
@@ -97,24 +98,8 @@ pub(crate) fn demo_transfers() -> Vec<ActiveTransferItem> {
             total_bytes: 2_919_000,
             done_bytes: 2_919_000,
             started_ms: now - 9_000,
+            waiting: false,
         },
-    ]
-}
-
-pub(crate) fn demo_history() -> Vec<TransferItem> {
-    let item = |direction, remote: &str, bytes, error: Option<&str>| TransferItem {
-        direction,
-        remote_path: remote.to_owned(),
-        local_path: String::new(),
-        bytes,
-        timestamp_ms: DEMO_NOW_MS,
-        succeeded: error.is_none(),
-        error: error.map(str::to_owned),
-    };
-    vec![
-        item(TransferDirection::ToMac, "/DCIM/Camera/Sample photo 03.jpg", 2_919_000, None),
-        item(TransferDirection::ToPhone, "/Download/Sample report.pdf", 1_250_000, None),
-        item(TransferDirection::ToMac, "/Movies/Sample clip 02.mp4", 0, Some("connection lost")),
     ]
 }
 

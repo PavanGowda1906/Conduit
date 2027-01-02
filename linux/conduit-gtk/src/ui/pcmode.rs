@@ -1,6 +1,6 @@
-//! PC Mode's card on the Mirror & Camera page, in the order the Mac has it: how it stands, the display
-//! and its choices, and one Start; while the desktop is up its state with Stop and Show window. When
-//! PC Mode cannot start, one line says why and offers the next step.
+//! PC Mode's card on the Mirror page: how it stands with one Start, and the display and its choices under
+//! Options; while the desktop is up its state with Stop and Show window. When PC Mode cannot start, one
+//! line says why and offers the next step.
 //!
 //! Driven by a plain [`Model`] (from the controller, or labelled sample data when `CONDUIT_DEMO=1`);
 //! what the user does goes out through [`Actions`], so the card renders without a phone. The session
@@ -12,7 +12,7 @@ use crate::design::widgets::pixel::{self, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::design::{self, GlassSurface};
 use crate::mirror::popovers::wrapped;
-use crate::mirror::parts::{self, section, ChipList, Head, SwitchRow};
+use crate::mirror::parts::{self, fold, options, section, ChipList, Head, SwitchRow};
 use crate::scrcpy_ui::wireless::StatusInputs;
 use crate::scrcpy_ui::{self, pc_sizes, pcmode, Scrcpy};
 use crate::state::{Changes, StateData};
@@ -92,11 +92,6 @@ pub struct Model {
     pub blocker: Option<String>,
     /// The blocker is only "no phone to stream from".
     pub needs_phone: bool,
-    /// A phone is paired with this computer.
-    pub paired: bool,
-    pub over_bridge: bool,
-    /// What carries the bridge: "Wi-Fi", "Ethernet".
-    pub air: &'static str,
     pub last_error: Option<String>,
     pub pending_restore: bool,
     pub recovering: bool,
@@ -120,7 +115,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn live(s: &Scrcpy, paired: bool, air: &'static str) -> Model {
+    pub fn live(s: &Scrcpy) -> Model {
         let p = &s.pcmode;
         let blocker = s.blocker();
         let target = s.stream_target();
@@ -129,12 +124,6 @@ impl Model {
             starting: p.is_starting(),
             needs_phone: blocker.is_some() && target.is_none(),
             blocker,
-            paired,
-            over_bridge: matches!(
-                target.map(|t| scrcpy_ui::StreamRoute::of(&t)),
-                Some(scrcpy_ui::StreamRoute::Bridge)
-            ),
-            air,
             last_error: p.last_error(),
             pending_restore: p.pending_restore().is_some(),
             recovering: p.is_recovering(),
@@ -162,9 +151,6 @@ impl Model {
             starting: false,
             blocker: None,
             needs_phone: false,
-            paired: true,
-            over_bridge: false,
-            air: "Wi-Fi",
             last_error: None,
             pending_restore: false,
             recovering: false,
@@ -207,8 +193,6 @@ impl Model {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Go {
     Toggle,
-    Pair,
-    PairCode,
     Show,
     Restore,
     Arm,
@@ -227,34 +211,15 @@ pub struct Hero {
 }
 
 pub fn hero(m: &Model) -> Hero {
-    let new = |status: String, main, enabled, live| Hero { status, main, enabled, live };
-    let start = ("Start PC Mode", Go::Toggle);
+    let new = |status: &str, main, enabled, live| Hero { status: status.to_owned(), main, enabled, live };
+    let start = ("Start", Go::Toggle);
     match m.phase {
-        PcModePhase::Running(d) => {
-            let n = m.windows.len();
-            let apps = match n {
-                0 => String::new(),
-                1 => ", 1 window".to_owned(),
-                _ => format!(", {n} windows"),
-            };
-            let route = if m.over_bridge { m.air } else { "USB" };
-            new(format!("Running over {route}, {} × {}{apps}", d.width, d.height), ("Stop PC Mode", Go::Toggle), true, Some(true))
-        }
-        PcModePhase::Stopping => new("Putting the phone back as it was".into(), ("Stopping", Go::Toggle), false, Some(false)),
-        PcModePhase::Preparing | PcModePhase::Launching => {
-            new("Starting the desktop".into(), ("Cancel", Go::Toggle), true, Some(false))
-        }
-        PcModePhase::Idle if m.starting => new("Starting the desktop".into(), ("Cancel", Go::Toggle), true, Some(false)),
-        PcModePhase::Idle if m.recovering => {
-            new("Putting the phone back as it was".into(), start, false, Some(false))
-        }
-        PcModePhase::Idle if m.needs_phone && !m.paired => {
-            new("No phone paired yet".into(), ("Pair a phone", Go::Pair), true, None)
-        }
-        PcModePhase::Idle if m.blocker.is_some() => new("Not ready to start".into(), start, false, None),
-        PcModePhase::Idle => {
-            new(format!("Ready over {}", if m.over_bridge { m.air } else { "USB" }), start, true, None)
-        }
+        PcModePhase::Running(_) => new("On, in its own window", ("Stop", Go::Toggle), true, Some(true)),
+        PcModePhase::Stopping => new("Putting the phone back as it was", ("Stopping", Go::Toggle), false, Some(false)),
+        PcModePhase::Preparing | PcModePhase::Launching => new("Opening…", ("Cancel", Go::Toggle), true, Some(false)),
+        PcModePhase::Idle if m.starting => new("Opening…", ("Cancel", Go::Toggle), true, Some(false)),
+        PcModePhase::Idle if m.recovering => new("Putting the phone back as it was", start, false, Some(false)),
+        PcModePhase::Idle => new("Phone apps on a desktop", start, m.blocker.is_none(), None),
     }
 }
 
@@ -283,17 +248,24 @@ pub fn note(m: &Model) -> Option<Note> {
         return some(true, "PC Mode stopped", e, None);
     }
     match &m.blocker {
-        Some(_) if m.needs_phone && !m.paired => None,
+        // The page says it for all its cards.
+        Some(_) if m.needs_phone && !m.wireless.tunnel_active => None,
         Some(_) if m.needs_phone => Some(link_note(&m.wireless)),
         Some(b) => some(false, "Can't start yet", b, None),
         None => match &m.fallback {
-            Some(why) => some(false, "Opens in a scrcpy window", why, None),
+            Some(why) => some(false, "Opens in a simpler window", why, None),
             None => None,
         },
     }
 }
 
-/// What a start still needs, for a paired phone with neither a cable nor the encrypted bridge.
+/// No session, nothing to put back, and nothing to do here before a phone is connected.
+pub fn only_the_phone_is_missing(s: &Rc<Scrcpy>) -> bool {
+    let m = Model::live(s);
+    m.needs_phone && !m.wireless.tunnel_active && note(&m).is_none() && !m.busy() && !m.recovering
+}
+
+/// What a start still needs, for a phone linked over Wi-Fi without the encrypted bridge.
 fn link_note(w: &StatusInputs) -> Note {
     let new = |title: &str, body: &str, action| Note {
         problem: false,
@@ -305,23 +277,20 @@ fn link_note(w: &StatusInputs) -> Note {
     if w.busy.is_some() || (w.enabled && w.is_armed() && w.tunnel_active && !w.needs_rearm()) {
         return new("Connecting over Wi-Fi", "PC Mode can start as soon as the phone answers.", None);
     }
-    if !w.tunnel_active {
-        return new("Phone not connected", "Plug it in, or connect it with Wireless scrcpy.", setup);
-    }
     if !w.supported && w.peer_known {
         return new("Update Conduit on the phone", "Or plug the phone in to start now.", None);
     }
     if w.can_arm() && w.arms_over_wifi() && !w.bridge_ready {
         return new(
-            "Turn on Wireless scrcpy",
-            "PC Mode uses it when there is no cable.",
+            "Turn on Screen over Wi-Fi",
+            "PC Mode needs it when there is no cable.",
             Some(("Turn on", Go::Arm)),
         );
     }
     if w.needs_rearm() {
-        return new("Plug the phone in once", "It restarted, so Wireless scrcpy has to be set up again.", setup);
+        return new("Plug the phone in once", "It restarted. After that PC Mode works over Wi-Fi again.", setup);
     }
-    new("Plug the phone in", "Or set up Wireless scrcpy once, then no cable is needed.", setup)
+    new("Plug in the cable once", "After that PC Mode works over Wi-Fi too.", setup)
 }
 
 // MARK: Actions
@@ -339,8 +308,6 @@ impl Actions for Live {
         let Some(s) = self.0.upgrade() else { return };
         match go {
             Go::Toggle => s.pcmode.toggle(),
-            Go::Pair => crate::ui::pairing::present_qr(&self.1),
-            Go::PairCode => crate::ui::pairing::present_code(&self.1),
             Go::Show => s.pcmode.show_window(),
             Go::Restore => s.pcmode.restore_now(),
             Go::Arm => s.wireless.arm(),
@@ -360,13 +327,14 @@ impl Actions for Live {
 
 // MARK: Entry point
 
-/// The card of the Mirror & Camera page.
-pub fn card(ctx: &Ctx) -> GlassSurface {
+/// The card of the Mirror page, and its options' two columns.
+pub fn card(ctx: &Ctx) -> (GlassSurface, gtk::Box) {
     parts::install_css();
     install_css();
     let s = scrcpy_ui::get(ctx);
     let card = Card::new(Rc::new(Live(Rc::downgrade(&s), ctx.clone())));
-    let root = card.root.clone();
+    card.col.append(&fold(ctx, "mirror_pcmode", ["Options"; 2], "PC Mode options", &card.columns));
+    let root = (card.root.clone(), card.columns.clone());
     let weak = Rc::downgrade(&s);
     card.head.append(&crate::embed::meter::on_card(ctx, move || weak.upgrade()?.pcmode.reading()));
     if design::demo::enabled() {
@@ -375,11 +343,9 @@ pub fn card(ctx: &Ctx) -> GlassSurface {
         return root;
     }
     let weak = Rc::downgrade(&s);
-    let state = Rc::clone(&ctx.state);
     let render: Rc<dyn Fn()> = Rc::new(move || {
         if let Some(s) = weak.upgrade() {
-            let (paired, air) = state.with(|d| (d.is_paired(), d.air_name()));
-            card.render(&Model::live(&s, paired, air));
+            card.render(&Model::live(&s));
         }
     });
     render();
@@ -400,7 +366,7 @@ pub fn card(ctx: &Ctx) -> GlassSurface {
 
 /// The card as a page of its own, for the second look.
 pub fn build(ctx: &Ctx) -> gtk::Widget {
-    alone(&card(ctx)).upcast()
+    alone(&card(ctx).0).upcast()
 }
 
 fn alone(card: &GlassSurface) -> gtk::ScrolledWindow {
@@ -420,9 +386,11 @@ fn alone(card: &GlassSurface) -> gtk::ScrolledWindow {
 
 struct Card {
     root: GlassSurface,
+    col: gtk::Box,
+    /// The options, for a [`fold`].
+    columns: gtk::Box,
     head: Head,
-    main: Action,
-    second: Action,
+    show: gtk::Button,
     note: gtk::Box,
     note_icon: gtk::Widget,
     note_title: gtk::Label,
@@ -430,8 +398,9 @@ struct Card {
     note_button: Action,
     stage: DesktopPreview,
     stage_line: gtk::Label,
-    size: ChipList,
+    size: gtk::DropDown,
     sizes: Rc<RefCell<Vec<Resolution>>>,
+    size_names: RefCell<Vec<String>>,
     match_row: gtk::Box,
     match_text: gtk::Label,
     density: ChipList,
@@ -480,8 +449,6 @@ fn symbol_of(go: Go, busy: bool) -> &'static str {
     match go {
         Go::Toggle if busy => sym::CLOSE,
         Go::Toggle => sym::PLAY,
-        Go::Pair => sym::LINK,
-        Go::PairCode => sym::KEYBOARD,
         Go::Show => "open_in_new",
         Go::Restore => "restart_alt",
         Go::Arm | Go::Wireless => sym::WIFI,
@@ -492,7 +459,9 @@ fn symbol_of(go: Go, busy: bool) -> &'static str {
 impl Card {
     fn new(actions: Rc<dyn Actions>) -> Card {
         let (root, col) = parts::card();
-        let head = Head::new(sym::DESKTOP, "PC Mode (Virtual Display)");
+        let head = Head::new(sym::DESKTOP, "PC Mode");
+        let a = Rc::clone(&actions);
+        head.go.button.connect_clicked(move |_| a.go(Go::Toggle));
 
         // The one thing to know, with its next step.
         let note = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -521,8 +490,12 @@ impl Card {
 
         let sizes: Rc<RefCell<Vec<Resolution>>> = Rc::default();
         let (a, list) = (Rc::clone(&actions), Rc::clone(&sizes));
-        let size = ChipList::new("Display resolution", move |i| {
-            let r = list.borrow().get(i).copied();
+        let size = gtk::DropDown::from_strings(&[]);
+        size.add_css_class("pcm-size");
+        size.set_halign(gtk::Align::Start);
+        set_accessible_label(&size, "Display resolution", false);
+        size.connect_selected_notify(move |d| {
+            let r = list.borrow().get(d.selected() as usize).copied();
             if let Some(r) = r {
                 a.edit(&|v| v.resolution = r);
             }
@@ -535,16 +508,16 @@ impl Card {
         let match_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         match_row.append(&match_text);
         match_row.append(&match_button.pill.button);
-        let size_box = section("Display resolution", &size.root);
+        let size_box = section("Display resolution", &size);
         size_box.append(&match_row);
 
         let a = Rc::clone(&actions);
-        let density = ChipList::new("Density", move |i| {
+        let density = ChipList::new("Text and window size", move |i| {
             if let Some(d) = DENSITIES.get(i).copied() {
                 a.edit(&|v| v.density = d);
             }
         });
-        let density_box = section("Density", &density.root);
+        let density_box = section("Text and window size", &density.root);
         let a = Rc::clone(&actions);
         let window = ChipList::new("Window", move |i| {
             if let Some(s) = STYLES.get(i).copied() {
@@ -571,11 +544,11 @@ impl Card {
             let a = Rc::clone(&actions);
             SwitchRow::new(symbol, title, detail, move |on| a.edit(&|v| f(v, on)))
         };
-        let sound = switch(sym::VOLUME_UP, "PC Mode Audio", "The desktop's sound plays on this computer", |v, on| v.audio_enabled = on);
+        let sound = switch(sym::VOLUME_UP, "Phone sound here", "PC Mode's sound plays on this computer", |v, on| v.audio_enabled = on);
         let back = switch("mouse", "Right click goes back", "Instead of the app's menu", |v, on| {
             v.right_click = if on { PcModeRightClick::Back } else { PcModeRightClick::ContextMenu }
         });
-        let move_apps = switch(sym::PHONE, "Keep apps open at the end", "They move to the phone", |v, on| {
+        let move_apps = switch(sym::PHONE, "Keep apps open on the phone when PC Mode ends", "Off closes them with the desktop", |v, on| {
             v.move_apps_to_phone_on_close = on
         });
         let rows = pixel::group();
@@ -585,32 +558,28 @@ impl Card {
         pixel::mark_ends(&rows);
 
         let open = WindowChips::new();
-        let later = parts::hint("Resolution and window changes apply the next time PC Mode starts.");
-        let buttons = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let (main, second) = (Action::new(&actions), Action::new(&actions));
-        for b in [&main, &second] {
-            b.pill.button.add_css_class("mp-go");
-            buttons.append(&b.pill.button);
-        }
+        let later = parts::hint("A new size or window counts from the next start.");
+        let show = PillButton::new(symbol_of(Go::Show, false), "Show window", Role::Surface).button;
+        show.set_halign(gtk::Align::Start);
+        show.connect_clicked(move |_| actions.go(Go::Show));
 
-        for w in [
-            head.root.upcast_ref::<gtk::Widget>(),
-            note.upcast_ref(),
-            picture.upcast_ref(),
-            size_box.upcast_ref(),
-            density_box.upcast_ref(),
-            section("Window", &window.root).upcast_ref(),
-            monitor_box.upcast_ref(),
-            section("Picture quality", &quality.root).upcast_ref(),
-            rows.upcast_ref(),
-            open.root.upcast_ref(),
-            later.upcast_ref(),
-            buttons.upcast_ref(),
-        ] {
+        let columns = options(
+            &[
+                picture.upcast_ref::<gtk::Widget>(),
+                size_box.upcast_ref(),
+                density_box.upcast_ref(),
+                section("Window", &window.root).upcast_ref(),
+                monitor_box.upcast_ref(),
+                section("Picture quality", &quality.root).upcast_ref(),
+                later.upcast_ref(),
+            ],
+            &[rows.upcast_ref::<gtk::Widget>(), open.root.upcast_ref()],
+        );
+        for w in [head.root.upcast_ref::<gtk::Widget>(), note.upcast_ref(), show.upcast_ref()] {
             col.append(w);
         }
         Card {
-            root, head, main, second, note, note_icon, note_title, note_body, note_button, stage, stage_line, size, sizes,
+            root, col, columns, head, show, note, note_icon, note_title, note_body, note_button, stage, stage_line, size, sizes, size_names: RefCell::default(),
             match_row, match_text, density, density_box, window, monitor, monitor_box, monitor_ids, quality, sound, back,
             move_apps, open, later,
         }
@@ -618,15 +587,10 @@ impl Card {
 
     fn render(&self, m: &Model) {
         let h = hero(m);
-        self.head.set(&h.status, (h.live == Some(true)).then_some("Live"), false);
-        self.main.set(Some(h.main), if m.busy() { Role::Danger } else { Role::Primary });
-        self.main.pill.button.set_sensitive(h.enabled);
-        let second = match h.main.1 {
-            Go::Pair => Some(("Use a code", Go::PairCode)),
-            _ if m.running() => Some(("Show window", Go::Show)),
-            _ => None,
-        };
-        self.second.set(second, Role::Surface);
+        self.head.set(&h.status, h.live == Some(true), false);
+        let role = if m.busy() { Role::Danger } else { Role::Primary };
+        self.head.offer((symbol_of(h.main.1, m.busy()), h.main.0, role), h.enabled);
+        self.show.set_visible(m.running());
 
         let n = note(m);
         self.note.set_visible(n.is_some());
@@ -663,8 +627,14 @@ impl Card {
         let v = &m.settings;
         let sizes = pc_sizes::choices(v.resolution);
         let names: Vec<String> = sizes.iter().map(|r| pc_sizes::label(*r, m.matched)).collect();
-        self.sizes.replace(sizes.clone());
-        self.size.set(&names, sizes.iter().position(|r| *r == v.resolution));
+        // Without sizes what the menu reports now is no choice of the user.
+        self.sizes.take();
+        if *self.size_names.borrow() != names {
+            self.size.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+            self.size_names.replace(names);
+        }
+        self.size.set_selected(sizes.iter().position(|r| *r == v.resolution).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+        self.sizes.replace(sizes);
         self.match_row.set_visible(m.oversize.is_some());
         if let Some(o) = m.oversize {
             self.match_text.set_text(&format!(
@@ -674,7 +644,7 @@ impl Card {
         }
         self.density.set(&["Compact", "Default", "Large"], DENSITIES.iter().position(|d| *d == v.density));
         self.density_box.set_visible(v.resolution == Resolution::MatchScreen);
-        self.window.set(&["Full Screen", "Windowed"], STYLES.iter().position(|s| *s == v.style));
+        self.window.set(&["Full screen", "Window"], STYLES.iter().position(|s| *s == v.style));
         let ids: Vec<String> = m.monitors.iter().map(|x| x.0.clone()).collect();
         let names: Vec<&str> = m.monitors.iter().map(|x| x.1.as_str()).collect();
         let at = v.monitor.as_ref().and_then(|id| ids.iter().position(|i| i == id)).unwrap_or(0);
@@ -708,6 +678,8 @@ impl WindowChips {
         flow.set_row_spacing(8);
         flow.set_column_spacing(8);
         flow.set_halign(gtk::Align::Start);
+        // Nothing to press in here, and Tab would stay in it.
+        flow.set_can_focus(false);
         let root = section("Open windows", &flow);
         root.set_visible(false);
         WindowChips { root, flow, shown: RefCell::default() }
@@ -724,12 +696,6 @@ impl WindowChips {
         }
         for w in open {
             self.flow.append(&window_chip(w));
-        }
-        // Nothing to press here.
-        let mut cell = self.flow.first_child();
-        while let Some(c) = cell {
-            c.set_focusable(false);
-            cell = c.next_sibling();
         }
     }
 }
@@ -807,6 +773,8 @@ const CSS: &str = "
 .pcm-num { font-feature-settings: \"tnum\"; }
 .pcm-open { padding: 6px 10px; border-radius: 999px; background-color: @cg_tile; }
 .pcm-app { border-radius: 5px; }
+.pcm-size > button { min-height: 34px; padding: 0 12px 0 14px; border: none; border-radius: 999px; background: @cg_tile; box-shadow: none; color: @cg_ink; font-size: 13px; font-weight: 500; }
+.pcm-size > button:hover { background: @cg_raised; }
 ";
 
 /// Installs the page-local stylesheet once per process.
@@ -841,14 +809,7 @@ fn rounded_path(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64
 // MARK: Desktop preview
 
 fn layout_title(l: Option<TileLayout>) -> &'static str {
-    match l {
-        None => "Floating",
-        Some(TileLayout::Split50) => "50 / 50",
-        Some(TileLayout::Split60) => "60 / 40",
-        Some(TileLayout::MasterStack) => "Master + stack",
-        Some(TileLayout::Grid2x2) => "2 × 2 grid",
-        Some(TileLayout::Monocle) => "Monocle",
-    }
+    crate::pcmode::layouts::title(l)
 }
 
 /// What the stage draws.
@@ -1197,8 +1158,10 @@ mod tests {
         }
     }
 
-    fn no_phone(paired: bool) -> Model {
-        Model { blocker: Some("Plug the phone in.".into()), needs_phone: true, paired, ..Model::sample() }
+    /// Nothing PC Mode can use yet; `linked`: the paired link is up all the same.
+    fn no_phone(linked: bool) -> Model {
+        let wireless = StatusInputs { tunnel_active: linked, supported: true, peer_known: true, ..StatusInputs::default() };
+        Model { blocker: Some("Plug the phone in.".into()), needs_phone: true, wireless, ..Model::sample() }
     }
 
     /// 3840 x 2160 saved for a 1920 x 1080 monitor.
@@ -1242,36 +1205,31 @@ mod tests {
     fn there_is_one_main_button_for_every_state() {
         let h = |m: &Model| hero(m);
         let ready = h(&Model::sample());
-        assert_eq!((ready.main.0, ready.enabled, ready.status.as_str()), ("Start PC Mode", true, "Ready over USB"));
-        assert_eq!(h(&Model { over_bridge: true, ..Model::sample() }).status, "Ready over Wi-Fi");
-        assert_eq!(h(&Model { over_bridge: true, air: "Ethernet", ..Model::sample() }).status, "Ready over Ethernet");
+        assert_eq!((ready.main.0, ready.enabled, ready.status.as_str()), ("Start", true, "Phone apps on a desktop"));
         // The click shows at once, and a start can be taken back.
         let starting = h(&Model { starting: true, ..Model::sample() });
-        assert_eq!((starting.main, starting.enabled), (("Cancel", Go::Toggle), true));
+        assert_eq!((starting.main, starting.enabled, starting.status.as_str()), (("Cancel", Go::Toggle), true, "Opening…"));
         assert_eq!(h(&Model { phase: PcModePhase::Launching, ..Model::sample() }).main.0, "Cancel");
+        // On only when its window is there.
         let up = h(&running());
-        assert_eq!((up.main.0, up.live), ("Stop PC Mode", Some(true)));
-        assert_eq!(up.status, "Running over USB, 1920 × 1024, 3 windows");
+        assert_eq!((up.main.0, up.live, up.status.as_str()), ("Stop", Some(true), "On, in its own window"));
         assert!(!h(&Model { phase: PcModePhase::Stopping, ..Model::sample() }).enabled);
         assert!(!h(&Model { recovering: true, ..Model::sample() }).enabled);
-        // Nothing paired: pairing is the way on, not a dead Start.
-        assert_eq!(h(&no_phone(false)).main.1, Go::Pair);
-        assert!(!h(&no_phone(true)).enabled);
-        // A missing tool is not a pairing problem.
-        assert_eq!(h(&Model { needs_phone: false, ..no_phone(false) }).main.1, Go::Toggle);
+        // The note, or the page above, says what to do instead.
+        assert!(!h(&no_phone(false)).enabled && !h(&no_phone(true)).enabled);
     }
 
     #[test]
     fn the_note_says_what_is_wrong_and_what_to_do() {
         assert_eq!(note(&Model::sample()), None);
         assert_eq!(note(&running()), None);
-        assert_eq!(note(&no_phone(false)), None, "the button already says it");
-        let n = note(&no_phone(true)).expect("a paired phone that is away");
-        assert_eq!((n.title.as_str(), n.action), ("Phone not connected", Some(("Set up Wi-Fi", Go::Wireless))));
+        assert_eq!(note(&no_phone(false)), None, "the page already says it");
+        let n = note(&no_phone(true)).expect("a phone on Wi-Fi only");
+        assert_eq!((n.title.as_str(), n.action), ("Plug in the cable once", Some(("Set up Wi-Fi", Go::Wireless))));
         let tool = Model { needs_phone: false, blocker: Some("scrcpy is not installed.".into()), ..no_phone(true) };
         assert_eq!(note(&tool).expect("a tool is missing").body, "scrcpy is not installed.");
         let old = Model { fallback: Some("scrcpy 2.0 is not supported.".into()), ..Model::sample() };
-        assert_eq!(note(&old).expect("another window").title, "Opens in a scrcpy window");
+        assert_eq!(note(&old).expect("another window").title, "Opens in a simpler window");
     }
 
     #[test]
@@ -1363,6 +1321,7 @@ mod tests {
                 let win = adw::Window::new();
                 design::style_window(&win);
                 let card = Card::new(Rc::new(Noop));
+                card.col.append(&card.columns);
                 card.render(&model);
                 let page = alone(&card.root);
                 win.set_content(Some(&design::AmbientLayer::wrap(&page)));

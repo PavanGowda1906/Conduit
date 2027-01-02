@@ -68,12 +68,14 @@ class Batch9ServiceTest {
         val sent = ArrayList<Pair<String, List<Int>>>()
         val link = SurfacesLink({ current }, { it.run() }) { topic, body -> sent += topic to body.map { b -> b.toInt() } }
         // The golden bytes of crates/conduit-protocol/src/surfaces.rs.
-        val body = byteArrayOf(0b101, 0b001, 2, 0, 0xC3.toByte(), 0xA9.toByte())
+        val body = byteArrayOf(0b101, 0b001, 2, 0, 0xC3.toByte(), 0xA9.toByte(), 2)
         val mac = dummySession()
         current = mac
         assertNull(link.state)
         assertEquals(Rpc.STATUS_OK, link.onState(mac, body))
-        val want = SurfacesWire.State(setOf(PhoneSurface.Mirror, PhoneSurface.Camera), setOf(PhoneSurface.Mirror), "é")
+        val want = SurfacesWire.State(setOf(PhoneSurface.Mirror, PhoneSurface.Camera), setOf(PhoneSurface.Mirror), "é", CameraLens.Front)
+        assertEquals("a computer from before", want.copy(lens = null), SurfacesWire.decodeState(body.copyOf(6)))
+        assertEquals(want.copy(lens = null), SurfacesWire.decodeState(body.copyOf(6) + byteArrayOf(0)))
         assertEquals(want, link.state)
         assertEquals(Rpc.STATUS_BAD_REQUEST, link.onState(mac, byteArrayOf(1)))
         assertEquals(want, link.state)
@@ -83,7 +85,8 @@ class Batch9ServiceTest {
         assertNull(link.state)
         link.request(PhoneSurface.PcMode, true)
         link.request(PhoneSurface.Camera, false)
-        assertEquals(listOf("surfaces.request" to listOf(2, 1), "surfaces.request" to listOf(3, 0)), sent)
+        link.request(CameraLens.Back)
+        assertEquals(listOf("surfaces.request" to listOf(2, 1), "surfaces.request" to listOf(3, 0), "surfaces.lens" to listOf(1)), sent)
     }
 
     @Test

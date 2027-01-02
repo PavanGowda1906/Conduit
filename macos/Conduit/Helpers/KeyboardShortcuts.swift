@@ -195,19 +195,29 @@ public enum ShortcutScope: String, CaseIterable, Codable, Sendable {
 
     public var title: String {
         switch self {
-        case .appNavigation: return "App Navigation"
-        case .appActions: return "Actions & Toggles"
-        case .mirrorMode: return "Mirror Mode"
+        case .appNavigation: return "Getting around"
+        case .appActions: return "Actions and switches"
+        case .mirrorMode: return "Phone screen"
         case .pcMode: return "PC Mode"
+        }
+    }
+
+    /// What it was called before.
+    fileprivate var searchKeyword: String {
+        switch self {
+        case .appNavigation: return "navigation"
+        case .appActions: return "toggles"
+        case .mirrorMode: return "mirror"
+        case .pcMode: return ""
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .appNavigation: return "While Conduit is the active app"
-        case .appActions: return "While Conduit is the active app; also shown in the menu bar"
-        case .mirrorMode: return "Only while the Mirror window is frontmost"
-        case .pcMode: return "Only while the PC Mode window, taskbar or its popovers are frontmost"
+        case .appNavigation: return "While Conduit is in front"
+        case .appActions: return "While Conduit is in front; also in the menu at the top"
+        case .mirrorMode: return "Only while the window of the phone's screen is in front"
+        case .pcMode: return "Only while PC Mode is in front"
         }
     }
 
@@ -337,63 +347,63 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showApps: return "Go to Apps"
         case .showAlerts: return "Go to Alerts"
         case .showActivity: return "Go to Activity"
-        case .showMirror: return "Go to Mirror & Camera"
+        case .showMirror: return "Go to Mirror"
         case .openSettings: return "Open Settings"
-        case .focusSearch: return "Focus Search"
-        case .openCommands: return "Search Everything…"
-        case .toggleWorkspace: return "Show / Hide Workspace"
-        case .refreshView: return "Refresh Current View"
-        case .showPhones: return "Switch Phone…"
-        case .toggleMirror: return "Toggle Mirror"
-        case .toggleCamera: return "Toggle Phone Camera"
-        case .toggleCameraRecording: return "Toggle Camera Recording"
-        case .toggleScreenRecording: return "Toggle Screen Recording"
-        case .togglePcMode: return "Toggle PC Mode"
-        case .toggleClipboardSync: return "Toggle Clipboard Sync"
-        case .toggleMount: return "Mount / Unmount in Finder"
-        case .takeScreenshot: return "Take Phone Screenshot"
-        case .togglePhoneScreenOff: return "Toggle Phone Screen Off"
-        case .toggleWifi: return "Toggle Phone Wi-Fi"
-        case .toggleMobileData: return "Toggle Mobile Data"
-        case .toggleBluetooth: return "Toggle Bluetooth"
-        case .toggleDoNotDisturb: return "Toggle Do Not Disturb"
-        case .cycleRinger: return "Cycle Ringer (Ring, Vibrate, Mute)"
-        case .toggleLocation: return "Toggle Location"
+        case .focusSearch: return "Search on this page"
+        case .openCommands: return "Search everything…"
+        case .toggleWorkspace: return "Show or hide Conduit"
+        case .refreshView: return "Refresh this page"
+        case .showPhones: return "Switch phone…"
+        case .toggleMirror: return "Phone screen"
+        case .toggleCamera: return "Phone camera"
+        case .toggleCameraRecording: return "Record the phone camera"
+        case .toggleScreenRecording: return "Record the phone screen"
+        case .togglePcMode: return "PC Mode"
+        case .toggleClipboardSync: return "Shared clipboard"
+        case .toggleMount: return "Show in Finder"
+        case .takeScreenshot: return "Take a phone screenshot"
+        case .togglePhoneScreenOff: return "Phone's own screen on or off"
+        case .toggleWifi: return "Phone's Wi-Fi on or off"
+        case .toggleMobileData: return "Phone's mobile data on or off"
+        case .toggleBluetooth: return "Phone's Bluetooth on or off"
+        case .toggleDoNotDisturb: return "Do Not Disturb on or off"
+        case .cycleRinger: return "Ring, vibrate or mute"
+        case .toggleLocation: return "Phone's location on or off"
         case .mirrorBack: return "Back"
         case .mirrorHome: return "Home"
         case .mirrorRecents: return "Recents"
-        case .mirrorVolumeUp: return "Volume Up"
-        case .mirrorVolumeDown: return "Volume Down"
-        case .mirrorScreenOff: return "Toggle Phone Screen Off"
-        case .mirrorScreenshot: return "Screenshot to Clipboard"
-        case .mirrorRotate: return "Rotate Mirror View"
-        case .mirrorGameMode, .pcGameMode: return "Toggle Game Mode"
-        case .mirrorStop: return "Stop Mirroring"
-        case .pcSnapLeft: return "Snap Window Left"
-        case .pcSnapRight: return "Snap Window Right"
-        case .pcMonocle: return "Monocle (Focused Window)"
+        case .mirrorVolumeUp: return "Volume up"
+        case .mirrorVolumeDown: return "Volume down"
+        case .mirrorScreenOff: return "Phone's own screen on or off"
+        case .mirrorScreenshot: return "Copy a screenshot"
+        case .mirrorRotate: return "Rotate the picture"
+        case .mirrorGameMode, .pcGameMode: return "Game mode"
+        case .mirrorStop: return "Close phone screen"
+        case .pcSnapLeft: return "Window to the left half"
+        case .pcSnapRight: return "Window to the right half"
+        case .pcMonocle: return "Only this window"
         case .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5:
-            return "Layout: \(tileLayout?.shortLabel ?? "")"
-        case .pcFocusNext: return "Focus Next Window"
-        case .pcFocusPrevious: return "Focus Previous Window"
-        case .pcCloseWindow: return "Close Focused Window"
-        case .pcToggleAppDrawer: return "Toggle App Drawer"
-        case .pcMinimizeWindow: return "Minimize Focused Window"
+            return tileLayout?.title ?? ""
+        case .pcFocusNext: return "Next window"
+        case .pcFocusPrevious: return "Previous window"
+        case .pcCloseWindow: return "Close this window"
+        case .pcToggleAppDrawer: return "All apps"
+        case .pcMinimizeWindow: return "Minimize this window"
         case .pcBack: return "Back"
-        case .pcHome: return "Home (Show Desktop)"
+        case .pcHome: return "Home (shows the desktop)"
         case .pcOverview: return "Overview"
-        case .pcQuickSettings: return "Quick Settings"
+        case .pcQuickSettings: return "Quick settings"
         case .pcNotifications: return "Notifications"
-        case .pcScreenshot: return "Screenshot to Clipboard"
-        case .pcScreenOff: return "Toggle Phone Screen Off"
-        case .pcStop: return "Stop PC Mode"
-        case .pcSwitchWindows: return "Switch Windows (Hold to Choose)"
-        case .pcShortcutList: return "List of Shortcuts"
-        case .pcVolumeUp: return "Volume Up"
-        case .pcVolumeDown: return "Volume Down"
-        case .pcMute: return "Sound Off or On"
-        case .pcBrightnessUp: return "Phone Screen Brighter"
-        case .pcBrightnessDown: return "Phone Screen Darker"
+        case .pcScreenshot: return "Copy a screenshot"
+        case .pcScreenOff: return "Phone's own screen on or off"
+        case .pcStop: return "Close PC Mode"
+        case .pcSwitchWindows: return "Switch windows (hold to choose)"
+        case .pcShortcutList: return "List of shortcuts"
+        case .pcVolumeUp: return "Volume up"
+        case .pcVolumeDown: return "Volume down"
+        case .pcMute: return "Sound off or on"
+        case .pcBrightnessUp: return "Phone screen brighter"
+        case .pcBrightnessDown: return "Phone screen darker"
         }
     }
 
@@ -405,14 +415,14 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showApps: return "apps"
         case .showAlerts: return "notifications"
         case .showActivity: return "history"
-        case .showMirror: return "photo_camera"
+        case .showMirror: return "smartphone"
         case .openSettings: return "settings"
         case .focusSearch: return "search"
         case .openCommands: return "manage_search"
         case .toggleWorkspace: return "laptop_mac"
         case .refreshView: return "refresh"
         case .showPhones: return "smartphone"
-        case .toggleMirror: return "screen_share"
+        case .toggleMirror: return "smartphone"
         case .toggleCamera: return "videocam"
         case .toggleCameraRecording: return "fiber_manual_record"
         case .toggleScreenRecording: return "fiber_manual_record"
@@ -460,23 +470,32 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
         case .showFiles: return ["storage", "tab"]
         case .showAlerts: return ["notifications", "tab"]
         case .showActivity: return ["history", "transfers", "handoff", "screenshots", "tab"]
-        case .showHome, .showApps, .showMirror: return ["tab"]
+        case .showMirror: return ["tab", "camera"]
+        case .showHome, .showApps: return ["tab"]
         case .openSettings: return ["preferences"]
         case .openCommands: return ["command", "palette", "find"]
-        case .toggleWorkspace: return ["window", "open"]
+        case .focusSearch: return ["focus", "find"]
+        case .toggleWorkspace: return ["window", "open", "workspace"]
         case .showPhones: return ["rename", "pair again", "device", "list"]
-        case .toggleMirror: return ["scrcpy", "screen"]
-        case .toggleCameraRecording: return ["record", "video", "capture", "webcam"]
-        case .toggleScreenRecording: return ["record", "video", "capture"]
-        case .toggleMount: return ["finder", "webdav", "storage"]
-        case .toggleClipboardSync: return ["copy", "paste"]
+        case .toggleMirror: return ["mirror", "scrcpy"]
+        case .toggleCameraRecording: return ["recording", "video", "capture", "webcam"]
+        case .toggleScreenRecording: return ["recording", "video", "capture", "mirror"]
+        case .toggleMount: return ["mount", "unmount", "eject", "webdav", "storage", "folder"]
+        case .toggleClipboardSync: return ["copy", "paste", "sync"]
+        case .togglePhoneScreenOff, .mirrorScreenOff, .pcScreenOff: return ["phone screen off", "display", "dark"]
         case .mirrorRecents, .pcOverview: return ["app switch", "recent apps"]
         case .mirrorRotate: return ["orientation"]
+        case .mirrorStop: return ["stop"]
+        case .mirrorScreenshot, .pcScreenshot: return ["clipboard"]
+        case .pcSnapLeft, .pcSnapRight: return ["snap", "tile"]
+        case .pcMonocle: return ["monocle", "tile"]
+        case .pcFocusNext, .pcFocusPrevious, .pcCloseWindow, .pcMinimizeWindow: return ["focused"]
+        case .pcToggleAppDrawer: return ["drawer"]
         case .mirrorGameMode, .pcGameMode: return ["games", "mouse", "pointer", "keyboard"]
         case .toggleDoNotDisturb: return ["dnd", "quick settings"]
         case .toggleWifi, .toggleMobileData, .toggleBluetooth, .cycleRinger, .toggleLocation:
             return ["quick settings"]
-        case .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5: return ["tile", "tiling"]
+        case .pcLayout1, .pcLayout2, .pcLayout3, .pcLayout4, .pcLayout5: return ["layout", "tile", "tiling", "split", "stack", "grid", "monocle"]
         case .pcSwitchWindows: return ["tab", "switcher"]
         case .pcShortcutList: return ["keyboard", "help"]
         case .pcVolumeUp, .pcVolumeDown, .pcMute: return ["sound", "mute", "level"]
@@ -527,7 +546,7 @@ public enum ShortcutAction: String, CaseIterable, Codable, Sendable {
     public func matches(query: String, combo: KeyCombo?) -> Bool {
         let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !terms.isEmpty else { return true }
-        let haystack = ([title, scope.title] + searchKeywords).joined(separator: " ").lowercased()
+        let haystack = ([title, scope.title, scope.searchKeyword] + searchKeywords).joined(separator: " ").lowercased()
             + " " + (combo?.displayString.lowercased() ?? "unassigned")
         return terms.allSatisfy { haystack.contains($0) }
     }

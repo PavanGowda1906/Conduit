@@ -34,7 +34,7 @@ public final class PipedProcess: @unchecked Sendable {
 
     private func start(_ executable: String, _ arguments: [String], reading: Int32, firstLine: String,
                        onReady: @escaping @Sendable () -> Void, onExit: @escaping @Sendable (Int32) -> Void) -> Bool {
-        let output = Pipe()
+        let output = Pipe.closedToOthers()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardInput = FileHandle(fileDescriptor: reading, closeOnDealloc: false)

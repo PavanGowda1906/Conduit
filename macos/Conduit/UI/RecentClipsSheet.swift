@@ -20,7 +20,7 @@ struct RecentClipsSheet: View {
                         .foregroundStyle(palette.onPrimaryContainer)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Recent Clips")
+                    Text("Recent clips")
                         .font(PixelTypography.titleMedium)
                         .foregroundStyle(palette.onSurface)
                     Text("Kept in memory for an hour. Gone when this Mac locks or Conduit quits.")
@@ -36,7 +36,7 @@ struct RecentClipsSheet: View {
                     Text("Nothing went over the clipboard yet")
                         .font(PixelTypography.labelLarge)
                         .foregroundStyle(palette.onSurface)
-                    Text("Use Push or Pull on Home, or turn on Clipboard Sync.")
+                    Text("Use Send or Get on Home, or turn on Shared clipboard in Settings.")
                         .font(PixelTypography.bodyMedium)
                         .foregroundStyle(palette.onSurfaceVariant)
                 }

@@ -20,19 +20,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,21 +51,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.conduit.companion.CompanionPrefs
+import com.conduit.companion.NotConnected
 import com.conduit.companion.remotepc.RemotePcWire.Button
 import com.conduit.companion.remotepc.RemotePcWire.Caps
 import com.conduit.companion.remotepc.RemotePcWire.Event
@@ -68,7 +84,12 @@ import com.conduit.companion.remotepc.RemotePcWire.Media
 import com.conduit.companion.remotepc.RemotePcWire.Mods
 import com.conduit.companion.remotepc.RemotePcWire.Press
 import com.conduit.companion.ui.CircleBadge
+import com.conduit.companion.ui.CompanionActions
+import com.conduit.companion.ui.CompanionStatus
+import com.conduit.companion.ui.HeroStage
+import com.conduit.companion.ui.LinkState
 import com.conduit.companion.ui.LocalPixelPalette
+import com.conduit.companion.ui.PageWidth
 import com.conduit.companion.ui.PillRole
 import com.conduit.companion.ui.PixelCard
 import com.conduit.companion.ui.PixelIcon
@@ -76,7 +97,11 @@ import com.conduit.companion.ui.PixelPillButton
 import com.conduit.companion.ui.PixelSegmentedButtons
 import com.conduit.companion.ui.PixelText
 import com.conduit.companion.ui.PixelType
+import com.conduit.companion.ui.heroStage
+import com.conduit.companion.ui.lowScreen
 import com.conduit.companion.ui.pixelClickable
+import com.conduit.companion.ui.upTo
+import com.conduit.companion.ui.veryTight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -85,7 +110,7 @@ import kotlin.math.hypot
 private enum class Pane(val label: String) { Touchpad("Touchpad"), Keyboard("Keys"), Media("Media"), Screen("Screen") }
 
 /**
- * "Control PC": the phone as touchpad, keyboard, media / presentation remote and screen viewer
+ * "Control the computer": the phone as touchpad, keyboard, media / presentation remote and screen viewer
  * for the paired computer. Everything goes over the existing encrypted control tunnel; the
  * computer applies it only after its own user allowed this phone in its Settings, and it shows
  * that it is being controlled.
@@ -94,7 +119,7 @@ private enum class Pane(val label: String) { Touchpad("Touchpad"), Keyboard("Key
  * the title bar and close button.
  */
 @Composable
-fun RemotePcScreen() {
+fun RemotePcScreen(phone: CompanionStatus, actions: CompanionActions) {
     val p = LocalPixelPalette.current
     var ui by remember { mutableStateOf(RemotePcLink.ui) }
     DisposableEffect(Unit) {
@@ -124,31 +149,41 @@ fun RemotePcScreen() {
     val status = ui.status
     val ready = ui.connected && status?.enabled == true
 
+    val page = if (lowScreen) Modifier else Modifier.widthIn(max = PageWidth)
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        // The controls share out the height they have; the words before them may need more than that.
+        Modifier.fillMaxSize().then(if (ready) Modifier else Modifier.verticalScroll(rememberScrollState()))
+            .padding(horizontal = 16.dp, vertical = if (lowScreen) 4.dp else 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (lowScreen) 8.dp else 12.dp),
     ) {
-        StatusCard(ui, timedOut)
+        // A phone on its side, or with very large text, has no room for it, and the controls below say as much.
+        if (!ready || !(lowScreen || veryTight)) StatusCard(ui, phone, timedOut, page)
         PixelSegmentedButtons(
             options = Pane.entries.map { it to it.label },
             selected = pane,
             onSelect = { pane = it },
+            modifier = page,
             enabled = ready,
         )
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.then(if (ready) Modifier.weight(1f) else Modifier).then(if (pane == Pane.Screen) Modifier else page).fillMaxWidth()) {
             if (!ready) {
                 Column(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxWidth().padding(vertical = if (lowScreen) 0.dp else 48.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircleBadge("desktop_windows", highlighted = false, size = 72.dp)
-                    PixelText(
-                        "The controls appear once the computer allows this phone.",
-                        PixelType.bodyMedium,
-                        p.onSurfaceVariant,
-                    )
-                    if (ui.connected) PixelPillButton("Check again", icon = "refresh", onClick = { RemotePcLink.retry() })
+                    if (!lowScreen) CircleBadge("desktop_windows", highlighted = false, size = 72.dp)
+                    PixelText(controlsAppear(ui.connected), PixelType.bodyMedium.copy(textAlign = TextAlign.Center), p.onSurfaceVariant)
+                    if (ui.connected) {
+                        PixelPillButton("Check again", icon = "refresh", height = 48.dp, onClick = { RemotePcLink.retry() })
+                    } else when (heroStage(phone)) {
+                        HeroStage.Paused, HeroStage.PausedForAWhile ->
+                            PixelPillButton("Reconnect", icon = "play_arrow", role = PillRole.Primary, height = 48.dp, onClick = actions::resumeMac)
+                        HeroStage.Off ->
+                            PixelPillButton("Turn on Conduit", icon = "power_settings_new", role = PillRole.Primary, height = 48.dp, onClick = actions::toggleService)
+                        HeroStage.Unpaired, HeroStage.Waiting, HeroStage.Connected -> Unit
+                    }
                 }
             } else {
                 val caps = status?.caps ?: 0
@@ -163,31 +198,39 @@ fun RemotePcScreen() {
     }
 }
 
+/** What the empty page is waiting for. */
+internal fun controlsAppear(connected: Boolean) =
+    if (connected) "The controls appear once the computer allows this phone." else "The controls appear once the computer is connected."
+
 @Composable
-private fun StatusCard(ui: RemotePcLink.Ui, timedOut: Boolean) {
+private fun StatusCard(ui: RemotePcLink.Ui, phone: CompanionStatus, timedOut: Boolean, modifier: Modifier) {
     val p = LocalPixelPalette.current
     val s = ui.status
     val (title, body, on) = when {
-        !ui.connected -> Triple("Not connected", "Connect to your computer from the Home page first.", false)
+        !ui.connected -> Triple(
+            "Not connected",
+            NotConnected.text(phone.pairState, phone.link == LinkState.ServiceStopped, phone.link == LinkState.Paused, phone.computerName),
+            false,
+        )
         s == null && timedOut -> Triple(
             "The computer did not answer",
             "Update Conduit on the computer, then allow this phone to control it in Conduit's Settings there.",
             false,
         )
-        s == null -> Triple("Asking the computer...", "", false)
+        s == null -> Triple("Asking the computer…", "", false)
         !s.enabled -> Triple("Not allowed on the computer", s.detail, false)
         else -> Triple(
-            if (s.backend.isBlank()) "Ready" else "Ready · ${s.backend}",
+            "Ready",
             s.detail.ifBlank { "The computer shows that it is being controlled and can stop it at any time." },
             true,
         )
     }
-    PixelCard(padding = PaddingValues(16.dp)) {
+    PixelCard(modifier, padding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             CircleBadge(if (on) "desktop_windows" else "link_off", highlighted = on)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                PixelText(title, PixelType.titleMedium, p.onSurface, maxLines = 2)
-                if (body.isNotBlank()) PixelText(body, PixelType.bodySmall, p.onSurfaceVariant, maxLines = 4)
+                PixelText(title, PixelType.titleMedium, p.onSurface)
+                if (body.isNotBlank()) PixelText(body, PixelType.bodySmall, p.onSurfaceVariant)
             }
         }
     }
@@ -197,123 +240,151 @@ private fun StatusCard(ui: RemotePcLink.Ui, timedOut: Boolean) {
 
 @Composable
 private fun TouchpadPane(caps: Int) {
+    val context = LocalContext.current
+    var natural by remember { mutableStateOf(CompanionPrefs.touchpadNatural(context)) }
+    var speed by remember { mutableFloatStateOf(CompanionPrefs.touchpadSpeed(context)) }
+    fun keep(nat: Boolean, sp: Float) {
+        natural = nat
+        speed = sp
+        CompanionPrefs.setTouchpad(context, nat, sp)
+    }
+    val scrolling = if (natural) "Natural scrolling" else "Classic scrolling"
+    val speedText = "Speed ${"%.1f".format(speed)}×"
+    val hasPointer = caps and Caps.POINTER != 0
+    if (lowScreen) {
+        // Beside each other: below the buttons only a strip would be left of the touchpad.
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pad(hasPointer, natural, speed, Modifier.weight(1f).fillMaxHeight())
+            Column(Modifier.weight(0.7f).widthIn(max = 320.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MouseButtons(Modifier.weight(1f))
+                Key(scrolling, Modifier.fillMaxWidth()) { keep(!natural, speed) }
+                Key(speedText, Modifier.fillMaxWidth()) { keep(natural, nextSpeed(speed)) }
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pad(hasPointer, natural, speed, Modifier.weight(1f).fillMaxWidth())
+            MouseButtons(Modifier.height(64.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Key(scrolling, Modifier.weight(1f)) { keep(!natural, speed) }
+                Key(speedText, Modifier.weight(1f)) { keep(natural, nextSpeed(speed)) }
+            }
+        }
+    }
+}
+
+/** 0.5, 1, 1.5, 2 and from the start again. */
+internal fun nextSpeed(speed: Float) = if (speed >= 2f) 0.5f else speed + 0.5f
+
+/** As on a mouse: "Left" stays left in every language. */
+@Composable
+private fun MouseButtons(modifier: Modifier) = LeftToRight {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        HoldButton("Left", Button.Left, Modifier.weight(1f))
+        HoldButton("Middle", Button.Middle, Modifier.weight(0.8f))
+        HoldButton("Right", Button.Right, Modifier.weight(1f))
+    }
+}
+
+/** Keys and mouse buttons keep the places they have on a real keyboard and mouse, also in right-to-left languages. */
+@Composable
+private fun LeftToRight(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)
+
+@Composable
+private fun Pad(hasPointer: Boolean, natural: Boolean, sensitivity: Float, modifier: Modifier) {
     val p = LocalPixelPalette.current
     val view = LocalView.current
     val density = LocalDensity.current.density
-    var natural by remember { mutableStateOf(true) }
-    var sensitivity by remember { mutableFloatStateOf(1f) }
     var dragging by remember { mutableStateOf(false) }
-    val hasPointer = caps and Caps.POINTER != 0
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(if (dragging) p.primaryContainer else p.surfaceContainerHigh)
-                .semantics { contentDescription = "Touchpad" }
-                .pointerInput(natural, sensitivity) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        val first = awaitFirstDown(requireUnconsumed = false)
-                        val downAt = first.uptimeMillis
-                        var lastAt = downAt
-                        var upAt = downAt
-                        var fingers = 1
-                        var travel = 0f
-                        var moved = false
-                        var drag = false
-                        while (true) {
-                            val ev = if (!moved && !drag && fingers == 1) {
-                                withTimeoutOrNull(Touchpad.HOLD_TO_DRAG_MS) { awaitPointerEvent() }
-                            } else {
-                                awaitPointerEvent()
-                            }
-                            if (ev == null) {
-                                // Held still: press the left button; the next moves drag.
-                                drag = true
-                                dragging = true
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                RemotePcLink.input.send(Event.Click(Button.Left, Press.Down))
-                                continue
-                            }
-                            val pressed = ev.changes.filter { it.pressed }
-                            if (pressed.isEmpty()) {
-                                upAt = ev.changes.maxOfOrNull { it.uptimeMillis } ?: lastAt
-                                break
-                            }
-                            fingers = maxOf(fingers, pressed.size)
-                            var dx = 0f
-                            var dy = 0f
-                            for (c in pressed) {
-                                val d = c.positionChange()
-                                dx += d.x
-                                dy += d.y
-                            }
-                            dx /= pressed.size
-                            dy /= pressed.size
-                            travel += hypot(dx, dy)
-                            if (!moved && travel > slop) moved = true
-                            val now = pressed.maxOf { it.uptimeMillis }
-                            val dt = (now - lastAt).coerceAtLeast(1L)
-                            lastAt = now
-                            if (moved) {
-                                val dxDp = dx / density
-                                val dyDp = dy / density
-                                if (pressed.size >= 2) {
-                                    RemotePcLink.input.scroll(
-                                        Touchpad.scrollUnits(dxDp, natural),
-                                        Touchpad.scrollUnits(dyDp, natural),
-                                    )
-                                } else if (fingers == 1) {
-                                    val g = Touchpad.gain(hypot(dxDp, dyDp) / dt, sensitivity)
-                                    RemotePcLink.input.move(dxDp * g, dyDp * g)
-                                }
-                            }
-                            ev.changes.forEach { it.consume() }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(28.dp))
+            .background(if (dragging) p.primaryContainer else p.surfaceContainerHigh)
+            .semantics { contentDescription = "Touchpad" }
+            .pointerInput(natural, sensitivity) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val first = awaitFirstDown(requireUnconsumed = false)
+                    val downAt = first.uptimeMillis
+                    var lastAt = downAt
+                    var upAt = downAt
+                    var fingers = 1
+                    var travel = 0f
+                    var moved = false
+                    var drag = false
+                    while (true) {
+                        val ev = if (!moved && !drag && fingers == 1) {
+                            withTimeoutOrNull(Touchpad.HOLD_TO_DRAG_MS) { awaitPointerEvent() }
+                        } else {
+                            awaitPointerEvent()
                         }
-                        if (drag) {
-                            RemotePcLink.input.send(Event.Click(Button.Left, Press.Up))
-                            dragging = false
-                        } else if (!moved && upAt - downAt <= Touchpad.TAP_MS + 100) {
-                            Touchpad.tapButton(fingers)?.let {
-                                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                RemotePcLink.input.send(Event.Click(it, Press.Tap))
+                        if (ev == null) {
+                            // Held still: press the left button; the next moves drag.
+                            drag = true
+                            dragging = true
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            RemotePcLink.input.send(Event.Click(Button.Left, Press.Down))
+                            continue
+                        }
+                        val pressed = ev.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) {
+                            upAt = ev.changes.maxOfOrNull { it.uptimeMillis } ?: lastAt
+                            break
+                        }
+                        fingers = maxOf(fingers, pressed.size)
+                        var dx = 0f
+                        var dy = 0f
+                        for (c in pressed) {
+                            val d = c.positionChange()
+                            dx += d.x
+                            dy += d.y
+                        }
+                        dx /= pressed.size
+                        dy /= pressed.size
+                        travel += hypot(dx, dy)
+                        if (!moved && travel > slop) moved = true
+                        val now = pressed.maxOf { it.uptimeMillis }
+                        val dt = (now - lastAt).coerceAtLeast(1L)
+                        lastAt = now
+                        if (moved) {
+                            val dxDp = dx / density
+                            val dyDp = dy / density
+                            if (pressed.size >= 2) {
+                                RemotePcLink.input.scroll(
+                                    Touchpad.scrollUnits(dxDp, natural),
+                                    Touchpad.scrollUnits(dyDp, natural),
+                                )
+                            } else if (fingers == 1) {
+                                val g = Touchpad.gain(hypot(dxDp, dyDp) / dt, sensitivity)
+                                RemotePcLink.input.move(dxDp * g, dyDp * g)
                             }
+                        }
+                        ev.changes.forEach { it.consume() }
+                    }
+                    if (drag) {
+                        RemotePcLink.input.send(Event.Click(Button.Left, Press.Up))
+                        dragging = false
+                    } else if (!moved && upAt - downAt <= Touchpad.TAP_MS + 100) {
+                        Touchpad.tapButton(fingers)?.let {
+                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                            RemotePcLink.input.send(Event.Click(it, Press.Tap))
                         }
                     }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!veryTight) PixelIcon("touch_app", tint = p.onSurfaceVariant, size = 36.dp)
+            PixelText(
+                when {
+                    !hasPointer -> "This computer cannot move its pointer from here."
+                    dragging -> "Dragging. Lift your finger to drop"
+                    else -> "Slide to move, tap to click\nTwo fingers: slide to scroll, tap to right-click\nHold still, then slide to drag"
                 },
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PixelIcon("touch_app", tint = p.onSurfaceVariant, size = 36.dp)
-                PixelText(
-                    when {
-                        !hasPointer -> "This computer cannot move its pointer from here."
-                        dragging -> "Dragging · lift to drop"
-                        else -> "One finger moves · tap clicks\nTwo-finger tap right-clicks · two fingers scroll\nHold still, then move to drag"
-                    },
-                    PixelType.bodySmall,
-                    p.onSurfaceVariant,
-                )
-            }
-        }
-        Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HoldButton("Left", Button.Left, Modifier.weight(1f))
-            HoldButton("Middle", Button.Middle, Modifier.weight(0.6f))
-            HoldButton("Right", Button.Right, Modifier.weight(1f))
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PixelPillButton(
-                if (natural) "Natural scrolling" else "Classic scrolling",
-                modifier = Modifier.weight(1f),
-                role = if (natural) PillRole.Primary else PillRole.Tonal,
-                onClick = { natural = !natural },
-            )
-            PixelPillButton(
-                "Speed ${"%.1f".format(sensitivity)}x",
-                modifier = Modifier.weight(1f),
-                onClick = { sensitivity = if (sensitivity >= 2f) 0.5f else sensitivity + 0.5f },
+                PixelType.bodySmall.upTo(18.dp).copy(textAlign = TextAlign.Center),
+                p.onSurfaceVariant,
             )
         }
     }
@@ -327,12 +398,19 @@ private fun HoldButton(label: String, button: Button, modifier: Modifier) {
     var down by remember { mutableStateOf(false) }
     Box(
         modifier
-            .fillMaxWidth()
-            .height(64.dp)
+            .fillMaxSize()
             .drawBehind {
                 drawRoundRect(if (down) p.primaryContainer else p.surfaceContainerHighest, cornerRadius = CornerRadius(20.dp.toPx()))
             }
-            .semantics { contentDescription = "$label mouse button" }
+            // A screen reader can't hold it down: its double tap is a click.
+            .semantics {
+                contentDescription = "$label mouse button"
+                role = Role.Button
+                onClick {
+                    RemotePcLink.input.send(Event.Click(button, Press.Tap))
+                    true
+                }
+            }
             .pointerInput(button) {
                 awaitEachGesture {
                     awaitFirstDown()
@@ -346,7 +424,7 @@ private fun HoldButton(label: String, button: Button, modifier: Modifier) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        PixelText(label, PixelType.labelLarge, if (down) p.onPrimaryContainer else p.onSurface)
+        KeyText(label, if (down) p.onPrimaryContainer else p.onSurface)
     }
 }
 
@@ -404,15 +482,11 @@ private fun KeyboardPane(caps: Int) {
                 field = TextFieldValue("")
             }),
         )
-        Section("Hold for the next key") {
+        Section("Tap, then press a key") {
             KeyRow {
                 keyboard.modifiers.forEach { (label, bit) ->
-                    PixelPillButton(
-                        label,
-                        modifier = Modifier.weight(1f),
-                        role = if (mods and bit != 0) PillRole.Primary else PillRole.Tonal,
-                        onClick = { mods = mods xor bit },
-                    )
+                    val on = mods and bit != 0
+                    Key(label, Modifier.weight(1f).semantics { selected = on }, on = on) { mods = mods xor bit }
                 }
             }
         }
@@ -443,9 +517,11 @@ private fun KeyboardPane(caps: Int) {
             }
         }
         Section("Function keys") {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (n in 1..12) Key("F$n", Modifier.width(56.dp)) { sendKey(Keys.function(n)) }
-                Key(keyboard.printScreen, Modifier.width(if (keyboard.isMac) 104.dp else 72.dp), "Print Screen") { sendKey(Keys.PRINT) }
+            LeftToRight {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (n in 1..12) Key("F$n", Modifier.width(56.dp)) { sendKey(Keys.function(n)) }
+                    Key(keyboard.printScreen, Modifier.width(if (keyboard.isMac) 104.dp else 72.dp), "Print Screen") { sendKey(Keys.PRINT) }
+                }
             }
         }
         Section("Shortcuts") {
@@ -537,15 +613,16 @@ private fun SlideKey(label: String, glyph: String, modifier: Modifier, onClick: 
     val p = LocalPixelPalette.current
     Box(
         modifier
-            .height(120.dp)
+            .heightIn(min = 120.dp)
             .pixelClickable(haptic = true, onClick = onClick)
             .drawBehind { drawRoundRect(p.secondaryContainer, cornerRadius = CornerRadius(28.dp.toPx())) }
-            .semantics { contentDescription = label },
+            .semantics { contentDescription = label }
+            .padding(8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             PixelText(glyph, PixelType.displaySmall, p.onSecondaryContainer)
-            PixelText(label, PixelType.labelMedium, p.onSecondaryContainer)
+            PixelText(label, PixelType.labelMedium.copy(textAlign = TextAlign.Center), p.onSecondaryContainer)
         }
     }
 }
@@ -628,7 +705,7 @@ private fun ScreenPane(caps: Int, ui: RemotePcLink.Ui) {
                         },
                 )
             } else if (ui.viewing) {
-                PixelText("Waiting for the first frame...", PixelType.bodyMedium, p.onSurfaceVariant)
+                PixelText("Waiting for the first picture…", PixelType.bodyMedium, p.onSurfaceVariant)
             } else {
                 CircleBadge("screen_share", highlighted = false, size = 72.dp)
             }
@@ -648,23 +725,32 @@ private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) 
 }
 
 @Composable
-private fun KeyRow(content: @Composable RowScope.() -> Unit) {
+private fun KeyRow(content: @Composable RowScope.() -> Unit) = LeftToRight {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
 
 @Composable
-private fun Key(label: String, modifier: Modifier = Modifier, description: String = label, onClick: () -> Unit) {
+private fun Key(label: String, modifier: Modifier = Modifier, description: String = label, on: Boolean = false, onClick: () -> Unit) {
     val p = LocalPixelPalette.current
     Box(
         modifier
             .height(48.dp)
             .pixelClickable(pressedScale = 0.94f, haptic = true, onClick = onClick)
-            .drawBehind { drawRoundRect(p.surfaceContainerHighest, cornerRadius = CornerRadius(16.dp.toPx())) }
+            .drawBehind { drawRoundRect(if (on) p.strong else p.surfaceContainerHighest, cornerRadius = CornerRadius(16.dp.toPx())) }
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
-    ) {
-        PixelText(label, PixelType.labelLarge, p.onSurface, maxLines = 1)
-    }
+    ) { KeyText(label, if (on) p.onStrong else p.onSurface) }
+}
+
+/** As large as the text size asks for, as long as the whole word fits on its key. */
+@Composable
+private fun KeyText(label: String, color: Color) {
+    val style = PixelType.labelLarge
+    val smallest = with(LocalDensity.current) { 9.dp.toSp() }
+    BasicText(
+        label, Modifier.padding(horizontal = 6.dp), style.copy(color = color), maxLines = 1, softWrap = false,
+        autoSize = TextAutoSize.StepBased(smallest, style.fontSize),
+    )
 }
 
 @Composable

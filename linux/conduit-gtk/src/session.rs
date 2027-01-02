@@ -884,6 +884,7 @@ pub fn after_pairing(ctx: &Ctx, new: PairedSummary, usb_serial: Option<String>, 
         _ => None,
     };
     leave_active(ctx);
+    crate::ui::phone_ready::forget();
     let peer = new.peer_id.clone();
     let (id, old) = (peer.clone(), replaces.clone());
     let summary = new.clone();
@@ -891,6 +892,7 @@ pub fn after_pairing(ctx: &Ctx, new: PairedSummary, usb_serial: Option<String>, 
         let e = s.phone_entry(&id);
         e.name = summary.name;
         e.last_lan_host = conduit_platform::settings::normalize_host(summary.last_lan_host.as_deref());
+        e.setup = Some(conduit_platform::settings::SetupCard::Waits);
         if let Some(old) = old {
             s.replace_phone(&old, &id);
         }
@@ -932,7 +934,10 @@ pub fn after_auto_pairing(ctx: &Ctx, new: PairedSummary, serial: String) -> (boo
     };
     let (gone, name) = (old.clone(), new.name.clone());
     ctx.update_settings(move |s| {
-        s.phone_entry(&id).name = name;
+        let e = s.phone_entry(&id);
+        e.name = name;
+        // Shown once it is the phone in use.
+        e.setup = Some(conduit_platform::settings::SetupCard::Waits);
         if let Some(old) = gone {
             s.replace_phone(&old, &id);
         }
@@ -1206,7 +1211,7 @@ pub fn set_transport_mode(ctx: &Ctx, mode: TransportMode) {
 pub fn set_clipboard_autosync(ctx: &Ctx, on: bool) {
     ctx.update_settings(move |s| s.clipboard_autosync = on);
     ctx.hub.set_clipboard_autosync(on);
-    ctx.toast(if on { "Clipboard sync on" } else { "Clipboard sync paused" });
+    ctx.toast(if on { "Shared clipboard on" } else { "Shared clipboard off" });
 }
 
 /// Pushes settings the live client applies itself (clipboard Auto-Sync, Hide Sensitive Apps)

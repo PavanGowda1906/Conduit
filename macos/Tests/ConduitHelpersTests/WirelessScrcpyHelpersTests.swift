@@ -88,6 +88,14 @@ import Testing
         #expect(!arm(supported: false))
     }
 
+    /// 2026-12-28: the window a phone's PIN was typed in closed right after pairing.
+    @Test func armingByItselfNeverClosesAWindow() {
+        #expect(WirelessScrcpy.armWaits(.rearm(5555), byItself: true, windowOpen: true))
+        #expect(!WirelessScrcpy.armWaits(.rearm(5555), byItself: true, windowOpen: false))
+        #expect(!WirelessScrcpy.armWaits(.rearm(5555), byItself: false, windowOpen: true)) // the user's own click
+        #expect(!WirelessScrcpy.armWaits(.reuse(5555), byItself: true, windowOpen: true)) // nothing restarts
+    }
+
     /// `adb tcpip` restarts adbd mid-arm and the phone reads as unplugged: the guard must survive
     /// that, or a failure after the restart would re-arm (and restart adbd) in a loop.
     @Test func theArmsOwnAdbdRestartKeepsTheOncePerPlugGuard() {
@@ -155,17 +163,43 @@ import Testing
             == ["adb-TESTSERIAL01-ABC123 (2)", "adb-TESTSERIAL01-ABC123"])
         #expect(WirelessScrcpy.tlsInstances(browse, serial: "GONE") == [])
         #expect(WirelessScrcpy.tlsInstances(browse, serial: "NOBODY") == [])
+        // A phone paired since the last arm: every entry that names a serial.
+        #expect(Set(WirelessScrcpy.tlsInstances(browse, serial: nil))
+            == ["adb-TESTSERIAL01-ABC123 (2)", "adb-TESTSERIAL01-ABC123", "adb-OTHER-BBBBBB"])
         let lookup = #" 7:30:00.1  adb-TESTSERIAL01-ABC123\032(2)._adb-tls-connect._tcp.local. can be reached at Android.local.:35701 (interface 11)"#
         #expect(WirelessScrcpy.parseTlsLookupPort(lookup) == 35701)
     }
 
+    /// Paired again: the serial is forgotten, so only the authenticated tunnel's address says which phone it is.
+    @Test func aPhoneWithoutAKnownSerialIsFoundAtTheTunnelsAddress() {
+        typealias Service = WirelessScrcpy.TlsService
+        let new = Service(instance: "adb-MINE-AAAAAA (2)", port: 40_001, addresses: ["192.168.1.5"])
+        let old = Service(instance: "adb-MINE-AAAAAA", port: 40_002, addresses: ["192.168.1.5"])
+        let other = Service(instance: "adb-OTHER-BBBBBB", port: 40_003, addresses: ["192.168.1.6"])
+        let found = WirelessScrcpy.tlsServices([new, old, other], at: "192.168.1.5")
+        #expect(found?.serial == "MINE" && found?.ports == [40_001, 40_002])
+        #expect(WirelessScrcpy.tlsServices([other], at: "192.168.1.5") == nil, "someone else's phone")
+        #expect(WirelessScrcpy.tlsServices([], at: "192.168.1.5") == nil)
+        // A second serial at that address: nobody can tell, so neither.
+        let claims = Service(instance: "adb-FAKE-CCCCCC", port: 40_004, addresses: ["192.168.1.5"])
+        #expect(WirelessScrcpy.tlsServices([new, claims], at: "192.168.1.5") == nil)
+        let nameless = Service(instance: "adb-NODASH", port: 40_005, addresses: ["192.168.1.5"])
+        #expect(WirelessScrcpy.tlsServices([nameless], at: "192.168.1.5") == nil)
+    }
+
+    @Test func readsWhetherConduitIsOnThePhone() {
+        #expect(WirelessScrcpy.isInstalled("package:/data/app/x/base.apk\n"))
+        #expect(!WirelessScrcpy.isInstalled(""))
+        #expect(!WirelessScrcpy.isInstalled("error: device offline"))
+    }
+
     @Test func rearmsOverWirelessDebuggingWithBackoff() {
         let t0 = Date(timeIntervalSince1970: 1_000_000)
-        func go(usb: Bool = false, port: UInt16? = nil, known: Bool = true, wifi: Bool = true, searching: Bool = false,
+        func go(usb: Bool = false, port: UInt16? = nil, refused: Bool = false, wifi: Bool = true, searching: Bool = false,
                 next: Date = .distantPast, now: Date = Date(timeIntervalSince1970: 1_000_000), enabled: Bool = true,
                 macArmed: Bool = true, userDisarmed: Bool = false) -> Bool {
             WirelessScrcpy.shouldRearmViaWirelessDebugging(autoArm: true, tunnelActive: true, onWifi: wifi, supported: true,
-                                                           enabled: enabled, armedPort: port, knownPhone: known,
+                                                           enabled: enabled, armedPort: port, switchRefused: refused,
                                                            macArmed: macArmed, userDisarmed: userDisarmed,
                                                            usbPresent: usb, searching: searching,
                                                            nextTryAt: next, now: now)
@@ -178,14 +212,16 @@ import Testing
         // Armed, but adbd no longer serves the port (someone ran `adb usb`): repaired too.
         #expect(WirelessScrcpy.shouldRearmViaWirelessDebugging(
             autoArm: true, tunnelActive: true, onWifi: true, supported: true, enabled: true, armedPort: 5555,
-            bridgeBroken: true, knownPhone: true, macArmed: true, usbPresent: false, searching: false,
+            bridgeBroken: true, macArmed: true, usbPresent: false, searching: false,
             nextTryAt: .distantPast, now: Date()))
         #expect(!go(usb: true))          // on the cable: the USB auto-arm does it
         #expect(!go(port: 5555))         // still armed
-        #expect(!go(known: false))       // never armed from this Mac: no serial to match
         #expect(!go(wifi: false))
         #expect(!go(searching: true))
-        #expect(!go(enabled: false))     // the phone's switch is off
+        // A new pairing switches the phone's side off: armed all the same, as on the cable.
+        #expect(go(enabled: false, macArmed: false))
+        #expect(!go(refused: true, enabled: false))   // the phone's own kill switch said no
+        #expect(go(refused: true))                    // allowed again on the phone
         #expect(!go(next: t0.addingTimeInterval(30), now: t0))
         #expect(go(next: t0, now: t0))
         #expect(WirelessScrcpy.wirelessDebuggingBackoff(misses: 0) == 10)
@@ -221,7 +257,7 @@ import Testing
         #expect(IdleAutoDisarm.thirtyMinutes.isDue(lastActivity: start, now: start.addingTimeInterval(30 * 60)))
         #expect(!IdleAutoDisarm.twoHours.isDue(lastActivity: start, now: start.addingTimeInterval(119 * 60)))
         #expect(IdleAutoDisarm.twoHours.isDue(lastActivity: start, now: start.addingTimeInterval(120 * 60)))
-        #expect(IdleAutoDisarm.allCases.map(\.label) == ["Off", "30 min", "2 h"])
+        #expect(IdleAutoDisarm.allCases.map(\.label) == ["Never", "30 min", "2 h"])
     }
 
     /// USB first, then the encrypted bridge, then the 7.6 H.264 fallback.
@@ -235,7 +271,7 @@ import Testing
         #expect(route(usb: false, wifi: true, bridge: true) == .bridgeScrcpy)
         #expect(route(usb: false, wifi: true, bridge: false) == .unavailable(PhoneStreamRoute.bridgeNeededHint))
         // Without scrcpy installed, Wi-Fi falls back to the native stream rather than failing.
-        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .unavailable("scrcpy missing"))
+        #expect(route(usb: false, wifi: true, bridge: true, scrcpy: false) == .unavailable("scrcpy is missing on the Mac"))
         #expect(PhoneStreamRoute.choose(tunnelActive: false, wifiRoute: false, usbAdbAttached: false,
                                         scrcpyAvailable: true, bridgeReady: true) == .unavailable("Connect your phone"))
         #expect(PhoneStreamRoute.bridgeScrcpy.isScrcpy)

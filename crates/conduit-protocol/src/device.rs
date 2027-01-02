@@ -287,7 +287,7 @@ impl CallPhase {
     }
 }
 
-/// Coarse call state only: never a number, contact, audio or history.
+/// Coarse call state only: never a number, contact, audio or history. Who is calling comes as an alert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallState {
     pub supported: bool,
@@ -656,6 +656,8 @@ pub enum TelemetryPush {
     Theme(PhoneTheme),
     /// Only from a phone with `CAP_PLAYER`, right after `Media`.
     Player(crate::player::PlayerState),
+    /// While a call is up. Never from a phone that doesn't know `call.controls`.
+    CallControls(crate::calls::CallControls),
 }
 
 impl TelemetryPush {
@@ -671,6 +673,7 @@ impl TelemetryPush {
             Self::Ring { is_ringing } => (TOPIC_TELEMETRY_RING, encode_bool_body(*is_ringing)),
             Self::Theme(t) => (TOPIC_TELEMETRY_THEME, t.encode()?),
             Self::Player(s) => (crate::player::TOPIC_TELEMETRY_PLAYER, s.encode()?),
+            Self::CallControls(c) => (crate::calls::TOPIC_TELEMETRY_CALL_CONTROLS, c.encode()),
         };
         Ok(Push { topic: topic.to_owned(), body })
     }
@@ -690,6 +693,7 @@ impl TelemetryPush {
             TOPIC_TELEMETRY_RING => Self::Ring { is_ringing: decode_bool_body(&p.body)? },
             TOPIC_TELEMETRY_THEME => Self::Theme(PhoneTheme::decode(&p.body)?),
             crate::player::TOPIC_TELEMETRY_PLAYER => Self::Player(crate::player::PlayerState::decode(&p.body)?),
+            crate::calls::TOPIC_TELEMETRY_CALL_CONTROLS => Self::CallControls(crate::calls::CallControls::decode(&p.body)?),
             _ => return Ok(None),
         }))
     }

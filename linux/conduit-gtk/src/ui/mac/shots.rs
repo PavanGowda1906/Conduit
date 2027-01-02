@@ -3,7 +3,9 @@
 //! private display (as `linux/scripts/design-shots.sh` makes one) with a throwaway HOME.
 
 use super::settings;
+use crate::design::icon::sym;
 use crate::design::snapshot;
+use crate::design::widgets::pixel::{Tile, TileGrid};
 use crate::state::{AppState, Changes, PairedSummary, PhoneInfo, StateData};
 use crate::toasts::{CallCard, CallKind, Toasts};
 use crate::ui::{Ctx, Section};
@@ -161,9 +163,28 @@ fn mac_parts() {
                 let _ = WidgetExt::activate_action(&win, "win.close-commands", None);
                 pump(200);
             }
+            if want("camera") {
+                let (on, off) = (Tile::with_end(sym::CAMERA, "Phone camera", "cameraswitch"), Tile::with_end(sym::CAMERA, "Phone camera", "cameraswitch"));
+                on.set(true, true, "On, click to close", None);
+                on.set_end(Some("Switch to front camera"));
+                off.set(false, true, "As a picture or webcam", None);
+                let grid = TileGrid::new(&[&on, &off], 2);
+                alone(grid.root.upcast_ref(), &[], 560, &dir, &format!("camera-{tag}"));
+            }
             if want("messages") {
-                for (name, otp) in [("alert", None), ("alert-code", Some("482913".to_owned()))] {
-                    let text = if otp.is_some() { "Your code is 482913" } else { "Are we still on for seven?" };
+                for (name, otp) in [("alert", None), ("alert-code", Some("482913".to_owned())), ("alert-plain", None)] {
+                    let text = if otp.is_some() { "Your code is 482913" } else { "Are we still on for lunch at one? I can book the table by the window, or we take the one in the garden." };
+                    let has_picture = name == "alert";
+                    ctx.toasts.set_alert_painter(std::rc::Rc::new(move |_, done| {
+                        let fill = |c: [u8; 4], side: i32| -> gtk::gdk::Texture {
+                            let pixels = gtk::glib::Bytes::from_owned(c.repeat((side * side) as usize));
+                            gtk::gdk::MemoryTexture::new(side, side, gtk::gdk::MemoryFormat::R8g8b8a8, &pixels, side as usize * 4).upcast()
+                        };
+                        done(crate::toasts::AlertLooks {
+                            app: has_picture.then(|| fill([0x2b, 0xb7, 0x41, 0xff], 96)),
+                            picture: has_picture.then(|| fill([0xe8, 0x8c, 0x6a, 0xff], 112)),
+                        })
+                    }));
                     ctx.toasts.alert(&conduit_ffi::NotificationItem {
                         key: name.into(),
                         package: "com.example.chat".into(),
@@ -171,12 +192,20 @@ fn mac_parts() {
                         post_time_ms: 1,
                         is_ongoing: false,
                         is_silent: false,
+                        is_call: false,
                         is_sensitive: false,
                         redacted: false,
                         title: "Asha".into(),
                         text: text.into(),
                         otp,
-                        actions: Vec::new(),
+                        actions: if has_picture {
+                            vec![
+                                conduit_ffi::NotificationActionItem { index: 0, title: "Reply".into(), has_reply: true },
+                                conduit_ffi::NotificationActionItem { index: 1, title: "Mark as read".into(), has_reply: false },
+                            ]
+                        } else {
+                            Vec::new()
+                        },
                     });
                     pump(500);
                     save(&win, &dir, &format!("message-{name}-{tag}"));
@@ -187,7 +216,7 @@ fn mac_parts() {
                 save(&win, &dir, &format!("message-plain-{tag}"));
                 close_toast(&win);
                 let calls = crate::toasts::CallPresenter::new(&ctx.toasts, |_| {});
-                calls.present(Some(CallCard { kind: CallKind::Incoming, can_control: true, phone: "My phone".into(), started_ms: 0 }));
+                calls.present(Some(CallCard { kind: CallKind::Incoming, can_control: true, phone: "My phone".into(), caller: Some("Ana Torres".into()), started_ms: 0, rang_here: true, controls: None, sound: Default::default() }));
                 pump(500);
                 save(&win, &dir, &format!("message-call-{tag}"));
                 calls.present(None);
@@ -205,7 +234,7 @@ fn mac_parts() {
                 p.set_child(None::<&gtk::Widget>);
                 alone(&w, &["mc-panel"], 420, &dir, &format!("switcher-{scheme}"));
             }
-            alone(&super::welcome::build(&ctx), &[], 620, &dir, &format!("welcome-{scheme}"));
+            alone(&crate::ui::first_steps::build(&ctx), &[], 620, &dir, &format!("welcome-{scheme}"));
         }
     }
 }

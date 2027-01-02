@@ -188,7 +188,11 @@ impl PageHead {
 
 /// A quick control: icon in a circle, name, what it does now; the accent while on.
 pub struct Tile {
+    /// What goes on the page.
+    pub root: gtk::Widget,
     pub button: gtk::Button,
+    /// A button of its own over the tile's end, there while [`Tile::set_end`] says so.
+    pub end: Option<gtk::Button>,
     icon: gtk::Widget,
     title: gtk::Label,
     sub: gtk::Label,
@@ -212,7 +216,34 @@ impl Tile {
         row.append(&c);
         row.append(&col);
         button.set_child(Some(&row));
-        Tile { button, icon, title: t, sub }
+        Tile { root: button.clone().upcast(), button, end: None, icon, title: t, sub }
+    }
+
+    /// Beside the tile's button, not in it: a button in a button gets no key presses.
+    pub fn with_end(symbol: &str, title: &str, end_symbol: &str) -> Tile {
+        let tile = Tile::new(symbol, title);
+        let end = gtk::Button::new();
+        end.add_css_class("cg-tile-end");
+        end.set_child(Some(&icon::icon(end_symbol, 19, false)));
+        end.set_halign(gtk::Align::End);
+        end.set_valign(gtk::Align::Center);
+        end.set_margin_end(14);
+        end.set_visible(false);
+        let over = gtk::Overlay::new();
+        over.set_child(Some(&tile.button));
+        over.add_overlay(&end);
+        Tile { root: over.upcast(), end: Some(end), ..tile }
+    }
+
+    /// What its own button does now; `None` hides it.
+    pub fn set_end(&self, does: Option<&str>) {
+        let Some(end) = &self.end else { return };
+        end.set_visible(does.is_some());
+        toggle_class(&self.button, "px-end", does.is_some());
+        if let Some(does) = does {
+            end.set_tooltip_text(Some(does));
+            set_accessible_label(end, does, false);
+        }
     }
 
     pub fn set_title(&self, title: &str) {
@@ -223,6 +254,11 @@ impl Tile {
 
     pub fn set_symbol(&self, symbol: &str) {
         icon::set_symbol(&self.icon, symbol);
+    }
+
+    /// It can't do its work yet: the icon is dimmed, the words are not, and a click explains the next step.
+    pub fn set_waiting(&self, on: bool) {
+        toggle_class(&self.button, "px-wait", on);
     }
 
     /// `why`: the tooltip, else the line under the name (it may be cut off).
@@ -238,24 +274,55 @@ impl Tile {
     }
 }
 
-/// Tiles in equal columns.
-pub fn tile_grid(tiles: &[&Tile]) -> gtk::FlowBox {
-    let g = gtk::FlowBox::new();
-    g.add_css_class("px-tiles");
-    g.set_selection_mode(gtk::SelectionMode::None);
-    g.set_homogeneous(true);
-    g.set_row_spacing(12);
-    g.set_column_spacing(12);
-    for t in tiles {
-        g.append(&t.button);
+/// Tiles in equal columns. A plain grid: in a `FlowBox` the Tab key got stuck on the cells.
+pub struct TileGrid {
+    pub root: gtk::Grid,
+    tiles: Vec<gtk::Widget>,
+}
+
+impl TileGrid {
+    pub fn new(tiles: &[&Tile], columns: i32) -> TileGrid {
+        let root = gtk::Grid::builder().column_homogeneous(true).row_spacing(12).column_spacing(12).build();
+        let g = TileGrid { root, tiles: tiles.iter().map(|t| t.root.clone()).collect() };
+        for t in &g.tiles {
+            t.set_hexpand(true);
+            g.root.attach(t, 0, 0, 1, 1);
+        }
+        g.set_columns(columns);
+        g
     }
-    // Only the buttons take the focus, not the cells around them.
-    let mut c = g.first_child();
-    while let Some(child) = c {
-        child.set_focusable(false);
-        c = child.next_sibling();
+
+    /// Moves the tiles without taking them out, so one that has the focus keeps it.
+    pub fn set_columns(&self, columns: i32) {
+        let Some(layout) = self.root.layout_manager() else { return };
+        for (i, t) in (0..).zip(&self.tiles) {
+            if let Ok(cell) = layout.layout_child(t).downcast::<gtk::GridLayoutChild>() {
+                cell.set_column(i % columns);
+                cell.set_row(i / columns);
+            }
+        }
     }
-    g
+}
+
+/// Something that slides in and out. While it is out it takes no room and nothing in it can be reached.
+pub fn slide(child: &impl IsA<gtk::Widget>) -> gtk::Revealer {
+    let r = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(crate::design::tokens::DURATION_MEDIUM_MS)
+        .child(child)
+        .visible(false)
+        .build();
+    r.connect_child_revealed_notify(|r| r.set_visible(r.reveals_child() || r.is_child_revealed()));
+    r
+}
+
+pub fn set_open(r: &gtk::Revealer, open: bool) {
+    if open {
+        r.set_visible(true);
+    }
+    r.set_reveal_child(open);
+    // Off screen, or without animations, it is there at once.
+    r.set_visible(open || r.is_child_revealed());
 }
 
 /// A box drawn as a card: solid, or glass in the other look.

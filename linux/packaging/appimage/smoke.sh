@@ -26,6 +26,9 @@ echo "scrcpy $scrcpy"
 grep '^const SUPPORTED' "$here/../../crates/conduit-mirror/src/install.rs" | grep -qF "\"$scrcpy\"" ||
     ls "$root"/share/conduit/scrcpy-server-* >/dev/null 2>&1 ||
     { echo "scrcpy $scrcpy is not in SUPPORTED (conduit-mirror/src/install.rs): check it and add it" >&2; exit 1; }
+# The one-click install of a new phone (build.sh says where it is).
+{ [ -f "$root/share/conduit/Conduit-Companion.apk" ] && grep -q '^CONDUIT_PHONE_APP=' "$root/.env"; } ||
+    { echo "the phone app is missing" >&2; exit 1; }
 [ -f "$root/share/scrcpy/scrcpy-server" ] || { echo "scrcpy-server is missing" >&2; exit 1; }
 
 mkdir -m 700 run home

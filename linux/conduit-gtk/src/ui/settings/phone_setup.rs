@@ -3,9 +3,11 @@
 //! with one click, each read back. Logs carry counts only.
 
 use super::*;
+use crate::mirror::broken;
 use conduit_adb::{Adb, Serial};
+use conduit_scrcpy::phone_maker::Kind;
 use conduit_scrcpy::shell::phone_setup::{self as rules, Answer, Grant, Granted, Wanted};
-use conduit_scrcpy::shell::ShellCommand;
+use conduit_scrcpy::shell::{call_handover, stays_allowed, ShellCommand};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -25,22 +27,92 @@ impl rules::Phone for OverAdb {
     }
 }
 
+/// What the phone says about itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct About {
+    pub kind: Option<Kind>,
+    /// [`stays_allowed::is_on`].
+    pub stays_allowed: Option<bool>,
+    /// [`call_handover::is_on`].
+    pub hands_over_calls: Option<bool>,
+}
+
 /// After a pairing over the cable: allows what the phone would otherwise send the user into its settings
-/// for, except silent capture and remote input. Runs once per pairing, so what the user takes away later
+/// for, except silent capture, remote input and the camera. Runs once per pairing, so what the user takes away later
 /// stays away.
-pub fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Option<String>) + 'static) {
+pub(crate) fn after_pairing(ctx: &Ctx, serial: &str, done: impl FnOnce(Granted, About) + 'static) {
     let Some((adb, serial)) = ctx.adb().zip(Serial::parse(serial).ok()) else { return };
+    run_on(ctx, adb, serial, Some(Wanted::Automatic), done);
+}
+
+/// Allows what is `wanted`, or only looks, and says what is in place then; nothing when the phone is gone. And what kind
+/// of phone it is.
+pub(crate) fn run_on(
+    ctx: &Ctx,
+    adb: Adb,
+    serial: Serial,
+    wanted: Option<Wanted>,
+    done: impl FnOnce(Granted, About) + 'static,
+) {
     let phone = OverAdb { adb, serial };
     ctx.hub.spawn(
-        async move { rules::grant_all(&phone, Wanted::Automatic).await },
-        move |after| {
-            log::info!("phone setup: {} of {} in place", after.values().filter(|on| **on).count(), after.len());
-            // Unplugged meanwhile: nothing is known about the phone.
-            if !after.is_empty() {
-                done(still_needed(&after));
+        async move {
+            let after = match wanted {
+                Some(wanted) => rules::grant_all(&phone, wanted).await,
+                None => rules::check_all(&phone).await,
+            };
+            let about = About {
+                kind: rules::kind(&phone).await,
+                stays_allowed: stays_allowed::ask(&phone).await,
+                hands_over_calls: call_handover::ask(&phone).await,
+            };
+            (after, about)
+        },
+        move |(after, about)| {
+            if wanted.is_some() {
+                log::info!("phone setup: {} of {} in place", after.values().filter(|on| **on).count(), after.len());
             }
+            done(after, about);
         },
     );
+}
+
+/// The switch "Keep this computer allowed": only ever the user's own click on it. Says what the phone has then.
+pub(crate) fn keep_allowed(ctx: &Ctx, adb: Adb, serial: Serial, on: bool, done: impl FnOnce(About) + 'static) {
+    let phone = OverAdb { adb, serial };
+    ctx.hub.spawn(
+        async move { About { stays_allowed: stays_allowed::switch(&phone, on).await, kind: rules::kind(&phone).await, ..About::default() } },
+        done,
+    );
+}
+
+/// "More" on the card of a call: only ever the user's own click on it. What went wrong, or `None`.
+pub(crate) fn allow_call_handover(ctx: &Ctx, done: impl FnOnce(Option<String>) + 'static) {
+    match crate::scrcpy_ui::get(ctx).stream_target().zip(ctx.adb()) {
+        Some((serial, adb)) => hand_over_calls(ctx, adb, serial, true, |_, trouble| done(trouble)),
+        None => done(Some(call_handover::NO_WAY.to_owned())),
+    }
+}
+
+/// Says what the phone has then, and what went wrong.
+fn hand_over_calls(ctx: &Ctx, adb: Adb, serial: Serial, on: bool, done: impl FnOnce(Option<bool>, Option<String>) + 'static) {
+    let phone = OverAdb { adb, serial };
+    ctx.hub.spawn(
+        async move {
+            let now = call_handover::switch(&phone, on).await;
+            let trouble = match stays_allowed::trouble(on, now) {
+                Some(t) => Some(call_handover::words(t, rules::kind(&phone).await)),
+                None => None,
+            };
+            (now, trouble)
+        },
+        |(now, trouble)| done(now, trouble),
+    );
+}
+
+/// What the phone refused of what needs no question.
+pub(crate) fn refused(after: &Granted) -> Option<String> {
+    still_needed(&after.iter().filter(|(g, _)| !g.needs_explicit_consent()).map(|(g, on)| (*g, *on)).collect())
 }
 
 /// What is left to do on the phone, if anything.
@@ -56,6 +128,9 @@ struct Facts {
     message: Option<String>,
     /// adb reaches the phone right now.
     reachable: bool,
+    /// `None`: nothing to switch on this phone.
+    stays_allowed: Option<bool>,
+    hands_over_calls: Option<bool>,
     /// Also list what the phone allows already.
     all: bool,
 }
@@ -68,7 +143,7 @@ impl Facts {
     fn chip(&self) -> (String, Health) {
         match self.missing() {
             _ if self.busy => ("Checking…".into(), Health::Unknown),
-            _ if !self.reachable => ("Phone offline".into(), Health::Unknown),
+            _ if !self.reachable => ("Not checked".into(), Health::Unknown),
             0 => ("All set".into(), Health::Ok),
             n => (format!("{n} to do"), Health::Unknown),
         }
@@ -81,7 +156,7 @@ impl Facts {
 
     fn detail(&self) -> &'static str {
         if !self.reachable {
-            "Connect the phone (USB, or Wi-Fi with Wireless scrcpy on) to check what it still needs."
+            "Connect the phone by cable, or turn on Screen over Wi-Fi, to check what it still needs."
         } else if self.missing() == 0 {
             "Everything Conduit needs is allowed. Nothing to do in the phone's settings."
         } else {
@@ -120,6 +195,14 @@ struct Setup {
     again: gtk::Button,
     every: PillButton,
     message: gtk::Label,
+    broken: SettingRow,
+    broken_switch: gtk::Switch,
+    stays: SettingRow,
+    stays_switch: gtk::Switch,
+    calls: SettingRow,
+    calls_switch: gtk::Switch,
+    /// The switch follows the phone; that is no click.
+    following: Cell<bool>,
 }
 
 impl Setup {
@@ -144,13 +227,15 @@ impl Setup {
                     let mut f = self.facts.borrow_mut();
                     f.reachable = false;
                     f.granted.clear();
+                    f.stays_allowed = None;
+                    f.hands_over_calls = None;
                 }
                 self.show();
             }
         }
     }
 
-    /// Grants everything missing, with the two that need consent: this click is it.
+    /// Grants everything missing, with those that need consent: this click is it.
     fn set_up_everything(self: &Rc<Self>) {
         if self.facts.borrow().busy {
             return;
@@ -166,35 +251,77 @@ impl Setup {
         self.facts.borrow_mut().busy = true;
         self.show();
         let (weak, serial) = (Rc::downgrade(self), phone.serial.clone());
-        self.ctx.hub.spawn(
-            async move {
-                if grant {
-                    rules::grant_all(&phone, Wanted::Everything).await
-                } else {
-                    rules::check_all(&phone).await
-                }
-            },
-            move |after| {
-                let Some(s) = weak.upgrade() else { return };
-                s.facts.borrow_mut().busy = false;
-                if s.target().as_ref() != Some(&serial) {
-                    return s.refresh();
-                }
-                if grant {
-                    let done = after.values().filter(|on| **on).count();
-                    log::info!("phone setup: {done} of {} in place", after.len());
-                    s.facts.borrow_mut().message = Some(outcome(&after));
-                    // The checklist further down shows what the phone app says.
-                    session::refresh_phone_info(&s.ctx);
-                }
-                {
-                    let mut f = s.facts.borrow_mut();
-                    f.reachable = !after.is_empty();
-                    f.granted = after;
-                }
-                s.show();
-            },
-        );
+        run_on(&self.ctx, phone.adb, phone.serial, grant.then_some(Wanted::Everything), move |after, about| {
+            let Some(s) = weak.upgrade() else { return };
+            s.facts.borrow_mut().busy = false;
+            if s.target().as_ref() != Some(&serial) {
+                return s.refresh();
+            }
+            if grant {
+                s.facts.borrow_mut().message = Some(outcome(&after));
+                // The checklist further down shows what the phone app says.
+                session::refresh_phone_info(&s.ctx);
+                crate::ui::phone_ready::set_up_in_settings(&s.ctx, &after, about);
+            }
+            {
+                let mut f = s.facts.borrow_mut();
+                f.reachable = !after.is_empty();
+                f.granted = after;
+                f.stays_allowed = about.stays_allowed;
+                f.hands_over_calls = about.hands_over_calls;
+            }
+            s.show();
+        });
+    }
+
+    fn keep_allowed(self: &Rc<Self>, on: bool) {
+        let target = self.target().zip(self.ctx.adb()).filter(|_| !self.facts.borrow().busy);
+        let Some((serial, adb)) = target else { return self.show() };
+        {
+            let mut f = self.facts.borrow_mut();
+            f.busy = true;
+            f.message = None;
+        }
+        self.show();
+        let (weak, about) = (Rc::downgrade(self), serial.clone());
+        keep_allowed(&self.ctx, adb, serial, on, move |now| {
+            let Some(s) = weak.upgrade() else { return };
+            s.facts.borrow_mut().busy = false;
+            if s.target().as_ref() != Some(&about) {
+                return s.refresh();
+            }
+            {
+                let mut f = s.facts.borrow_mut();
+                f.stays_allowed = now.stays_allowed.or(f.stays_allowed);
+                f.message = stays_allowed::trouble(on, now.stays_allowed).map(|t| stays_allowed::words(t, now.kind));
+            }
+            s.show();
+        });
+    }
+
+    fn hand_over_calls(self: &Rc<Self>, on: bool) {
+        let target = self.target().zip(self.ctx.adb()).filter(|_| !self.facts.borrow().busy);
+        let Some((serial, adb)) = target else { return self.show() };
+        {
+            let mut f = self.facts.borrow_mut();
+            f.busy = true;
+            f.message = None;
+        }
+        self.show();
+        let (weak, about) = (Rc::downgrade(self), serial.clone());
+        hand_over_calls(&self.ctx, adb, serial, on, move |now, trouble| {
+            let Some(s) = weak.upgrade() else { return };
+            s.facts.borrow_mut().busy = false;
+            if s.target().as_ref() != Some(&about) {
+                return s.refresh();
+            }
+            {
+                let mut f = s.facts.borrow_mut();
+                f.hands_over_calls = now.or(f.hands_over_calls);
+                f.message = trouble;
+            }
+            s.show();
+        });
     }
 
     fn show(&self) {
@@ -208,9 +335,29 @@ impl Setup {
             r.root.set_visible(f.lists(r.grant));
             let on = on == Some(true);
             r.mark.set_text(if on { "✓" } else { "•" });
-            r.remote.set_visible(!on && r.grant.needs_explicit_consent());
+            r.remote.set_visible(!on);
             set_accessible_label(&r.root, &format!("{}: {}", r.grant.title(), if on { "allowed" } else { "to do" }), false);
         }
+        let broken = broken::is_on(&self.ctx);
+        self.broken.row.set_visible(broken.is_some());
+        let broken = broken == Some(true);
+        self.broken.set_subtitle(&if broken { broken::when_on(f.stays_allowed) } else { broken::WHEN_OFF.into() });
+        self.broken.light(broken);
+        self.stays.row.set_visible(f.stays_allowed.is_some());
+        let stays = f.stays_allowed == Some(true);
+        self.stays.set_subtitle(if stays { stays_allowed::WHEN_ON } else { stays_allowed::WHEN_OFF });
+        self.stays.light(stays);
+        self.stays.row.set_sensitive(!f.busy);
+        self.following.set(true);
+        self.broken_switch.set_active(broken);
+        self.stays_switch.set_active(stays);
+        let calls = f.hands_over_calls == Some(true);
+        self.calls_switch.set_active(calls);
+        self.following.set(false);
+        self.calls.row.set_visible(f.hands_over_calls.is_some());
+        self.calls.set_subtitle(if calls { call_handover::WHEN_ON } else { call_handover::WHEN_OFF });
+        self.calls.light(calls);
+        self.calls.row.set_sensitive(!f.busy);
         self.set_up.set_sensitive(!f.busy && f.reachable && f.missing() > 0);
         self.again.set_sensitive(!f.busy);
         self.every.button.set_visible(!f.granted.is_empty());
@@ -234,7 +381,8 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         mark.set_width_chars(2);
         let title = wrap_label(grant.title(), &["cg-label"]);
         title.set_hexpand(true);
-        let remote = text("Remote control", &["cg-caption", "cg-ink-muted"]);
+        // What it is for.
+        let remote = text(grant.feature(), &["cg-caption", "cg-ink-muted"]);
         line.append(&mark);
         line.append(&title);
         line.append(&remote);
@@ -242,10 +390,17 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         list.append(&root);
         Row { grant, root, mark, remote }
     });
+    // None of these is one of the permissions above: "Set up everything" leaves them alone.
+    let (broken, broken_switch) = plain_switch_row("broken_screen", "mobile_off", broken::TITLE, "", false);
+    list.append(&broken.row);
+    let (stays, stays_switch) = plain_switch_row("stays_allowed", "schedule", stays_allowed::TITLE, "", false);
+    list.append(&stays.row);
+    let (calls, calls_switch) = plain_switch_row("call_handover", "dialpad", call_handover::TITLE, "", false);
+    list.append(&calls.row);
     let set_up = PillButton::new("auto_awesome", "Set up everything", Role::Primary).button;
     set_up.set_tooltip_text(Some(
         "Grants what is missing over the encrypted link and checks each one: notifications, files, background, \
-         Bluetooth finder, screen wake, Wireless debugging keeper, and remote control (mirror without a tap, control \
+         Bluetooth finder, screen wake, Wireless debugging keeper, the camera, and remote control (mirror without a tap, control \
          and typing from this computer).",
     ));
     let again = PillButton::new("refresh", "Check again", Role::Tonal).button;
@@ -271,6 +426,38 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
         again,
         every,
         message,
+        broken,
+        broken_switch,
+        stays,
+        stays_switch,
+        calls,
+        calls_switch,
+        following: Cell::new(false),
+    });
+    let weak = Rc::downgrade(&s);
+    s.broken_switch.connect_active_notify(move |sw| {
+        if let Some(s) = weak.upgrade().filter(|s| !s.following.get()) {
+            let on = sw.is_active();
+            glib::idle_add_local_once(move || {
+                broken::switch(&s.ctx, on);
+                s.show();
+            });
+        }
+    });
+    let weak = Rc::downgrade(&s);
+    s.stays_switch.connect_active_notify(move |sw| {
+        if let Some(s) = weak.upgrade().filter(|s| !s.following.get()) {
+            // Not in here: a switch that is set back while it still tells of its change ends up wrong.
+            let on = sw.is_active();
+            glib::idle_add_local_once(move || s.keep_allowed(on));
+        }
+    });
+    let weak = Rc::downgrade(&s);
+    s.calls_switch.connect_active_notify(move |sw| {
+        if let Some(s) = weak.upgrade().filter(|s| !s.following.get()) {
+            let on = sw.is_active();
+            glib::idle_add_local_once(move || s.hand_over_calls(on));
+        }
     });
     let weak = Rc::downgrade(&s);
     s.every.button.connect_clicked(move |_| {
@@ -294,8 +481,9 @@ pub(super) fn group(ctx: &Ctx) -> gtk::Widget {
     });
     if crate::design::demo::enabled() {
         let to_do = [Grant::BatteryUnrestricted, Grant::ScreenCaptureNoPrompt, Grant::ConduitInput];
-        let granted = Grant::ALL.into_iter().filter(|g| *g != Grant::Autostart).map(|g| (g, !to_do.contains(&g)));
-        s.facts.replace(Facts { granted: granted.collect(), reachable: true, ..Facts::default() });
+        let here = Grant::ALL.into_iter().filter(|g| !matches!(g, Grant::Autostart | Grant::Storage));
+        let granted = here.map(|g| (g, !to_do.contains(&g)));
+        s.facts.replace(Facts { granted: granted.collect(), reachable: true, stays_allowed: Some(false), hands_over_calls: Some(false), ..Facts::default() });
     }
     s.show();
     // While the page shows, another phone is asked at once.
@@ -331,7 +519,7 @@ mod tests {
         let mut f = Facts { busy: true, ..Facts::default() };
         assert_eq!(f.chip().0, "Checking…");
         f.busy = false;
-        assert_eq!(f.chip().0, "Phone offline");
+        assert_eq!(f.chip().0, "Not checked");
         assert!(f.detail().starts_with("Connect the phone"));
         f.reachable = true;
         f.granted = Granted::from([(Grant::NotificationAccess, true), (Grant::ScreenWake, false), (Grant::ConduitInput, false)]);

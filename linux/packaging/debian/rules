@@ -68,6 +68,29 @@ endif
 
 override_dh_auto_install:
 
+# The phone app, for the one-click install of a new phone, when the release workflow put it beside scrcpy's file.
+# Without it Conduit shows where to download it.
+override_dh_install:
+	dh_install
+	if [ -f linux/target/dist/Conduit-Companion.apk ]; then \
+	  install -Dm644 linux/target/dist/Conduit-Companion.apk debian/conduit/usr/share/conduit/Conduit-Companion.apk; \
+	fi
+# scrcpy's own build for App Windows and recordings, fetched the same way: Ubuntu 24.04's is too old.
+	if [ -f linux/target/dist/scrcpy/scrcpy ]; then \
+	  install -d debian/conduit/usr/lib/conduit/scrcpy; \
+	  install -m755 linux/target/dist/scrcpy/scrcpy debian/conduit/usr/lib/conduit/scrcpy/; \
+	  install -m644 linux/target/dist/scrcpy/*.png linux/target/dist/scrcpy/LICENSE debian/conduit/usr/lib/conduit/scrcpy/; \
+	  ln -s ../../../share/conduit/scrcpy-server-5.0.1 debian/conduit/usr/lib/conduit/scrcpy/scrcpy-server; \
+	fi
+
+# As its makers built it.
+override_dh_strip:
+	dh_strip -Xusr/lib/conduit/scrcpy
+
+# It rewrites the times inside zip files, .apk too, and that would break the phone app's signature.
+override_dh_strip_nondeterminism:
+	dh_strip_nondeterminism -XConduit-Companion.apk
+
 # dwz does not reliably understand rustc's DWARF; the -dbgsym package works without it.
 override_dh_dwz:
 

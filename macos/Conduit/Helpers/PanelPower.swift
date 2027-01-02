@@ -163,3 +163,33 @@ public enum PanelPowerLog {
         }
     }
 }
+
+/// Phones whose panel a mirror left dark and nobody has lit since, by their own serial numbers: over Wi-Fi every
+/// phone has the same kind of adb serial.
+public struct DarkPanels: Equatable, Sendable {
+    /// A phone that has not told its number (yet), or one noted before numbers were: whichever phone comes next.
+    static let unknown = "?"
+    public private(set) var phones: [String]
+
+    /// `stored`: what `UserDefaults` has. Versions before this one stored a yes or no.
+    public init(stored: Any?) {
+        phones = stored as? [String] ?? (stored as? Bool == true ? [Self.unknown] : [])
+    }
+
+    public var isEmpty: Bool { phones.isEmpty }
+
+    public func concerns(_ serialNo: String?) -> Bool {
+        phones.contains(serialNo ?? Self.unknown) || phones.contains(Self.unknown)
+    }
+
+    public mutating func add(_ serialNo: String?) {
+        // Known by now: its number replaces the note without one.
+        if serialNo != nil { phones.removeAll { $0 == Self.unknown } }
+        let phone = serialNo ?? Self.unknown
+        if !phones.contains(phone) { phones.append(phone) }
+    }
+
+    public mutating func remove(_ serialNo: String?) {
+        phones.removeAll { $0 == serialNo ?? Self.unknown || $0 == Self.unknown }
+    }
+}

@@ -1,6 +1,7 @@
 //! What a [`Session`](super::Session) needs from the app: routes to the phone, a decoder, a speaker and
 //! the clipboard rules. Tests and the demo put other hosts in its place.
 
+use super::session::Session;
 use crate::ui::Ctx;
 use crate::video;
 use conduit_adb::{Adb, Serial};
@@ -104,6 +105,13 @@ impl ClipboardRules {
     }
 }
 
+/// What a paste or drop brings to the phone.
+pub enum Handed {
+    /// The bytes of a picture file.
+    Picture(Vec<u8>),
+    Files(Vec<PathBuf>),
+}
+
 pub trait Host {
     fn runtime(&self) -> tokio::runtime::Handle;
     /// The installed scrcpy program.
@@ -151,8 +159,12 @@ pub trait Host {
     fn phone_clipboard(&self, _text: Zeroizing<String>) {}
     /// `text` goes to the phone's clipboard through the engine: its echo must not come back.
     fn sent_to_phone(&self, _text: &str) {}
+    /// Pasted or dropped on a session's picture, for the app that is open there. `at`: where on it, 0 to 1.
+    fn hand_over(&self, _what: Handed, _on: &Session, _at: Option<(f64, f64)>) {}
     /// A short message for the user, without phone content.
     fn notice(&self, _text: &str) {}
+    /// The phone takes no clicks and keys from the session.
+    fn input_refused(&self) {}
     /// A session started, ended or changed its route.
     fn activity_changed(&self) {}
 
@@ -231,6 +243,12 @@ pub(crate) fn set_passes_gamepads(settings: &mut Json, on: bool) {
 /// Whether PC Mode uses the mouse helper before the user said anything. The phone's own screen never does.
 const TRUE_MOUSE_IN_PC_MODE: bool = false;
 
+/// As a desktop notification: Conduit's own window may be closed, and it is too long for a toast.
+pub(crate) fn tell_input_refused(ctx: &Ctx) {
+    let (title, text) = conduit_scrcpy::output::INPUT_REFUSED;
+    ctx.toasts.note(title, text);
+}
+
 fn true_mouse_key(desktop: bool) -> &'static str {
     if desktop {
         "trueMouseDesktop"
@@ -304,8 +322,16 @@ impl Host for AppHost {
         crate::features::phone_sound::has_its_own_stream()
     }
 
+    fn hand_over(&self, what: Handed, on: &Session, at: Option<(f64, f64)>) {
+        crate::features::hand_over::hand_over(&self.0, what, on, at);
+    }
+
     fn notice(&self, text: &str) {
         self.0.toast(text);
+    }
+
+    fn input_refused(&self) {
+        tell_input_refused(&self.0);
     }
 
     fn activity_changed(&self) {

@@ -1,5 +1,5 @@
 //! The rest of Quick Settings, as in the Mac's panel: what plays on the phone, Clipboard Sync, Mount
-//! in Files, Auto-Tile, the QR scanner and floating alerts. [`Extras`] is what it shows and
+//! in Files, Arrange, the QR scanner and floating alerts. [`Extras`] is what it shows and
 //! [`ExtraAction`] what it asks for; both are part of the shell's own model and actions.
 
 use super::model::{AppEntry, ShellAction};
@@ -63,10 +63,10 @@ impl Mount {
 
     fn help(self) -> &'static str {
         match self {
-            Mount::Unavailable => "Connect to the phone to mount it in Files",
-            Mount::Unmounted => "Mount the phone in Files",
+            Mount::Unavailable => "Connect the phone first",
+            Mount::Unmounted => "The phone as a folder",
             Mount::Busy => "Working…",
-            Mount::Mounted => "Eject the phone from Files",
+            Mount::Mounted => "On, click to hide it",
         }
     }
 }
@@ -149,12 +149,12 @@ impl More {
         send(&next, ExtraAction::Next);
 
         let extra = |symbol: &str, text: &str, a: ExtraAction| act(cx, symbol, text, ShellAction::Extra(a), false);
-        let clipboard = extra("content_paste", "Clipboard Sync", ExtraAction::Toggle(Choice::ClipboardSync));
-        let mount = extra("folder", "Mount in Files", ExtraAction::Mount);
-        let auto_tile = extra("auto_awesome_mosaic", "Auto-Tile", ExtraAction::AutoTile);
+        let clipboard = extra("content_paste", "Shared clipboard", ExtraAction::Toggle(Choice::ClipboardSync));
+        let mount = extra("folder", "Show in Files", ExtraAction::Mount);
+        let auto_tile = extra("auto_awesome_mosaic", "Arrange", ExtraAction::AutoTile);
         auto_tile
             .button
-            .set_tooltip_text(Some("Re-tile when a window opens, closes or is minimized while a layout is active"));
+            .set_tooltip_text(Some("Arrange windows by itself: when one opens or closes, the others make room"));
         let alerts = extra("notifications_active", "Alerts", ExtraAction::Toggle(Choice::FloatingAlerts));
         let opens: Rc<RefCell<Option<String>>> = Rc::default();
         let (c, app) = (cx.clone(), Rc::clone(&opens));
@@ -220,15 +220,15 @@ impl More {
             a.button.set_tooltip_text(Some(help));
             style::name_for_a11y(&a.button, &format!("{name}, {help}"));
         };
-        let clip = if e.clipboard_sync { "Clipboard Sync is on" } else { "Clipboard Sync is off" };
-        state(&self.clipboard, "Clipboard Sync", e.clipboard_sync, clip);
+        let clip = if e.clipboard_sync { "On" } else { "Off" };
+        state(&self.clipboard, "Shared clipboard", e.clipboard_sync, clip);
         let mounted = e.mount == Mount::Mounted;
-        state(&self.mount, "Mount in Files", mounted, e.mount.help());
+        state(&self.mount, "Show in Files", mounted, e.mount.help());
         self.mount.set_symbol(if mounted { "eject" } else { "folder" });
         self.mount.button.set_sensitive(!matches!(e.mount, Mount::Unavailable | Mount::Busy));
         set_class(&self.mount.button, "pc-busy", e.mount == Mount::Busy);
         set_class(&self.auto_tile.button, "pc-on", e.auto_tile);
-        style::name_for_a11y(&self.auto_tile.button, if e.auto_tile { "Auto-Tile, on" } else { "Auto-Tile, off" });
+        style::name_for_a11y(&self.auto_tile.button, if e.auto_tile { "Arrange windows by itself, on" } else { "Arrange windows by itself, off" });
         let scan = match &e.scanner {
             Some(a) => format!("Open {} on the PC Mode desktop", a.label),
             None => "No QR scanner or camera app found on the phone".to_owned(),

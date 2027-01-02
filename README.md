@@ -3,7 +3,8 @@
 Conduit is a local-first continuity suite for a computer and an Android phone. It brings the phone's notifications,
 clipboard, files, screen, apps and camera to the desktop, and adds developer-grade ADB utilities underneath. There is an
 app for the **Mac** (menu bar, SwiftUI) and one for **Linux** (GTK4 + libadwaita, preview; see [Linux](#linux)) with the
-same pages, controls and shortcuts. Both use the same Android companion and the same Rust core.
+same pages, controls and shortcuts, and one for **Windows** is in development (Flutter; see [Windows](#windows)). All use
+the same Android companion and the same Rust core.
 
 - **No accounts, no telemetry, no servers.** Everything runs between your own computer and phone, over USB
   (`adb forward`) or an encrypted, paired Wi-Fi link.
@@ -19,14 +20,15 @@ same pages, controls and shortcuts. Both use the same Android companion and the 
 | Connection | USB-first tunnel with Wi-Fi failover; pairing by plugging the phone in, by QR or by code (P-256 ECDH, 6-digit SAS); several phones with a switch; every frame after the handshake is ChaCha20-Poly1305 encrypted; phone-side kill switches (pause / off) |
 | Notifications | Live phone alerts with Copy code, Reply, app actions, Open on Phone and Dismiss; an Alerts list with search, muting and earlier alerts; "Hide Sensitive Apps" |
 | Clipboard | Two-way text and image sync, with echo guard; what a password manager hides is skipped; Recent Clips of the last hour, in memory only |
+| Paste and drop into the phone | Copy a file or take a screenshot on the computer, then press ⌘V (Ctrl+V) in the Mirror, PC Mode or an app window, or drop files on it: the app that is open there gets them |
 | Files | Browse, search, upload and download, several files or whole folders at once; the phone as a disk in **Finder** (loopback-only WebDAV) or in the Linux file manager (FUSE) |
-| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark; Game Mode and game controllers; Wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
+| Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark, or be broken: then Mirror opens by itself whenever that phone connects; Game mode and game controllers; Screen over Wi-Fi: wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
 | PC Mode | A DeX-style desktop on a virtual display: taskbar, app drawer, tiling layouts, window controls, Quick Settings |
 | App windows | Open any phone app in its own window; app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
 | Camera | The phone camera in a window, with MP4/MKV recording; on Linux also as a webcam (v4l2loopback) |
 | Handoff | Screenshot and photo handoff, share sheet to the computer, send URLs and files to the phone |
-| Control PC | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
-| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring Phone, call awareness (opt-in), a search for everything (⌘K, Ctrl+K), configurable shortcuts |
+| Control the computer | The phone as touchpad, keyboard, media remote and screen of the computer; off until you allow it for that phone |
+| Extras | Now Playing with artwork and the player's own buttons, the phone's sound on the computer without mirroring, Ring phone, call awareness (opt-in), calling a number typed on the computer, a search for everything (⌘K, Ctrl+K), configurable shortcuts |
 | Look | **Pixel** (solid, the default) or **Liquid Glass** with a slider from Clear to Tinted; Material You / Monet colours on both sides, terminal themes and your own |
 
 The full feature inventory, protocol reference and known issues are in [`docs/HANDOFF.md`](docs/HANDOFF.md).
@@ -35,20 +37,24 @@ The full feature inventory, protocol reference and known issues are in [`docs/HA
 
 Prebuilt builds are on the [Releases](../../releases) page:
 
-- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
-  Macs with macOS 13 or later. Install `adb` (`brew install android-platform-tools`); mirroring is inside.
+**On a Mac this is all you need:** download the DMG, open Conduit, plug in the phone and follow the three steps it
+shows. Conduit puts its app on the phone, pairs it and allows what it needs.
 
-  The app is signed ad hoc and isn't notarized, so Gatekeeper blocks the first launch:
-  - **macOS 15 or later:** open Conduit once and dismiss the warning, then go to **System Settings > Privacy &
-    Security**, scroll to Security, click **Open Anyway** next to the Conduit message and confirm with your
-    password. Control-click > Open no longer bypasses Gatekeeper on these versions.
-  - **macOS 13 and 14:** Control-click (or right-click) Conduit in Applications, choose **Open**, then **Open**
-    again in the dialog.
+- **`Conduit-macOS-<version>.dmg`**: open it and drag Conduit to Applications. It runs on Apple silicon and Intel
+  Macs with macOS 13 or later. Mirroring, `adb` and the phone app are inside; if this Mac has its own `adb`, Conduit
+  uses that one.
+
+  The app is signed ad hoc and isn't notarized, so macOS blocks the first start:
+
+  ![Opening Conduit the first time: drag it to Applications and open it, click Done; click Open Anyway in System Settings under Privacy & Security; confirm](docs/images/open-conduit.png)
+
+  On **macOS 13 and 14**, Control-click (or right-click) Conduit in Applications, choose **Open**, then **Open**
+  again in the dialog.
 
   Check the DMG against `SHA256SUMS.txt` first (`shasum -a 256 Conduit-macOS-<version>.dmg`). Because the
   signature is ad hoc, macOS may ask again for Local Network and Keychain access after you install a new version.
-- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 10 or later). Install it with
-  `adb -s <serial> install -r Conduit-Companion-<version>.apk`, or open it on the phone.
+- **`Conduit-Companion-<version>.apk`**: the Android companion (Android 9 or later), for setting up without a cable:
+  open it on the phone, or `adb -s <serial> install -r Conduit-Companion-<version>.apk`.
 - **`Conduit-Linux-…`** (preview, x86_64, from the first release that includes the Linux port): see [Linux](#linux).
   - `.AppImage`: any distribution, nothing to install (`chmod +x <file>`, then start it)
   - `.pkg.tar.zst`: Arch (`sudo pacman -U <file>`)
@@ -66,9 +72,10 @@ crates/                    Rust workspace (edition 2021)
   conduit-webdav           loopback WebDAV (Class 2) server for the Finder mount
   conduit-ffi              UniFFI bindings used by the macOS app
 macos/                     Swift 6 / SwiftUI + AppKit menu-bar app (macOS 13+); XcodeGen project.yml, SwiftPM tests
-android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 10+)
+android/                   Kotlin + Jetpack Compose companion, package com.conduit.companion (Android 9+)
 linux/                     Linux app: a separate Cargo workspace (GTK4 + libadwaita app `conduit`, adb/scrcpy/FUSE crates,
                            packaging for Arch, Fedora, Debian); path-depends on crates/
+windows/                   Windows app, in development: Flutter UI over a separate Cargo workspace (windows/rust); path-depends on crates/
 scripts/                   build, run and test scripts; scripts/probes for device probes (mostly passive; see each header)
 docs/                      handoff reference, performance baselines, design mock-ups
 .github/workflows/         CI and release pipelines
@@ -132,12 +139,13 @@ scrcpy are in `Conduit.app/Contents/Resources/scrcpy-licenses`.
 
 ### First connection
 
-1. Install the companion, open it, and grant Notification access and All Files Access (on Android 15/16, allow
-   Restricted Settings first; the app shows how).
-2. Launch Conduit on the computer and plug the phone in with USB debugging enabled. It is paired by itself and gets the
-   permissions that adb may grant.
-3. Without a cable, pair with **Pair Phone via QR** (or the pairing code). Wi-Fi needs pairing plus **Wireless Mode** on
-   the phone.
+1. Open Conduit on the Mac. Until a phone is paired, Home shows three steps and only asks for the next one: it says how
+   to switch on USB debugging on the plugged-in phone's brand, installs the companion with one click
+   (**Install on …**), and pairs by itself. The companion gets the permissions that adb may grant.
+2. On Linux it is the same guide (preview).
+3. Without a cable, install the companion on the phone, choose **Pair a phone** on the computer (a QR code or a typed code) and allow
+   Notification access and All Files Access on the phone (on Android 15/16, allow Restricted Settings first; the app
+   shows how). Wi-Fi needs pairing plus **Wireless Mode** on the phone.
 
 ## CI/CD
 
@@ -145,7 +153,7 @@ Both pipelines live in `.github/workflows/` and never talk to a phone.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK |
+| **CI** (`ci.yml`) | push to `main`, every pull request, manual | **macOS job:** Rust workspace tests, `rtt_probe` example tests, FFI build, `swift test`, unsigned `xcodebuild`. **Android job:** Gradle unit tests and the debug APK. **Windows jobs** (also on push to `windows`): Rust tests, `flutter analyze`, `flutter test` and the portable zip |
 | **Linux** (`linux.yml`) | push to `main` and pull requests that touch `crates/`, the root Cargo files, `linux/` or the workflow; manual | Ubuntu 24.04 and an Arch Linux container: `bash linux/scripts/test-linux.sh --locked` (core tests, Linux workspace tests, packaging lint). The Arch job also checks the `PKGBUILD` metadata. Tests only, nothing is published |
 | **Release** (`release.yml`) | push to `main` (not for docs-only pushes or a subject with `[skip release]`), manual | Builds the `optimized` APK, a universal Release `Conduit.app` (ad hoc, Info.plist bound) in a DMG, and the Linux packages (Arch, Ubuntu/Debian, Fedora), and publishes them with `SHA256SUMS.txt` as a GitHub Release tagged with the date. A manual run on another branch builds and uploads the artifacts without publishing a release |
 
@@ -162,8 +170,10 @@ git push origin v0.2.0
 ```
 
 Limits of the CI-built artifacts:
-- The APK is signed with the CI runner's throwaway debug key. It won't install over a locally built companion;
-  uninstall that first, which drops pairing.
+- The APK is signed with one permanent key, kept in the repository secrets `ANDROID_KEYSTORE_BASE64` and
+  `ANDROID_KEYSTORE_PASSWORD`, so each release installs over the one before; without the secrets the workflow refuses to
+  publish. It won't install over a locally built companion or a release up to v2026.12.27: uninstall that first, which
+  drops pairing.
 - The macOS app is not notarized. First launch: see [Download](#download) (Privacy & Security > Open Anyway on
   macOS 15 and later). Because it is signed ad hoc, macOS may ask again for Local Network and Keychain access.
 
@@ -193,6 +203,12 @@ bash linux/scripts/probes/phone-serial.sh        # prints the one safe phone ser
 | [`docs/linux/TESTING.md`](docs/linux/TESTING.md) | automated gates, live checks on the phone, Fedora/Ubuntu VM steps, perf probe |
 | [`docs/linux/STATUS.md`](docs/linux/STATUS.md) | feature parity with macOS: implemented, live-verified, gaps |
 
+## Windows
+
+Conduit for Windows (`windows/`, in development, not released yet) is a Flutter app over the same Rust core, with the
+same companion, protocol and privacy rules as the Mac app. Windows 11 x64 is the target; Windows 10 22H2 is best effort.
+Build it, run its demo without a phone and see its rules in [`windows/README.md`](windows/README.md).
+
 ## Security model
 
 - **Phone listener:** `127.0.0.1:27777` by default. It listens on all interfaces only when the user turns on
@@ -203,8 +219,8 @@ bash linux/scripts/probes/phone-serial.sh        # prints the one safe phone ser
   both sides and revokes the ADB bridge.
 - **Paths:** every remote path is canonicalized and jailed under `/sdcard`; deleting or renaming `/`, `/sdcard`,
   `/storage` or `/storage/emulated/0` is refused.
-- **Shizuku coexistence:** Conduit never touches TCP port 5555. Wireless scrcpy arms adbd on a random port in
-  49152-65535 instead.
+- **Shizuku coexistence:** Screen over Wi-Fi turns on adb's TCP port 5555 on the phone, the one Shizuku uses too, and never
+  another. Conduit reaches it only through its encrypted connection, and turning the feature off leaves the port open.
 
 Wire header (12 bytes, little-endian): `magic u16 | flags u8 | kind u8 | stream_id u32 | payload_len u32`.
 Handshake, RPC methods and push topics: [`docs/HANDOFF.md`](docs/HANDOFF.md) section 6.

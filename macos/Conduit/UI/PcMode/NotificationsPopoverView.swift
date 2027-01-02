@@ -28,7 +28,7 @@ struct NotificationCardEntry: Identifiable, Equatable {
     var id: String { key }
 
     static let redactedTitle = "Hidden for privacy"
-    static let redactedText = "Content from this app is not shown on the Mac."
+    static let redactedText = "This app's alerts show without their text here."
 
     /// Same wording as the floating toast: a redacted notification shows only the privacy note.
     init(item: NotificationItem, icon: NSImage?) {
@@ -64,6 +64,7 @@ protocol NotificationsPopoverActions: AnyObject {
     func pressNotificationButton(key: String, index: UInt8)
     func copyNotificationCode(key: String)
     func clearNotifications()
+    func undoClearNotifications()
 }
 
 /// State the notifications popover renders. Memory only: nothing here is logged or persisted, and
@@ -79,7 +80,7 @@ final class NotificationsPopoverModel: ObservableObject {
     @Published var replyText = ""
     @Published var busyKeys: Set<String> = []
     @Published var isClearing = false
-    /// Why Clear All did not clear all.
+    /// Why "Clear all" did not clear all.
     @Published var clearError: String?
     /// Short, content-free errors per card.
     @Published var errors: [String: String] = [:]
@@ -206,17 +207,18 @@ struct NotificationsPopoverView: View {
                     .foregroundColor(PcModeStyle.onSurfaceVariant)
                     .lineLimit(1)
             }
-            if model.cards.contains(where: { !$0.isOngoing }) {
-                Button { model.actions?.clearNotifications() } label: {
-                    Text("Clear All")
+            if model.isClearing || model.cards.contains(where: { !$0.isOngoing }) {
+                Button {
+                    if model.isClearing { model.actions?.undoClearNotifications() } else { model.actions?.clearNotifications() }
+                } label: {
+                    Text(model.isClearing ? "Undo" : "Clear all")
                         .font(PcModeStyle.labelMd)
                         .foregroundColor(PcModeStyle.onSurface)
                         .padding(.horizontal, PcModeStyle.spaceMD)
                         .frame(height: 28)
                 }
                 .buttonStyle(PcModeFlatButtonStyle())
-                .disabled(model.isClearing)
-                .help("Dismiss every notification on the phone")
+                .help(model.isClearing ? "Brings them back" : "Dismisses every notification on the phone")
             }
         }
     }
@@ -341,7 +343,7 @@ private struct NotificationCardView: View {
     private var mainButtons: some View {
         HStack(spacing: PcModeStyle.spaceSM) {
             if card.hasCode {
-                pill("Copy Code") { model.actions?.copyNotificationCode(key: card.key) }
+                pill("Copy code") { model.actions?.copyNotificationCode(key: card.key) }
             }
             if card.canReply {
                 if isReplying {

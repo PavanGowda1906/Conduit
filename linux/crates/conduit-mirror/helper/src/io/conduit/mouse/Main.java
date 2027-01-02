@@ -1,5 +1,6 @@
 package io.conduit.mouse;
 
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.InputEvent;
@@ -30,6 +31,7 @@ public final class Main {
     private final int display;
     private final Object input;
     private final Method inject;
+    /** Null on Android 9, where every event goes to the phone's own screen. */
     private final Method setDisplayId;
     private final Method setActionButton;
     private final Object displays;
@@ -50,11 +52,13 @@ public final class Main {
         }
         input = manager.getDeclaredMethod("getInstance").invoke(null);
         inject = manager.getMethod("injectInputEvent", InputEvent.class, int.class);
-        setDisplayId = InputEvent.class.getMethod("setDisplayId", int.class);
+        setDisplayId = display == 0 && Build.VERSION.SDK_INT < 29 ? null : InputEvent.class.getMethod("setDisplayId", int.class);
         setActionButton = MotionEvent.class.getMethod("setActionButton", int.class);
         Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
         displays = global.getDeclaredMethod("getInstance").invoke(null);
         displayInfo = global.getMethod("getDisplayInfo", int.class);
+        // A new one has the id -1, and the phone refuses every event with that.
+        pointer[0].id = 0;
         pointer[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
         if (!measure()) {
             throw new IllegalStateException();
@@ -90,7 +94,9 @@ public final class Main {
             MotionEvent e = MotionEvent.obtain(gesture ? downTime : now, now, action, 1, pointer, at, meta, buttons,
                     1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
             try {
-                setDisplayId.invoke(e, display);
+                if (setDisplayId != null) {
+                    setDisplayId.invoke(e, display);
+                }
                 if (actionButton != 0) {
                     setActionButton.invoke(e, actionButton);
                 }

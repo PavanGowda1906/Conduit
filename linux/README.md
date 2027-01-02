@@ -17,7 +17,7 @@ Status: **preview**. Arch Linux is the first-class target. Each release also has
 - The pairing secret goes into the Secret Service (GNOME Keyring, KWallet or KeePassXC). If none is running, it
   goes into a file that only you can read (`0600`) under `$XDG_DATA_HOME/conduit`, and the app tells you so.
 - Every ADB command addresses one validated phone (`adb -s <serial>`). Other ADB devices, such as development
-  boards, are never touched. Wireless scrcpy shares TCP port 5555 with Shizuku
+  boards, are never touched. Screen over Wi-Fi (wireless scrcpy) shares TCP port 5555 with Shizuku
   and leaves it open.
 
 ## Install
@@ -52,7 +52,7 @@ makepkg -si
 This builds the `conduit-git` package from the `main` branch. It installs `/usr/bin/conduit`, the desktop entry,
 the AppStream metadata and the icons. Runtime dependencies: `gtk4 libadwaita android-tools scrcpy wl-clipboard
 fuse3`, and for video inside the app `gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad-libs gst-libav
-gst-plugin-gtk4 gst-plugin-va`. Optional: `xclip` (X11 clipboard), `v4l2loopback-dkms` (webcam), `gnome-keyring` or `kwallet` (secret
+gst-plugin-gtk4 gst-plugin-va`. Optional: `gst-plugins-bad` (no echo in calls), `xclip` (X11 clipboard), `v4l2loopback-dkms` (webcam), `gnome-keyring` or `kwallet` (secret
 store), `swaync` or `mako` (notifications on Hyprland and Sway).
 
 ### Vendored crates (Fedora and Debian)
@@ -87,9 +87,9 @@ rpmbuild -ba --define "commit $commit" linux/packaging/fedora/conduit.spec
 sudo dnf install ~/rpmbuild/RPMS/*/conduit-0.1.0-*.rpm
 ```
 
-Fedora doesn't package scrcpy. Mirror, PC Mode and the camera inside the app don't need it: Conduit brings the one
-file they use. App Windows and a camera in a window of scrcpy's own do: use the AppImage, which has scrcpy built in, or
-install scrcpy 3.0 or newer yourself and set its path in Settings.
+Fedora doesn't package scrcpy. The released package has it inside (scrcpy's own build, x86-64), and so has yours with
+`bash linux/scripts/fetch-scrcpy-client.sh ~` before and `--define "scrcpy_client $HOME/scrcpy"` for `rpmbuild`. Without
+it App Windows and recordings are missing; Mirror, PC Mode and the camera inside the app work either way.
 
 The spec needs no network access, so it also builds in mock, or in COPR with networking off. `%check` validates
 the desktop entry and the AppStream metadata, and runs the Linux workspace tests. None of them needs a phone or a
@@ -123,8 +123,9 @@ Ubuntu 24.04's `rustc` (1.75) and Debian 13's (1.85) are older than 1.89. Use on
 non-archive build you can set `CONDUIT_ALLOW_NETWORK=1` to let cargo download crates. `debian/copyright` has one
 stanza per vendored crate.
 
-Ubuntu 24.04 ships scrcpy 1.25, which is too old for App Windows and the camera: use the AppImage, or
-install a newer scrcpy from upstream and set its path in Settings. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
+Ubuntu 24.04 ships scrcpy 1.25, which is too old for App Windows and recordings. The released package has scrcpy's own
+build inside (x86-64), and so has yours with `bash linux/scripts/fetch-scrcpy-client.sh linux/target/dist` before
+`dpkg-buildpackage`. libadwaita 1.5 (Ubuntu 24.04) is the oldest supported version.
 
 ### Flatpak (experimental, not supported)
 
@@ -145,13 +146,16 @@ Build needs Rust stable, `pkg-config`, and the GTK4 + libadwaita development fil
 
 ## Phone setup
 
-1. Install the Conduit companion APK on the phone.
-2. Turn on USB debugging (Developer options), connect the cable and accept the RSA prompt on the phone.
-3. Start Conduit. The phone on the cable is paired by itself (*Pair Automatically over USB* in Settings), and Conduit
-   allows on the phone what it needs: Notification access, All Files Access and the like. You can also scan the QR
-   code shown on screen, or use the pairing code over USB.
+1. Start Conduit and plug the phone in. Until a phone is paired, Home shows three steps and only asks for the next one:
+   how to switch on USB debugging on this brand of phone, and then **Install on …**, which copies the companion over the
+   cable. The release packages and the AppImage bring it; with a build of your own, Home shows where to download it.
+2. The phone is paired by itself (*Pair Automatically over USB* in Settings), and Conduit allows on it what it needs:
+   Notification access, All Files Access and the like.
+3. Without a cable, install the companion on the phone, then scan the QR code or use the pairing code.
 4. *Set up everything* in Settings allows the rest with one click: mirroring without a tap on the phone, and
    controlling the phone from here.
+5. A phone with a broken screen: switch on *This phone's screen is broken* there. Mirror then opens by itself every time
+   that phone connects.
 
 Without USB debugging the phone app asks for each permission itself. On Android 15/16, sideloaded apps may need
 **Restricted Settings** enabled first: App info, then the ⋮ menu, then *Allow restricted settings*.
@@ -171,7 +175,8 @@ Your distro provides the udev rules that let your user reach the phone without r
 | Fedora | `android-tools` (ships the rules) |
 | Ubuntu/Debian | `android-sdk-platform-tools-common` |
 
-If `adb devices -l` shows the phone as `no permissions`, install that package and reconnect the cable.
+If `adb devices -l` shows the phone as `no permissions`, install that package and reconnect the cable. Home says so too
+while no phone is paired.
 
 ### Phone files (FUSE)
 
@@ -248,12 +253,36 @@ Clipboard sync uses `wl-clipboard` (`wl-paste --watch`, `wl-copy`) on Wayland an
 doesn't let apps watch the clipboard, so there text copied on the computer isn't sent to the phone by itself; text
 from the phone still arrives.
 
+In the Mirror and PC Mode, Ctrl+V also brings a copied picture or copied files to the app that is open on the phone, and so
+does dropping files there. A picture goes into the text field if the app takes one; otherwise, and for other files, the
+app's own "send to" page opens. Files are also kept in *Download/Conduit* on the phone; APK files are installed after a
+question.
+
 Remote PC shows this screen on the phone with `grim` on Hyprland and Sway, by itself on X11, and through the desktop's
 own screen sharing on GNOME and KDE: that asks you first and needs `gst-plugin-pipewire` (Arch), `pipewire-gstreamer`
 (Fedora) or `gstreamer1.0-pipewire` (Debian, Ubuntu). The phone's pointer and keyboard work without setup on Hyprland
 and Sway. On GNOME and KDE they go through the desktop's own remote control, with no access to `/dev/uinput`: when you
-turn on "Allow this phone to control this computer", the desktop asks once, for the pointer, the keyboard and the screen
+turn on "Let this phone control this computer", the desktop asks once, for the pointer, the keyboard and the screen
 together. Turning it off takes that back. Only a desktop without such a portal needs a writable `/dev/uinput` or ydotool.
+
+## Calls
+
+*Call a number* (Home › More, or type the number into the search, Ctrl+K) lets the phone dial it, with its own SIM card.
+It needs the cable or *Screen over Wi-Fi*. Emergency numbers have to be dialled on the phone.
+
+While you are in a call, its card on Home and its notification have more than *End*, as far as the phone allows it:
+
+- **Talk on this computer** takes the call to this computer's microphone and speakers, and *Back to phone* returns it.
+  The phone's own microphone is off only while this computer's really arrives there. It needs Android 13 or newer.
+- **Record** saves both sides to `Videos/Conduit/Conduit-Call-<time>.ogg`. The file is written as the call goes, so a
+  crash loses only its last moment. It needs Android 11 or newer. In many places you must tell the other person first.
+- **Microphone** and **Speaker** can be changed during the call, and in Settings before it. One that is unplugged is
+  used again when it is back.
+
+Talking here and recording need the cable or *Screen over Wi-Fi*: a small helper of Conduit's own runs on the phone through adb for as long
+as the call uses it (`linux/crates/conduit-mirror/call-helper`), installs nothing and removes itself. The other
+person's echo is taken out by GStreamer's `webrtcdsp`; without it (Arch: `gst-plugins-bad`) use headphones. One switch
+in Settings, *Record calls, talk through this computer*, turns all of this off.
 
 ## Mouse, games and controllers
 
@@ -288,6 +317,7 @@ together. Turning it off takes that back. Only a desktop without such a portal n
 | `linux/scripts` | `run-linux.sh`, `test-linux.sh` |
 
 ```sh
+linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/calls.py    # a call's sound, with pretend devices; callrecord.py: recording it
 bash linux/scripts/test-linux.sh             # core tests + Linux workspace tests + packaging lint
 bash linux/scripts/test-linux.sh --clippy    # also clippy -D warnings on linux/
 bash linux/scripts/test-linux.sh --lint-only # desktop/AppStream/icon/shell checks only

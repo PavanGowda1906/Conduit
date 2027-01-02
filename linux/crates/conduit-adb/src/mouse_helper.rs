@@ -26,18 +26,21 @@ impl Adb {
     /// the file with this SHA-256.
     pub async fn push_mouse_helper(&self, serial: &Serial, jar: &Path, sha256: &str, scid: Scid) -> Result<(), AdbError> {
         check_serial(serial)?;
+        self.shell(serial, &ShellLine::vetted("rm -f /data/local/tmp/conduit-mouse-*.jar".into()), STEP).await?;
+        self.push_checked(serial, jar, sha256, &device_path(scid)).await
+    }
+
+    /// Puts one of our own files at `path`, a name built here, and takes it away again if it arrived as another.
+    pub(crate) async fn push_checked(&self, serial: &Serial, file: &Path, sha256: &str, path: &str) -> Result<(), AdbError> {
+        check_serial(serial)?;
         if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(AdbError::Refused("malformed checksum"));
         }
-        let local = jar.to_str().filter(|_| jar.is_absolute()).ok_or(AdbError::Refused("the helper needs a full path"))?;
-        self.shell(serial, &ShellLine::vetted("rm -f /data/local/tmp/conduit-mouse-*.jar".into()), STEP).await?;
-        let argv = build_argv(Some(serial), &["push", local, &device_path(scid)])?;
-        run_captured(self.path().as_ref(), &argv, STEP).await?.check()?;
-        let line = ShellLine::vetted(format!("sha256sum {}", device_path(scid)));
-        let out = self.shell(serial, &line, STEP).await?;
-        let got = String::from_utf8_lossy(&out.stdout);
-        if got.split_ascii_whitespace().next() != Some(sha256) {
-            let _ = self.clean_mouse_helper(serial, scid).await;
+        let local = file.to_str().filter(|_| file.is_absolute()).ok_or(AdbError::Refused("the helper needs a full path"))?;
+        run_captured(self.path().as_ref(), &build_argv(Some(serial), &["push", local, path])?, STEP).await?.check()?;
+        let out = self.shell(serial, &ShellLine::vetted(format!("sha256sum {path}")), STEP).await?;
+        if String::from_utf8_lossy(&out.stdout).split_ascii_whitespace().next() != Some(sha256) {
+            let _ = self.shell(serial, &ShellLine::vetted(format!("rm -f {path}")), STEP).await;
             return Err(AdbError::Refused("the file on the phone is not the one that was sent"));
         }
         Ok(())

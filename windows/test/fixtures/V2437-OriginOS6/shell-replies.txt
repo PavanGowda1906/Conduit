@@ -1,0 +1,13 @@
+# cmd window get-display-windowing-mode -d <id>
+display windowing mode=freeform for displayId=50
+display windowing mode=fullscreen for displayId=51
+# am start on a task that is already on top (focus by relaunch)
+Warning: Activity not started, intent has been delivered to currently running top-most instance.
+# screencap -d <logical display id>
+Failed to take take screenshot. Display Id '37' is not valid. Capturing failed.
+# cmd display power-on 0 (Android 16)
+Unknown command: power-on
+# cmd media_session volume --stream 3 --adjust lower (Android 16)
+java.lang.IllegalArgumentException: Unknown argument --adjust
+# am start on a task that exists but is not on top (Home = relaunch DesktopActivity)
+Warning: Activity not started, its current task has been brought to the front

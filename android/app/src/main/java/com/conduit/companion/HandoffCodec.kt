@@ -66,18 +66,27 @@ object HandoffCodec {
     fun isJpeg(bytes: ByteArray): Boolean =
         bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
 
+    /**
+     * Whether a lowercase folder right below `/DCIM` or `/Pictures` holds photos or screenshots. Makers name them
+     * differently: `Camera`, `Screenshots`, `Screenshot`, Sony's `100ANDRO` or HTC's `100MEDIA` (the camera standard
+     * DCF: three digits and five characters, only in `/DCIM`) and `OpenCamera`, which many people put on phones without
+     * Google. The computers check with the same rule (`is_capture_folder` in `handoff.rs`).
+     */
+    private fun isCaptureFolder(top: String, folder: String): Boolean = when (top) {
+        "dcim" -> folder == "camera" || folder == "opencamera" || DCF.matches(folder) || folder.startsWith("screenshot")
+        "pictures" -> folder == "camera" || folder.startsWith("screenshot")
+        else -> false
+    }
+
+    private val DCF = Regex("[0-9]{3}[a-z0-9_]{5}")
+
     /** Case-insensitive check for a canonical virtual path under a capture folder. */
     fun isHandoffImagePath(path: String): Boolean {
         if (!path.startsWith("/") || Utf8.length(path) > MAX_PATH_LEN || path.indexOf('\u0000') >= 0) return false
         val lower = path.lowercase(Locale.ROOT)
-        val prefix = when {
-            lower.startsWith("/dcim/screenshots/") -> "/dcim/screenshots/".length
-            lower.startsWith("/pictures/screenshots/") -> "/pictures/screenshots/".length
-            lower.startsWith("/dcim/camera/") -> "/dcim/camera/".length
-            lower.startsWith("/pictures/camera/") -> "/pictures/camera/".length
-            else -> return false
-        }
-        val rest = lower.substring(prefix)
+        val parts = lower.substring(1).split('/', limit = 3)
+        if (parts.size < 3 || !isCaptureFolder(parts[0], parts[1])) return false
+        val rest = parts[2]
         if (rest.isEmpty() || rest.endsWith("/")) return false
         return rest.split('/').none { it.isEmpty() || it == "." || it == ".." }
     }

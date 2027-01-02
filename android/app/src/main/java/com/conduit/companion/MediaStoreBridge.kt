@@ -3,10 +3,15 @@ package com.conduit.companion
 import android.content.ContentResolver
 import android.content.Context
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import android.util.Size
 import java.io.File
@@ -38,13 +43,13 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
                 args += DOCUMENT_MIMES
             }
             MediaCategory.WhatsApp -> {
-                parts += "(${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\' OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\')"
-                args += "Android/media/com.whatsapp/WhatsApp/Media/%"
-                args += "WhatsApp/Media/%"
+                parts += "($FOLDER LIKE ? ESCAPE '\\' OR $FOLDER LIKE ? ESCAPE '\\')"
+                args += inFolder("Android/media/com.whatsapp/WhatsApp/Media/")
+                args += inFolder("WhatsApp/Media/")
             }
             MediaCategory.Downloads -> {
-                parts += "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? ESCAPE '\\'"
-                args += "Download/%"
+                parts += "$FOLDER LIKE ? ESCAPE '\\'"
+                args += inFolder("Download/")
             }
             else -> Unit
         }
@@ -54,6 +59,11 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
         }
         return Query(uri, parts.joinToString(" AND "), args.toTypedArray())
     }
+
+    /** Everything below `folder`, for [FOLDER]. */
+    @Suppress("DEPRECATION")
+    private fun inFolder(folder: String): String =
+        if (HAS_RELATIVE_PATH) "$folder%" else escapeLike("${Environment.getExternalStorageDirectory().path}/$folder") + "%"
 
     private fun open(q: Query, projection: Array<String>, offset: Long?, limit: Long?): Cursor? {
         val sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns._ID} DESC"
@@ -67,7 +77,7 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
             }
             resolver.query(q.uri, projection, extras, null)
         } else {
-            // Android 10 honors LIMIT/OFFSET appended to the sort order.
+            // Android 9 and 10 honor LIMIT/OFFSET appended to the sort order.
             val paged = if (limit != null) "$sort LIMIT ${limit.toInt()} OFFSET ${offset ?: 0}" else sort
             resolver.query(q.uri, projection, q.selection, q.args, paged)
         }
@@ -122,6 +132,7 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
         val size = Size(maxPx, maxPx)
         val bmp = try {
             when {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> OldThumbnails.of(file, mime, maxPx) ?: return null
                 mime.startsWith("image/") -> ThumbnailUtils.createImageThumbnail(file, size, null)
                 mime.startsWith("video/") -> ThumbnailUtils.createVideoThumbnail(file, size, null)
                 mime.startsWith("audio/") -> ThumbnailUtils.createAudioThumbnail(file, size, null)
@@ -139,7 +150,42 @@ class MediaStoreBridge(private val context: Context) : MediaSource {
         }
     }
 
+    /** Android 9, which cannot make one from a file and a size. */
+    private object OldThumbnails {
+        fun of(file: File, mime: String, maxPx: Int): Bitmap? = when {
+            mime.startsWith("image/") -> image(file, maxPx)
+            mime.startsWith("video/") -> withRetriever(file) { it.getFrameAtTime(-1) }
+            mime.startsWith("audio/") ->
+                withRetriever(file) { r -> r.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+            else -> null
+        }
+
+        /** Decoded small from the start, and turned the way the camera held it. */
+        private fun image(file: File, maxPx: Int): Bitmap =
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > maxPx) decoder.setTargetSampleSize(maxOf(1, longest / maxPx))
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+
+        private fun withRetriever(file: File, picture: (MediaMetadataRetriever) -> Bitmap?): Bitmap? {
+            val r = MediaMetadataRetriever()
+            return try {
+                r.setDataSource(file.path)
+                picture(r)
+            } finally {
+                r.release()
+            }
+        }
+    }
+
     private companion object {
+        /** Android 9 knows a file's folder only from its whole path. */
+        val HAS_RELATIVE_PATH = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        @Suppress("DEPRECATION")
+        val FOLDER = if (HAS_RELATIVE_PATH) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
+
         val DOCUMENT_MIMES = listOf(
             "application/pdf",
             "application/msword",

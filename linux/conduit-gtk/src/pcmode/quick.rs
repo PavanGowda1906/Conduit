@@ -34,7 +34,7 @@ fn name(t: SystemToggle) -> &'static str {
     match t {
         SystemToggle::MobileData => "Mobile data",
         SystemToggle::Airplane => "Airplane mode",
-        SystemToggle::DoNotDisturb => "Do not disturb",
+        SystemToggle::DoNotDisturb => "Do Not Disturb",
         t => t.title(),
     }
 }

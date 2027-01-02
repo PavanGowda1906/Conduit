@@ -89,7 +89,7 @@ impl Preset {
             Preset::DataSaver => "Data saver",
             Preset::Balanced => "Balanced",
             Preset::Sharp => "Sharp",
-            Preset::LowLatency => "Low Latency",
+            Preset::LowLatency => "Low latency",
             Preset::Max => "Max",
             Preset::Game => "Game",
             Preset::Wifi => "Wi-Fi",
@@ -800,7 +800,7 @@ mod tests {
         );
         assert_eq!(
             Preset::USER_CHOICES.map(Preset::title),
-            ["Balanced", "Sharp", "Low Latency", "Data saver", "Max", "Game"]
+            ["Balanced", "Sharp", "Low latency", "Data saver", "Max", "Game"]
         );
         let w = MirrorOptions::preset(Preset::Wifi);
         assert_eq!(
