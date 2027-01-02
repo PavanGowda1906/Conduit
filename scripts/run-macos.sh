@@ -171,6 +171,10 @@ if [ -x "$LSREG" ]; then
   "$LSREG" -f "$APP" >/dev/null 2>&1 || true
 fi
 
+# A copy from another folder that is still open would make this one hand over and quit (SecondCopy.swift).
+OTHER="$(ps -axo comm= | grep '/Conduit\.app/Contents/MacOS/Conduit$' | grep -vxF "$APP/Contents/MacOS/Conduit" | head -1 || true)"
+[ -z "$OTHER" ] || fail "another copy of Conduit is open, quit it first: ${OTHER%/Contents/*}"
+
 open "$APP"
 echo "Launched $APP"
 echo "Conduit is a menu-bar app: use its icon in the macOS menu bar."

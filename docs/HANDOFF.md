@@ -2183,6 +2183,16 @@ The user's wish: "no one remembers the whole number". "Call a number" on the Mac
 - **Checked:** all gates; `linux/scripts/pretend-phone/running.py` (19 steps, among them: the button in use keeps the keyboard's focus while the line follows and others join); simulated phones, see `docs/design/2026-12-31-what-comes-next-plan.md` row 2.
   **Not yet:** the installed Mac app, a real phone, and which apps OriginOS keeps for its island.
 
+### 10.7ze One Conduit at a time on the Mac (2027-01-02)
+
+- **The bug:** "connection closed by peer" every 3 s on the cable. Two copies ran: the one in `/Applications` (opened from Spotlight, which doesn't search the hidden `macos/.build`) and the build from this checkout. Both have the pairing, and the phone
+  keeps one Control session, the newest (`swapSession`), so each copy ended the other's. Quitting one stopped it at once.
+- **The fix:** `SecondCopy` (started from `main.swift`, before `AppDelegate` exists) lets the copy that runs longest stay (`Helpers/OneCopy.swift`, by the system's start times). The later one shows it, or passes on the phone app that was clicked in the Dock,
+  and quits. `run-macos.sh` stops when a copy from another folder is still open. Builds older than this don't know the rule: replace them. Linux had it already (`app.rs`: GTK's application id, without `NON_UNIQUE`).
+- **Checked** with two small apps around the same code (open, a file, a file alone, both at once five times); not with two full Conduits.
+- **Seen on the same day, not changed:** with the Mac on the phone's USB tethering and USB debugging missing, there is no way in: the phone closes connections from its tethering interface within 5 ms, before the handshake (F-08, `USB_TETHER_PREFIXES`);
+  the Mac's log says "ConnectionReset" or "closed by peer". That was the outage from 12:07 to 12:34. No `tcpip` request of Conduit's came before the USB resets at 12:33 and 12:35: the phone did them. Whether a paired computer may connect that way is the user's decision.
+
 ## 11. Probes and tooling reference
 
 **`scripts/probes/perf-baseline.sh`** (not read-only: it sends key events, launches the app and resets `gfxinfo`; results in `scripts/probes/results/perf-<timestamp>/`)
