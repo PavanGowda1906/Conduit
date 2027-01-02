@@ -17,7 +17,7 @@
 //! notif.clear      (empty)
 //! sys.permissions  -> listener_granted bool | listener_bound bool | post_notifications bool | all_files bool
 //!
-//! PUSH notif.added / notif.updated  Record
+//! PUSH notif.added / notif.updated  Record, and behind it how far it is when it runs (`notif/live.rs`)
 //! PUSH notif.removed                Ref
 //! PUSH notif.listener               bound bool
 //! ```
@@ -30,6 +30,9 @@ use crate::error::ProtocolError;
 use crate::rpc::Push;
 use crate::wire::{put_opt_string, put_string, Reader};
 use std::fmt;
+
+mod live;
+pub use live::{Live, LiveKind};
 
 pub const METHOD_NOTIF_LIST: &str = "notif.list";
 pub const METHOD_NOTIF_REPLY: &str = "notif.reply";
@@ -127,6 +130,8 @@ pub struct NotificationRecord {
     pub title: String,
     pub text: String,
     pub actions: Vec<NotificationAction>,
+    /// It runs: how far it is, or its clock. Phones that predate it always send `None`.
+    pub live: Option<Live>,
 }
 
 impl fmt::Debug for NotificationRecord {
@@ -142,6 +147,7 @@ impl fmt::Debug for NotificationRecord {
             .field("is_alerting", &self.is_alerting)
             .field("is_call", &self.is_call)
             .field("actions", &self.actions.len())
+            .field("live", &self.live)
             .finish_non_exhaustive()
     }
 }
@@ -159,13 +165,16 @@ impl NotificationRecord {
     pub fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
         let mut out = Vec::with_capacity(64 + self.title.len() + self.text.len());
         self.encode_into(&mut out)?;
+        if let Some(live) = &self.live {
+            live.encode_into(&mut out)?;
+        }
         Ok(out)
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, ProtocolError> {
         let mut r = Reader::new(buf);
-        let rec = Self::decode_from(&mut r)?;
-        r.finish_lenient();
+        let mut rec = Self::decode_from(&mut r)?;
+        rec.live = Live::behind_record(r);
         Ok(rec)
     }
 
@@ -247,6 +256,7 @@ impl NotificationRecord {
             title,
             text,
             actions,
+            live: None,
         })
     }
 }
@@ -344,6 +354,7 @@ impl NotificationSnapshot {
         for rec in &self.records {
             rec.encode_into(&mut out)?;
         }
+        Live::encode_list(&self.records, &mut out)?;
         Ok(out)
     }
 
@@ -358,7 +369,7 @@ impl NotificationSnapshot {
         for _ in 0..n {
             records.push(NotificationRecord::decode_from(&mut r)?);
         }
-        r.finish_lenient();
+        Live::behind_list(r, &mut records);
         Ok(Self { listener_bound, records })
     }
 }
@@ -461,6 +472,7 @@ mod tests {
                 NotificationAction { index: 0, title: "Reply".into(), has_reply: true },
                 NotificationAction { index: 1, title: "Mark read".into(), has_reply: false },
             ],
+            live: None,
         }
     }
 

@@ -17,6 +17,7 @@ use crate::design::mac::{
 };
 use crate::design::widgets::set_accessible_label;
 use crate::features::app_windows::Orientation;
+use crate::features::phone_apps;
 use crate::ui::alerts::Link;
 use crate::ui::apps::catalog::{
     self, display_name, human_size, recently_updated, Catalog, JobState, Listing, SizesState, SortMode,
@@ -998,6 +999,13 @@ impl View {
         m.push(MenuItem::Separator);
         let pinned = self.cat.pinned().contains(&a.package);
         m.push(act(if pinned { "Unpin" } else { "Pin" }, ic::PIN, |v, a| v.cat.toggle_pin(&a.package)));
+        if self.cat.f.phone_apps.has(&a.package) {
+            m.push(act(phone_apps::REMOVE, ic::COMPUTER, |v, a| v.cat.f.phone_apps.remove(&a.package)));
+        } else if self.cat.f.phone_apps.phone_can() {
+            m.push(act(phone_apps::ADD, ic::COMPUTER, |v, a| v.cat.add_to_menu(&a.package, display_name(a))));
+        } else {
+            m.push(act(phone_apps::NEEDS_ANDROID, ic::COMPUTER, |v, _| v.cat.ctx.toast("App windows need Android 10 or later on the phone")));
+        }
         m.push(act("Details", ic::INFO, app_info::present));
         if shell::can_uninstall(&a.package, a.is_system) {
             m.push(MenuItem::Separator);

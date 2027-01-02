@@ -255,12 +255,64 @@ pub struct NotificationItem {
     pub text: String,
     pub otp: Option<String>,
     pub actions: Vec<NotificationActionItem>,
+    /// It runs on the phone: how far it is, or its clock.
+    pub live: Option<LiveItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LiveItemKind {
+    Other,
+    Progress,
+    Timer,
+    Stopwatch,
+    Navigation,
+    Workout,
+    Location,
+}
+
+/// How far something that runs on the phone is.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LiveItem {
+    pub kind: LiveItemKind,
+    /// 0 to 1000; `None` without a bar, or when it is only under way.
+    pub permille: Option<u16>,
+    /// It goes on, and the app does not say how far it is.
+    pub is_under_way: bool,
+    /// This computer's clock, Unix ms: when a stopwatch began, when a timer ends.
+    pub clock_at_ms: Option<i64>,
+    pub counts_down: bool,
+    /// The app's own few words, such as "300 m". Empty when the alert is hidden.
+    pub short: String,
+}
+
+impl LiveItem {
+    fn new(live: conduit_protocol::Live, now_ms: i64, redacted: bool) -> Self {
+        use conduit_protocol::{Live, LiveKind};
+        Self {
+            kind: match live.kind {
+                LiveKind::Other => LiveItemKind::Other,
+                LiveKind::Progress => LiveItemKind::Progress,
+                LiveKind::Timer => LiveItemKind::Timer,
+                LiveKind::Stopwatch => LiveItemKind::Stopwatch,
+                LiveKind::Navigation => LiveItemKind::Navigation,
+                LiveKind::Workout => LiveItemKind::Workout,
+                LiveKind::Location => LiveItemKind::Location,
+            },
+            permille: live.permille.filter(|p| *p != Live::UNDER_WAY),
+            is_under_way: live.permille == Some(Live::UNDER_WAY),
+            clock_at_ms: live.clock_ms.map(|ms| now_ms.saturating_add(ms)),
+            counts_down: live.counts_down,
+            short: if redacted { String::new() } else { live.short },
+        }
+    }
 }
 
 impl NotificationItem {
     fn from_record(r: NotificationRecord, hide_sensitive_apps: bool) -> Self {
         let p = notifications::present(&r, hide_sensitive_apps);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         Self {
+            live: r.live.clone().map(|l| LiveItem::new(l, now, p.redacted)),
             is_call: notifications::is_call(&r),
             key: r.key,
             package: r.package,
@@ -1146,6 +1198,7 @@ mod tests {
             is_silent: false,
             is_alerting: false,
             is_call: false,
+            live: None,
             title: "Bank".into(),
             text: "Your OTP is 7731".into(),
             actions: vec![],
@@ -1173,6 +1226,22 @@ mod tests {
         assert!(item.is_silent);
         assert!(!item.is_ongoing);
         assert!(!NotificationItem::from_record(record("android"), false).is_silent);
+    }
+
+    #[test]
+    fn a_running_one_gets_this_computers_clock_and_hides_its_words() {
+        let live = |short: &str, permille| conduit_protocol::Live {
+            kind: conduit_protocol::LiveKind::Timer,
+            permille,
+            clock_ms: Some(60_000),
+            counts_down: true,
+            short: short.into(),
+        };
+        let l = LiveItem::new(live("1 min", Some(conduit_protocol::Live::UNDER_WAY)), 1_000, false);
+        assert_eq!((l.clock_at_ms, l.permille, l.is_under_way, l.short.as_str()), (Some(61_000), None, true, "1 min"));
+        let hidden = NotificationRecord { live: Some(live("Gate 12", Some(5))), ..record("com.chase.bank") };
+        let l = NotificationItem::from_record(hidden, true).live.unwrap();
+        assert!(l.short.is_empty() && l.permille == Some(5));
     }
 
     #[test]

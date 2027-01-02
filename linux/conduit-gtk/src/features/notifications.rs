@@ -17,12 +17,13 @@ mod shelf;
 
 use crate::client::{error_text, HubEvent};
 use crate::features::clipboard::ClipboardSync;
+use crate::features::running::{self, Running};
 use crate::features::{policy, Observers};
 use crate::state::Changes;
 use crate::toasts::AlertLooks;
 use crate::ui::Ctx;
 use conduit_ffi::{
-    ConduitError, NotificationActionItem, NotificationEvent, NotificationItem,
+    ConduitError, LiveItem, LiveItemKind, NotificationActionItem, NotificationEvent, NotificationItem,
     NotificationStaleReason,
 };
 use gtk::{gdk, glib};
@@ -30,7 +31,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use shelf::AlertShelf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A dropped feed is shown as "not live" only after this long (macOS `NotificationFeedHealth`).
 pub const STALE_GRACE_MS: i64 = 5_000;
@@ -41,6 +42,8 @@ pub const MAX_HISTORY: usize = 100;
 /// Package names only: never notification content.
 pub const MUTED_KEY: &str = "muted_alert_apps";
 
+/// The pages hear of the steps of a download no more often than this.
+const STEPS: Duration = Duration::from_secs(1);
 /// As long as a new alert waits for its pictures. The phone usually answers in a tenth of it.
 const LOOKS_WAIT: Duration = Duration::from_millis(700);
 
@@ -216,8 +219,9 @@ pub fn otp_for(item: &NotificationItem) -> Option<String> {
         .or_else(|| conduit_ffi::extract_otp(item.title.clone(), item.text.clone()))
 }
 
+/// Ongoing, silent or running: listed apart from alerts, and never counted as unread.
 pub fn is_quiet(item: &NotificationItem) -> bool {
-    item.is_ongoing || item.is_silent
+    item.is_ongoing || item.is_silent || item.live.is_some()
 }
 
 /// The app's display name: its label, else the package.
@@ -330,6 +334,7 @@ pub fn sample_items(now_ms: i64) -> Vec<NotificationItem> {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted: false,
             title: title.into(),
@@ -405,7 +410,16 @@ pub fn sample_items(now_ms: i64) -> Vec<NotificationItem> {
         "Sample: 214 photos backed up.",
     );
     backup.is_silent = true;
-    vec![bank, chat, cal, team, wallet, music, backup]
+    let mut timer = item(8, "Clock", "com.example.clock", 2 * min, "Tea", "");
+    let live = |kind| LiveItem { kind, permille: None, is_under_way: false, clock_at_ms: None, counts_down: false, short: String::new() };
+    timer.live = Some(LiveItem { clock_at_ms: Some(now_ms + 245_000), counts_down: true, ..live(LiveItemKind::Timer) });
+    let mut download = item(9, "Files", "com.example.files", min, "holiday-pictures.zip", "132 MB of 410 MB");
+    download.live = Some(LiveItem { permille: Some(322), ..live(LiveItemKind::Progress) });
+    for (i, title) in [(&mut timer, "Pause"), (&mut download, "Cancel")] {
+        i.is_ongoing = true;
+        i.actions = vec![NotificationActionItem { index: 0, title: title.into(), has_reply: false }];
+    }
+    vec![bank, chat, cal, team, wallet, music, backup, timer, download]
 }
 
 pub struct NotificationStore {
@@ -427,6 +441,11 @@ pub struct NotificationStore {
     icon_queue: RefCell<HashSet<String>>,
     icon_timer: Cell<bool>,
     pub changed: Observers,
+    /// What runs on the phone right now, told at once: `changed` hears of its steps once a second.
+    running: RefCell<Vec<Running>>,
+    pub running_changed: Observers,
+    last_step: Cell<Option<Instant>>,
+    is_told_soon: Cell<bool>,
     /// An app icon arrived (pages repaint their avatars, no full re-render needed).
     pub icons_changed: Observers,
 }
@@ -448,6 +467,10 @@ impl NotificationStore {
             icon_queue: RefCell::new(HashSet::new()),
             icon_timer: Cell::new(false),
             changed: Observers::default(),
+            running: RefCell::default(),
+            running_changed: Observers::default(),
+            last_step: Cell::new(None),
+            is_told_soon: Cell::new(false),
             icons_changed: Observers::default(),
         });
         let weak = Rc::downgrade(&this);
@@ -460,7 +483,7 @@ impl NotificationStore {
                         this.mark_stale(Staleness::Disconnected);
                     }
                     this.listener_bound.set(None);
-                    this.changed.notify();
+                    this.tell();
                 }
                 HubEvent::PhoneChanged => this.forget_phone(),
                 _ => {}
@@ -502,12 +525,12 @@ impl NotificationStore {
                 if let Ok(list) = r {
                     if list.listener_bound {
                         this.shelf.borrow_mut().show_again(list.items, hiding);
-                        this.changed.notify();
+                        this.tell();
                     }
                 }
             },
         );
-        self.changed.notify();
+        self.tell();
     }
 
     /// Another phone is the active one: this phone's alerts are not that phone's.
@@ -523,11 +546,16 @@ impl NotificationStore {
             id.remove();
         }
         self.last_error.borrow_mut().take();
-        self.changed.notify();
+        self.tell();
     }
 
     fn handle(self: &Rc<Self>, e: &NotificationEvent) {
         match e {
+            NotificationEvent::Changed { item } if self.is_step(item) => {
+                self.upsert(item.clone());
+                self.tell_running();
+                return self.tell_soon();
+            }
             NotificationEvent::Toast { item } | NotificationEvent::Changed { item } => {
                 self.upsert(item.clone())
             }
@@ -560,7 +588,50 @@ impl NotificationStore {
                 NotificationStaleReason::SyncFailed => Staleness::SyncFailed,
             }),
         }
+        self.tell();
+    }
+
+    pub fn running(&self) -> Vec<Running> {
+        self.running.borrow().clone()
+    }
+
+    fn tell_running(&self) {
+        let now = running::list(self.shelf.borrow().active().values());
+        if *self.running.borrow() != now {
+            self.running.replace(now);
+            self.running_changed.notify();
+        }
+    }
+
+    fn tell(&self) {
+        self.tell_running();
         self.changed.notify();
+    }
+
+    /// Nobody's attention is asked for: a download at its next percent.
+    fn is_step(&self, item: &NotificationItem) -> bool {
+        is_quiet(item) && !item.is_call && self.shelf.borrow().active().get(&item.key).is_some_and(is_quiet)
+    }
+
+    /// A download changes its words four times a second; the pages draw themselves anew for it once a second.
+    fn tell_soon(self: &Rc<Self>) {
+        if self.is_told_soon.get() {
+            return;
+        }
+        let left = self.last_step.get().map_or(Duration::ZERO, |t| STEPS.saturating_sub(t.elapsed()));
+        if left.is_zero() {
+            self.last_step.set(Some(Instant::now()));
+            return self.changed.notify();
+        }
+        self.is_told_soon.set(true);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(left, move || {
+            if let Some(this) = weak.upgrade() {
+                this.is_told_soon.set(false);
+                this.last_step.set(Some(Instant::now()));
+                this.changed.notify();
+            }
+        });
     }
 
     /// Alerts removed this session, newest first (memory only).
@@ -571,7 +642,7 @@ impl NotificationStore {
     /// Forgets the session history.
     pub fn clear_history(&self) {
         self.shelf.borrow_mut().forget_earlier();
-        self.changed.notify();
+        self.tell();
     }
 
     /// Mutes or unmutes floating alerts from `package` (the list still shows them). Muting closes the
@@ -584,7 +655,7 @@ impl NotificationStore {
         }
         let package = package.to_owned();
         self.ctx.update_settings(move |s| write_muted(&mut s.extra, &package, muted));
-        self.changed.notify();
+        self.tell();
     }
 
     /// Package names whose banners are muted.
@@ -767,7 +838,7 @@ impl NotificationStore {
             move || {
                 if let Some(this) = weak.upgrade() {
                     this.grace_timer.borrow_mut().take();
-                    this.changed.notify();
+                    this.tell();
                 }
             },
         );
@@ -840,7 +911,7 @@ impl NotificationStore {
     fn fail(&self, what: &str, e: &ConduitError) -> String {
         let why = format!("{what}: {}", alert_error(e));
         *self.last_error.borrow_mut() = Some(why.clone());
-        self.changed.notify();
+        self.tell();
         why
     }
 
@@ -852,7 +923,7 @@ impl NotificationStore {
     fn answered(&self, key: &str) {
         self.shelf.borrow_mut().remove(key);
         self.ctx.toasts.retract(key);
-        self.changed.notify();
+        self.tell();
     }
 
     /// Runs the phone action `index` of `key`.
@@ -915,7 +986,7 @@ impl NotificationStore {
             self.ctx.toasts.retract(&key);
         }
         self.shelf.borrow_mut().drop_tests();
-        self.changed.notify();
+        self.tell();
         self.dismiss_all(self.keys(|i| !i.is_ongoing), NOT_CLEARED, done);
     }
 
@@ -937,7 +1008,7 @@ impl NotificationStore {
             if let Some((this, mut held)) = weak.upgrade().and_then(|t| t.held.take().map(|h| (Rc::clone(&t), h))) {
                 held.end();
                 this.shelf.borrow_mut().give_back(&held.keys);
-                this.changed.notify();
+                this.tell();
             }
         });
         let weak = Rc::downgrade(self);
@@ -950,7 +1021,7 @@ impl NotificationStore {
             }
         });
         self.held.replace(Some(Held { keys, timer: Some(timer), toast }));
-        self.changed.notify();
+        self.tell();
     }
 
     /// Tells the phone what was cleared. What it does not take is on the list again.
@@ -966,7 +1037,7 @@ impl NotificationStore {
         self.dismiss_all(keys.clone(), NOT_CLEARED, move |_| {
             if let Some(this) = weak.upgrade() {
                 this.shelf.borrow_mut().give_back(&keys);
-                this.changed.notify();
+                this.tell();
             }
         });
     }
@@ -1020,7 +1091,7 @@ impl NotificationStore {
                     Some(e) => Some(this.fail(what, &e)),
                     None => {
                         this.last_error.borrow_mut().take();
-                        this.changed.notify();
+                        this.tell();
                         None
                     }
                 });
@@ -1031,7 +1102,7 @@ impl NotificationStore {
     /// Clears the last action error (the page's banner close button).
     pub fn clear_error(&self) {
         if self.last_error.borrow_mut().take().is_some() {
-            self.changed.notify();
+            self.tell();
         }
     }
 
@@ -1054,6 +1125,7 @@ impl NotificationStore {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted: false,
             title,
@@ -1067,7 +1139,7 @@ impl NotificationStore {
         };
         self.upsert(item.clone());
         self.ctx.toasts.alert(&item);
-        self.changed.notify();
+        self.tell();
     }
 }
 
@@ -1084,6 +1156,7 @@ mod tests {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted,
             title: "Bank".into(),

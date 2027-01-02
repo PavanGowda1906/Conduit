@@ -52,6 +52,7 @@ use crate::design::tokens::space;
 use crate::design::widgets::pixel::{self, PageHead, PillButton, Role};
 use crate::design::widgets::{set_accessible_label, text};
 use crate::features::app_windows::Orientation;
+use crate::features::phone_apps;
 use crate::ui::alerts::{confirm, one_phone, Link, OfflineView};
 use crate::ui::phonefs::open_on;
 use crate::ui::Ctx;
@@ -823,6 +824,18 @@ impl Page {
         let b = menu_item("push_pin", if pinned { "Unpin" } else { "Pin to top" });
         let pk2 = pk.clone();
         add(&b, Box::new(move |p| p.cat.toggle_pin(&pk2)));
+        let entries = &self.cat.f.phone_apps;
+        let (pk2, lb2) = (pk.clone(), lb.clone());
+        if entries.has(package) {
+            let b = menu_item(sym::DESKTOP, phone_apps::REMOVE);
+            add(&b, Box::new(move |p| p.cat.f.phone_apps.remove(&pk2)));
+        } else {
+            let can = entries.phone_can();
+            let b = menu_item(sym::DESKTOP, if can { phone_apps::ADD } else { phone_apps::NEEDS_ANDROID });
+            b.set_tooltip_text(Some("In the app menu, its search and the dock, like any other program"));
+            b.set_sensitive(can);
+            add(&b, Box::new(move |p| p.cat.add_to_menu(&pk2, &lb2)));
+        }
         let b = menu_item(sym::INFO, "Details…");
         b.set_tooltip_text(Some("Version, storage, permissions, Force stop, Clear cache"));
         let pk2 = pk.clone();

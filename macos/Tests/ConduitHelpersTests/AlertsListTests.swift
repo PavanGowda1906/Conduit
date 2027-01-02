@@ -106,6 +106,7 @@ import Testing
         var key: String
         var postTimeMs: Int64 = 0
         var isOngoing = false
+        var isRunning = false
         var redacted = false
         var isTest = false
         var text = "content"
@@ -128,6 +129,7 @@ import Testing
         shelf.keep(Alert(key: "music", isOngoing: true), hiding: true)
         shelf.keep(Alert(key: "test", isTest: true), hiding: true)
         shelf.keep(Alert(key: "gone"), hiding: true)
+        shelf.keep(Alert(key: "download", isRunning: true), hiding: true)
         shelf.retire("music", nowMs: 1)
         shelf.sync([], hiding: true, nowMs: 2)
         #expect(shelf.active.isEmpty)

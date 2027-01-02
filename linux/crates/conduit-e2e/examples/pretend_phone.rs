@@ -3,7 +3,7 @@
 //!
 //! `pretend_phone CONFIG_DIR DATA_DIR ADDRESS` pairs that throwaway profile of the app with itself (`CONFIG_DIR` and
 //! `DATA_DIR` are the app's own folders in it), listens on `ADDRESS:27777` and takes orders on stdin:
-//! `notify ID TITLE|TEXT`, `battery PERCENT`, `ring`, `call`, `answered`, `hang-up`, `copy TEXT`, `plain-player`,
+//! `notify ID TITLE|TEXT`, `running ID TITLE|PERMILLE`, `ended ID`, `battery PERCENT`, `ring`, `call`, `answered`, `hang-up`, `copy TEXT`, `plain-player`,
 //! `slow MILLISECONDS`, `drop`, `gone SECONDS`, `forget` (the pairing), `calls`, `state`, `quit`.
 //! Everything it holds is made up here. It prints method names, counts and lengths.
 
@@ -11,7 +11,7 @@ use std::io::BufRead;
 use std::path::Path;
 use std::time::Duration;
 
-use conduit_e2e::{battery, call_notification, chat_notification, MockPhone, SECRET};
+use conduit_e2e::{battery, call_notification, chat_notification, running_notification, MockPhone, SECRET};
 use conduit_platform::secrets::{PairedDevice, SecretStore};
 use conduit_platform::settings::{PhoneEntry, Settings};
 use conduit_protocol::calls::{CallControls, CallRoute};
@@ -47,6 +47,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (title, text) = said.split_once('|').unwrap_or((said, ""));
                 p.post_notification(chat_notification(id.parse()?, title, text));
             }
+            // running ID TITLE|PERMILLE, or running ID TITLE|SECONDSs for a timer; ended ID
+            "running" => {
+                let (id, said) = rest.split_once(' ').ok_or("running ID TITLE|PERMILLE")?;
+                let (title, far) = said.split_once('|').ok_or("running ID TITLE|PERMILLE")?;
+                let ends = far.strip_suffix('s').map(str::parse::<i64>).transpose()?;
+                let permille = if ends.is_some() { None } else { Some(far.parse()?) };
+                p.post_notification(running_notification(id.parse()?, title, permille, ends.map(|s| s * 1000)));
+            }
+            "ended" => p.take_back_notification(&running_notification(rest.parse()?, "", None, None)),
             // Whoever REST names rings: the alert of the phone's own call app says so.
             "caller" => p.post_notification(call_notification(rest)),
             "battery" => p.push_battery(battery(rest.parse()?, false)),

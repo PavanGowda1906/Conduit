@@ -55,7 +55,7 @@ pub use handoff::{
     MAX_PREVIEW_JPEG_BYTES, PREVIEW_MAX_EDGE,
 };
 pub use notif::{
-    NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
+    Live, LiveKind, NotificationAction, NotificationPushEvent, NotificationRecord, NotificationRef,
     NotificationSnapshot, PermissionsState,
 };
 pub use pairing::{

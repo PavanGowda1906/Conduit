@@ -49,6 +49,12 @@ struct HomeView: View {
                     }
                 }
 
+                if page == .connected {
+                    RunningSection(list: env.notifications.running, icons: env.appCatalog.icons,
+                                   press: { item, index in Task { _ = await env.notifications.toastInvoke(key: item.key, index: index) } },
+                                   open: { env.notifications.openOnPhone($0) })
+                }
+
                 switch page {
                 case .loading: EmptyView()
                 case .guide: FirstStepsView(guide: env.firstSteps, autoConnect: env.autoConnect)
@@ -732,7 +738,7 @@ private struct HomeCard<Control: View>: View {
 }
 
 /// A small round icon button on a card: a word would leave no room for the card's own text.
-private struct HomeIconButton: View {
+struct HomeIconButton: View {
     @Environment(\.pixelPalette) private var palette
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false

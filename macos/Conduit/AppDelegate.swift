@@ -170,12 +170,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         environment.whatsNew.launched()
-        environment.appOpened()
+        // A click on a phone app in the Dock started Conduit: that app is wanted, not the Mirror.
+        if handedOver.isEmpty { environment.appOpened() }
         Dialogs.workspace = { [weak self] in self?.workspaceController.window }
         PixelFonts.registerIfNeeded()
         setupMainMenu()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 
+        menuExtras.openHome = { [weak self] in
+            self?.environment.commands.show(.home)
+            self?.openWorkspace()
+        }
         let menu = statusMenu(StatusMenu.main)
         menu.delegate = self
         statusItems[.options]?.submenu = statusMenu(StatusMenu.submenu)
@@ -458,6 +463,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         pcMode.recoverIfNeeded()
         phoneActions.mirrorPanel.recoverIfNeeded()
         phoneActions.doubleTap.recoverIfNeeded()
+        preparePhoneApps()
+    }
+
+    // MARK: Phone apps in the Dock
+
+    /// What was clicked before Conduit was ready.
+    private var handedOver: [URL] = []
+    private var isReady = false
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if isReady { environment.phoneApps.open(urls) } else { handedOver += urls }
+    }
+
+    private func preparePhoneApps() {
+        let apps = environment.phoneApps
+        apps.onChange = { [weak self] in self?.storeDidChange() }
+        apps.surroundings = .init(
+            isPaired: { [weak self] in
+                guard let pairing = self?.pairing, pairing.isMetadataLoaded else { return nil }
+                return pairing.isPaired
+            },
+            connect: { [weak self] in
+                guard let self else { return false }
+                if self.model.state == .disconnected { self.model.connect() }
+                return self.model.state == .active
+            },
+            hasNoWay: { [weak self] in
+                guard let self else { return true }
+                return !self.model.usbAdbAttached && !self.wirelessScrcpy.isEnabled
+            },
+            label: { [weak self] package in
+                self?.appCatalog.apps.first { $0.package == package }.map(\.label).flatMap { $0.isEmpty ? nil : $0 }
+            },
+            icon: { [weak self] package in
+                if let known = self?.appCatalog.icon(of: package) { return known }
+                return await self?.appCatalog.fetchIcon(of: package)
+            },
+            knownIcon: { [weak self] in self?.appCatalog.icon(of: $0) },
+            isOnPhone: { [weak self] in await self?.appCatalog.lists($0, device: self?.model.deviceModel) },
+            say: { [weak self] in self?.phoneActions.toast.show(icon: $0, title: $1, detail: $2, seconds: $3) })
+        scrcpy.windowIcon = { [weak apps] in await apps?.windowIcon($0) }
+        apps.refresh()
+        isReady = true
+        if !handedOver.isEmpty { apps.open(handedOver) }
+        handedOver = []
     }
 
     /// What is kept for one phone goes with it. Says nothing new most of the time.
@@ -727,6 +777,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         statusMenuLiveCancellables = [
             model.latency.objectWillChange.sink { [weak self] _ in self?.refreshWhileMenuOpenSoon() },
             telemetry.batteryModel.objectWillChange.sink { [weak self] _ in self?.refreshWhileMenuOpenSoon() },
+            notifications.running.objectWillChange.sink { [weak self] _ in self?.refreshWhileMenuOpenSoon() },
+            // `.common`: the menu holds the run loop in its own mode.
+            Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+                if self?.menuExtras.hasClock == true { self?.refreshWhileMenuOpenSoon() }
+            },
         ]
     }
 

@@ -18,7 +18,7 @@
 //!   session is unprimed again and the next snapshot re-syncs silently (apart from the rule above).
 //! * Once primed, an `Added` or `Updated` event toasts when its key is unknown (`Added` only), its
 //!   content fingerprint changed, or the phone flagged it alerting and its post time is newer than
-//!   the tracked one (an identical re-post). Ongoing, media and silent rows never toast. An
+//!   the tracked one (an identical re-post). Ongoing, media, silent and running rows never toast. An
 //!   `Updated` for an unknown key (e.g. evicted) is recorded silently, so eviction can never
 //!   re-toast an active alert.
 //! * Retention is a bounded LRU: every sighting refreshes recency and the least recently seen
@@ -61,9 +61,10 @@ fn fingerprint(r: &NotificationRecord) -> u64 {
 }
 
 /// Rows that never raise a floating alert. MediaStyle transport rows are covered by `MediaState`
-/// (Now Playing), and rows the phone files as silent never alert there either.
+/// (Now Playing), and rows the phone files as silent never alert there either. One that tells how far it is
+/// changes its words with every step; it may alert once it is done.
 fn never_toasts(r: &NotificationRecord) -> bool {
-    r.is_ongoing || r.is_media || r.is_silent
+    r.is_ongoing || r.is_media || r.is_silent || r.live.is_some()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -280,6 +281,7 @@ mod tests {
             is_silent: false,
             is_alerting: false,
             is_call: false,
+            live: None,
             title: "t".into(),
             text: text.into(),
             actions: vec![],
@@ -311,6 +313,28 @@ mod tests {
         let mut t = NotificationTracker::default();
         assert_eq!(t.apply_snapshot(&snap(true, records)), SnapshotOutcome::Primed);
         t
+    }
+
+    #[test]
+    fn a_download_alerts_when_it_is_done_and_not_at_every_step() {
+        let mut t = primed(vec![]);
+        let mut dl = rec("com.example.browser", 3, None, "0 %");
+        let bar = |permille| Some(conduit_protocol::Live {
+            kind: conduit_protocol::LiveKind::Progress,
+            permille: Some(permille),
+            clock_ms: None,
+            counts_down: false,
+            short: String::new(),
+        });
+        dl.live = bar(0);
+        assert_eq!(t.apply_event(&added(&dl)), Decision::Silent);
+        for step in 1..5 {
+            (dl.live, dl.text, dl.is_alerting) = (bar(step * 200), format!("{} %", step * 20), true);
+            dl.post_time_ms += 1;
+            assert_eq!(t.apply_event(&updated(&dl)), Decision::Silent);
+        }
+        (dl.live, dl.text) = (None, "Download complete".into());
+        assert_eq!(t.apply_event(&updated(&dl)), Decision::Toast);
     }
 
     #[test]

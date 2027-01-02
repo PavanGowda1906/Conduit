@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The same alert without its content, as the core gives it for a hidden app.
 fn covered(item: &NotificationItem) -> NotificationItem {
-    NotificationItem { redacted: true, title: String::new(), text: String::new(), otp: None, ..item.clone() }
+    let live = item.live.clone().map(|l| conduit_ffi::LiveItem { short: String::new(), ..l });
+    NotificationItem { redacted: true, title: String::new(), text: String::new(), otp: None, live, ..item.clone() }
 }
 
 #[derive(Default)]
@@ -65,11 +66,11 @@ impl AlertShelf {
         keys.iter().filter(|k| self.held.contains_key(*k)).cloned().collect()
     }
 
-    /// It left the phone. Ongoing rows and test alerts are not worth keeping.
+    /// It left the phone. Ongoing rows, what ran and test alerts are not worth keeping.
     pub fn retire(&mut self, key: &str, now_ms: i64) {
         let Some(item) = self.active.remove(key).or_else(|| self.held.remove(key)) else { return };
         let checked = !self.unchecked.remove(key);
-        if item.is_ongoing || is_local_key(key) {
+        if item.is_ongoing || item.live.is_some() || is_local_key(key) {
             return;
         }
         self.earlier.retain(|e| e.item.key != key);
@@ -152,6 +153,7 @@ mod tests {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted: false,
             title: "Title".into(),

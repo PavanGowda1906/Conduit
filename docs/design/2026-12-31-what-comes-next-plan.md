@@ -32,8 +32,8 @@ Link: **any** works over Conduit's own encrypted connection · **adb** needs the
 
 | | Feature | Size, link | Next step |
 |---|---|---|---|
-| 1 | **Phone apps in the Dock and the app menu**: WhatsApp starts like a program of the computer | S, adb | One small app bundle for each pinned app on the Mac, a `.desktop` file on Linux; both only tell Conduit what to open. Try first whether macOS starts a bundle that Conduit made itself without a warning |
-| 2 | **What's running on the phone**: timers, deliveries, downloads, navigation as one live line | S, any | Running alerts arrive already and are marked "Ongoing"; how far they are is not sent yet, a small addition to the protocol. Then one line each on Home and in the menu bar. OriginOS keeps some for its island (HANDOFF 10.7u) |
+| 1 | **Phone apps in the Dock and the app menu**: WhatsApp starts like a program of the computer | S, adb | One small app bundle for each pinned app on the Mac, a `.desktop` file on Linux; both only tell Conduit what to open. Try first whether macOS starts a bundle that Conduit made itself without a warning. **Built on 2026-12-31** (HANDOFF 10.7zc), to be tried |
+| 2 | **What's running on the phone**: timers, deliveries, downloads, navigation as one live line | S, any | Running alerts arrive already and are marked "Ongoing"; how far they are is not sent yet, a small addition to the protocol. Then one line each on Home and in the menu bar. OriginOS keeps some for its island (HANDOFF 10.7u). **Built on 2027-01-01** (HANDOFF 10.7zd), to be tried. Simulated Android 9 to 17: my own test alerts (bar, clocks, directions, no pop-up while it runs, one when done) on all nine. Android's own timer, with Pause and Resume from the computer, on 9 and 11 to 17; on the simulated 10 its clock app posts no alert, as the system refuses it ("No Channel found"). A real download on 9, 13 and 16 |
 | 3 | **Light and dark together** | S, adb | Seen on 9 and 11 to 17. Off until switched on, and the phone gets its old setting back |
 | 4 | **Pause apps**, from Android 15 also "no internet for this app" | S, adb | Seen on 10 to 17. Must never leave an app paused by accident: a list of what is paused, "wake all", and a time that ends by itself |
 | 5 | **Save everything**, then **Moving to a new phone** | L, adb | Begin with what adb gives without tricks: photos, files, install files, list of apps. Say plainly what can't come along (most apps' own data) |
@@ -72,7 +72,7 @@ Taken from Apple's own list (support.apple.com/108046 and apple.com/macos/contin
 | **iPhone calls on the Mac** | have | Answer, end, mute, hold, keypad, record, talk through the computer, call a number or somebody by name. Open: a call history (S, any) |
 | **Text Message Forwarding** | partly | Answering an alert works. Reading older texts and starting a chat: approved, section 1 C. Until then: "Messages" as an app window |
 | **Handoff** | have | Links and files go both ways. **Continue here** (section 5) goes further than Apple: it needs no help from the app |
-| **Notifications and Live Activities** | partly | Alerts are there. **What's running on the phone** is missing: S, any, idea |
+| **Notifications and Live Activities** | yes | Alerts, and what's running on the phone (built on 2027-01-01, to be tried) |
 | **Continuity Camera: webcam** | Linux only | Mac: blocked, see above. Until then OBS can pass on Conduit's camera window |
 | **Continuity Camera: photo or scan** | missing | macOS lets an app offer services in other apps' menus. Take the picture on the phone, straighten the page on the Mac with Apple's own tools, hand it back as picture or PDF. M, any, allowed. Linux: into the clipboard and Files |
 | **Continuity Sketch and Markup** | missing | After the scan: draw or sign on the phone, the result lands in the document. M, any, idea |

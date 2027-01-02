@@ -83,4 +83,13 @@ import Testing
         all = all.setting([], for: "one")
         #expect(all.phones == ["two": ["com.c.d"]])
     }
+
+    @Test("apps among the Mac's own: gone from every phone's list at once, and all of them together")
+    func withoutAndAll() {
+        let lists = PackagesByPhone(["one": ["com.a", "com.b"], "two": ["com.b"]])
+        #expect(lists.all == ["com.a", "com.b"])
+        #expect(lists.without(["com.b"]) == PackagesByPhone(["one": ["com.a"]]))
+        #expect(lists.without([]) == lists)
+        #expect(lists.keeping(["two"]).all == ["com.b"])
+    }
 }

@@ -56,6 +56,9 @@ final class AppWindowController {
     /// this phone.
     var onWouldStartOver: ((_ serial: String, _ always: Bool) -> Void)?
 
+    /// It did not open, or closed because of an error.
+    var onProblem: ((_ package: String, _ message: String) -> Void)?
+
     private let scrcpy: ScrcpySessionManager
     /// Packages between the click and the launch. A second click must not start a second open:
     /// its `stopAndWait` would cancel the first one's launch in flight.
@@ -92,11 +95,11 @@ final class AppWindowController {
     /// `continuing`: it runs on the phone already and moves into the window, once that is there.
     func open(package: String, label: String, landscape: Bool = false, continuing app: ContinueHere.App? = nil) {
         guard AndroidName.isValidPackage(package) else {
-            report("\(label) can't be opened in a window (invalid app identifier)")
+            report("\(label) can't be opened in a window (invalid app identifier)", package)
             return
         }
         guard let serial = AdbTarget.shared.streamingSerial else {
-            report("Plug in the cable, or turn on Screen over Wi-Fi in Settings")
+            report("Plug in the cable, or turn on Screen over Wi-Fi in Settings", package)
             return
         }
         let key = ScrcpySessionKey.app(package)
@@ -137,7 +140,7 @@ final class AppWindowController {
             } catch {
                 self.sessions[package] = nil
                 if app != nil { self.onContinued?(label, .stayed) }
-                self.report("\(label) could not open: \(error.localizedDescription)")
+                self.report("\(label) could not open: \(error.localizedDescription)", package)
                 return
             }
             if !self.scrcpy.isRunning(key), self.sessions[package]?.displayId == nil {
@@ -146,6 +149,8 @@ final class AppWindowController {
             }
         }
     }
+
+    func bringToFront(_ package: String) { scrcpy.bringToFront(.app(package)) }
 
     func stop(package: String) {
         if let clicked = openClickedAt[package], Date().timeIntervalSince(clicked) < NSEvent.doubleClickInterval { return }
@@ -168,7 +173,7 @@ final class AppWindowController {
         let label = session?.label ?? package
         if let session, session.continued != nil, !session.hasArrived { onContinued?(label, .stayed) }
         if status != 0 {
-            lastError = "\(label) closed: \(message.map(Self.withoutLogLevel) ?? "scrcpy exited with status \(status)")"
+            return report("\(label) closed: \(message.map(Self.withoutLogLevel) ?? "scrcpy exited with status \(status)")", package)
         }
         onChange?()
     }
@@ -262,7 +267,7 @@ final class AppWindowController {
             guard let component = LauncherComponent.parse(resolveActivityOutput: found, package: app.package) else { return }
             _ = try await PhoneShell.run(serial: serial, PhoneShellCommand.focusLauncher(component: component, display: display))
         } catch {
-            report("\(session.label) could not start again: \(error.localizedDescription)")
+            report("\(session.label) could not start again: \(error.localizedDescription)", app.package)
         }
     }
 
@@ -296,8 +301,9 @@ final class AppWindowController {
         }
     }
 
-    private func report(_ message: String) {
+    private func report(_ message: String, _ package: String) {
         lastError = message
+        onProblem?(package, message)
         onChange?()
     }
 }

@@ -11,6 +11,7 @@
 
 pub mod face;
 mod layout;
+mod running;
 mod tiles;
 
 use crate::client::error_text;
@@ -363,6 +364,7 @@ struct Home {
     /// Stands in the dashboard's place until a phone is paired.
     guide: gtk::Widget,
     away: Away,
+    running: Rc<running::RunningSection>,
     /// The card after a pairing.
     setup: gtk::Box,
     shown_face: Cell<Option<Face>>,
@@ -601,6 +603,9 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let setup_room = vbox(0);
     setup_room.append(&setup);
     body.append(&setup_room);
+    let running = running::RunningSection::new(ctx, &f);
+    running.root.set_margin_top(gap);
+    body.append(&running.root);
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
     scroll.set_vexpand(true);
@@ -648,6 +653,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         place,
         guide,
         away,
+        running,
         setup: setup_room,
         shown_face: Cell::new(None),
         lost: Cell::new(None),
@@ -940,11 +946,19 @@ impl Home {
                 h.schedule();
             }
         });
+        // Each step of it at once, and only its own line.
+        let weak = Rc::downgrade(self);
+        self.f.notifications.running_changed.add(move || {
+            if let Some(h) = weak.upgrade().filter(|h| h.shown_face.get() == Some(Face::Connected) && h.live()) {
+                h.render_running();
+            }
+        });
         // An app icon arrived: the rows are rebuilt with it.
         let weak = Rc::downgrade(self);
         self.f.notifications.icons_changed.add(move || {
             if let Some(h) = weak.upgrade() {
                 h.shown_alerts.replace(None);
+                h.running.forget_rows();
                 h.schedule();
             }
         });
@@ -1195,6 +1209,7 @@ impl Home {
                 self.render_away();
             }
             Face::Connected if self.live() => {
+                self.render_running();
                 self.media.render();
                 self.render_controls();
                 self.render_cards();
@@ -1205,6 +1220,7 @@ impl Home {
         }
         self.render_notices();
         self.place.arrange();
+        self.running.set_narrow(self.place.size().2 == 2);
         self.syncing.set(false);
         if self.live() && policy::now_ms() - self.storage_at.get() >= 60_000 {
             self.load_storage(false);
@@ -1212,6 +1228,9 @@ impl Home {
     }
 
     fn show_face(&self, face: Face) {
+        if face != Face::Connected {
+            self.running.show(&[]);
+        }
         let was = self.shown_face.replace(Some(face));
         if was == Some(face) {
             return;
@@ -1448,6 +1467,14 @@ impl Home {
             return policy::split_sections(items, notifications::is_quiet, |i| i.post_time_ms, |i| i.key.clone()).0;
         }
         a
+    }
+
+    fn render_running(&self) {
+        let mut all = self.f.notifications.running();
+        if self.demo && all.is_empty() {
+            all = features::running::list(notifications::sample_items(policy::now_ms()).iter());
+        }
+        self.running.show(&all);
     }
 
     fn render_alerts(self: &Rc<Self>) {
@@ -2026,6 +2053,7 @@ mod tests {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted: false,
             title: "Bank".into(),

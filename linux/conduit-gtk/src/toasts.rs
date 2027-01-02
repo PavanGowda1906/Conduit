@@ -1538,6 +1538,7 @@ mod tests {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted: false,
             title: "Ana".into(),

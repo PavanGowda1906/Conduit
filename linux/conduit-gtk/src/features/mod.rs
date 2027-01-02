@@ -21,10 +21,12 @@ pub mod mount;
 pub mod notifications;
 pub mod open_at_login;
 pub(crate) mod patience;
+pub mod phone_apps;
 pub mod phone_sound;
 pub mod player;
 pub mod policy;
 pub mod remote_pc;
+pub mod running;
 pub mod surfaces;
 pub mod transfers;
 
@@ -40,6 +42,7 @@ pub struct Features {
     pub handoff: Rc<handoff::Handoff>,
     pub mount: Rc<mount::MountManager>,
     pub app_windows: Rc<app_windows::AppWindows>,
+    pub phone_apps: Rc<phone_apps::PhoneAppEntries>,
     // Home places its indicator (`calls::CallAwareness::indicator`).
     pub calls: Rc<calls::CallAwareness>,
     // Remote PC (phone controls this computer): Settings row `remote_pc::remote_pc_row`,
@@ -68,6 +71,7 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
     let handoff = handoff::Handoff::start(ctx, Rc::clone(&clipboard));
     let mount = mount::MountManager::start(ctx);
     let app_windows = app_windows::AppWindows::new(ctx);
+    let phone_apps = phone_apps::PhoneAppEntries::start(ctx);
     let calls = calls::CallAwareness::start(ctx, &notifications);
     let remote_pc = remote_pc::RemotePc::start(ctx);
     let player = player::PhonePlayer::start(ctx);
@@ -82,6 +86,7 @@ pub fn start(ctx: &Ctx) -> Rc<Features> {
         handoff,
         mount,
         app_windows,
+        phone_apps,
         calls,
         remote_pc,
         player,

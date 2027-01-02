@@ -153,6 +153,8 @@ public protocol ListedAlert {
     var key: String { get }
     var postTimeMs: Int64 { get }
     var isOngoing: Bool { get }
+    /// A download, a timer: nothing to look back at once it has ended.
+    var isRunning: Bool { get }
     /// Its content is kept off this Mac.
     var redacted: Bool { get }
     /// Made here to show how alerts look; the phone does not know it.
@@ -202,7 +204,7 @@ public struct AlertShelf<Item: ListedAlert> {
         clearing.remove(key)
         guard let item = active.removeValue(forKey: key) else { return }
         let isChecked = unchecked.remove(key) == nil
-        guard !item.isOngoing, !item.isTest else { return }
+        guard !item.isOngoing, !item.isRunning, !item.isTest else { return }
         earlier.remember(item, key: key, removedMs: nowMs, isChecked: isChecked)
     }
 

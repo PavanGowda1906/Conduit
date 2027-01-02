@@ -541,6 +541,9 @@ final class ScrcpySessionManager {
         return true
     }
 
+    /// A folder with the icon of that app's window (`PhoneAppLaunchers`).
+    var windowIcon: ((_ package: String) async -> URL?)?
+
     /// How a stream started now would reach the phone.
     var routeNow: ScrcpyRouteTuning.Route { route(for: AdbTarget.shared.streamingSerial) }
 
@@ -602,6 +605,8 @@ final class ScrcpySessionManager {
         while ProcessInfo.processInfo.systemUptime < turn, launching[key] == false {
             try? await Task.sleep(for: .milliseconds(50))
         }
+        var icon: URL?
+        if case .app(let package) = key { icon = await windowIcon?(package) }
         // Stopped before it began.
         if launching[key] == true {
             launching[key] = nil
@@ -610,6 +615,7 @@ final class ScrcpySessionManager {
             return
         }
         var env = Self.environment(adbPath: adbPath, serverPath: scrcpyServerPath)
+        if let icon { env["SCRCPY_ICON_DIR"] = icon.path }
         if key == .screen, overBridge, reportsPictureDelay, wantsPictureDelay() { env[ScrcpyNotice.pictureDelayVariable] = "1" }
         // Always, so that it can be switched on later. Game Mode has a mouse of its own.
         var mouse: (gate: String, serial: String)?

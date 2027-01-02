@@ -494,6 +494,15 @@ impl Catalog {
         self.f.app_windows.open_window(package, label, orientation);
     }
 
+    /// The app among this computer's own.
+    pub(crate) fn add_to_menu(self: &Rc<Self>, package: &str, label: &str) {
+        if self.demo {
+            return self.ctx.toast("Sample app: nothing to add");
+        }
+        let png = self.icon(package).map(|t| t.save_to_png_bytes().to_vec());
+        self.f.phone_apps.add(package, label, png);
+    }
+
     pub(crate) fn open_on_phone(self: &Rc<Self>, package: &str) {
         if self.demo {
             return self.ctx.toast("Sample app: nothing to open");
@@ -951,6 +960,9 @@ impl Catalog {
                         if bound.is_current() && p.pinned().contains(&pkg) {
                             p.toggle_pin(&pkg);
                         }
+                        if bound.is_current() && p.f.phone_apps.has(&pkg) {
+                            p.f.phone_apps.remove(&pkg);
+                        }
                         p.refresh();
                     }
                     Err(why) => p.end_job(gen, false, &format!("Couldn't uninstall {name}"), &why),
@@ -1307,12 +1319,16 @@ pub(crate) fn recently_updated(apps: &[AppInfo], n: usize) -> Vec<AppInfo> {
     v.into_iter().cloned().collect()
 }
 
-/// Valid package names from the settings value (unknown shapes read as no pins).
 pub(crate) fn parse_pins(v: Option<&serde_json::Value>) -> Vec<String> {
+    parse_list(v, MAX_PINNED)
+}
+
+/// Valid package names from a settings value, each once (unknown shapes read as none).
+pub(crate) fn parse_list(v: Option<&serde_json::Value>, max: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Some(serde_json::Value::Array(items)) = v {
         for s in items.iter().filter_map(|i| i.as_str()) {
-            if conduit_scrcpy::names::is_valid_package(s) && !out.iter().any(|o| o == s) && out.len() < MAX_PINNED {
+            if conduit_scrcpy::names::is_valid_package(s) && !out.iter().any(|o| o == s) && out.len() < max {
                 out.push(s.to_owned());
             }
         }

@@ -163,6 +163,7 @@ struct AppsView: View {
                 appliedQuery = searchText
             }
             if env.commands.takePendingFocusSearch(in: .workspace) { focusSearchSoon() }
+            env.phoneApps.refresh()
             if (env.appCatalog.apps.isEmpty || !env.appCatalog.includesSystemApps), env.tunnel.state == .active,
                !env.appCatalog.isLoading {
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)
@@ -553,6 +554,7 @@ struct AppsView: View {
                 ? Label("Unpin", systemImage: "pin.slash") : Label("Pin to top", systemImage: "pin")
         }
         .disabled(!validPkg)
+        macAppActions(app)
         Divider()
         Button { details = AppDetailsTarget(app: app, peer: env.pairing.pairedPeerId) } label: {
             Label("Details…", systemImage: "list.bullet.rectangle")
@@ -565,6 +567,23 @@ struct AppsView: View {
             Label(uninstallTitle(app), systemImage: "trash")
         }
         .disabled(busy || !PhoneAppCommands.canUninstall(package: app.package, isSystem: app.isSystem))
+    }
+
+    /// The phone app among this Mac's own apps.
+    @ViewBuilder
+    private func macAppActions(_ app: AppInfo) -> some View {
+        if env.phoneApps.isOnMac(app.package) {
+            Button { env.phoneApps.showInFinder(package: app.package) } label: { Label("Show in Finder, to drag to the Dock", systemImage: "dock.rectangle") }
+            Button {
+                env.phoneApps.remove(package: app.package)
+                actionNotice = "\(app.label) is no longer one of this Mac's apps. It stays on the phone."
+            } label: { Label("Remove from this Mac's apps", systemImage: "minus.circle") }
+        } else if let sdk = env.tunnel.phoneSdk, sdk < ScrcpyNeeds.ownDisplay {
+            Button {} label: { Label("Add to this Mac's apps (needs Android 10)", systemImage: "dock.rectangle") }.disabled(true)
+        } else {
+            Button { addToMac(app) } label: { Label("Add to this Mac's apps", systemImage: "dock.rectangle") }
+                .disabled(!AndroidName.isValidPackage(app.package) || !env.scrcpy.isAvailable || env.phoneApps.busy.contains(app.package))
+        }
     }
 
     private func uninstallTitle(_ app: AppInfo) -> String {
@@ -609,6 +628,18 @@ struct AppsView: View {
 
     private func togglePin(_ app: AppInfo) {
         if !env.appLibrary.togglePin(app.package) { actionNotice = Self.pinsAreFull }
+    }
+
+    private func addToMac(_ app: AppInfo) {
+        actionError = nil
+        Task {
+            if let problem = await env.phoneApps.add(package: app.package, label: app.label) {
+                actionError = problem
+            } else {
+                actionNotice = "\(app.label) is now one of this Mac's apps. Find it with Spotlight, or drag it from Finder to the Dock."
+                env.phoneApps.showInFinder(package: app.package)
+            }
+        }
     }
 
     private func openInWindow(_ app: AppInfo, landscape: Bool = false) {
@@ -657,6 +688,7 @@ struct AppsView: View {
                 actionNotice = "Uninstalled \(app.label)."
                 if env.pairing.pairedPeerId == peer, env.appLibrary.isPinned(pkg) { env.appLibrary.togglePin(pkg) }
                 if env.appWindows.isOpen(pkg) { env.appWindows.stop(package: pkg) }
+                if env.pairing.pairedPeerId == peer, env.phoneApps.isOnMac(pkg) { env.phoneApps.remove(package: pkg) }
                 env.appCatalog.refresh(device: env.tunnel.deviceModel)
             } catch {
                 actionNotice = nil

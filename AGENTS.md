@@ -81,9 +81,9 @@ Run all four before reporting a code change as complete (counts verified 2026-12
 
 | Gate | Command | Expected |
 |---|---|---|
-| Rust | `cargo test --workspace` | 542 passed |
-| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 701 debug unit tests (`testDebugUnitTest`) |
-| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1169 passed (1075 Swift Testing + 94 XCTest) |
+| Rust | `cargo test --workspace` | 548 passed |
+| Android | `. scripts/android-env.sh && (cd android && ./gradlew test)` | 710 debug unit tests (`testDebugUnitTest`) |
+| Swift | `bash scripts/build-rust-ffi.sh --dev && swift test --package-path macos` | 1190 passed (1096 Swift Testing + 94 XCTest) |
 | Xcode | `(cd macos && xcodegen generate) && xcodebuild -project macos/Conduit.xcodeproj -scheme Conduit -configuration Debug build CODE_SIGNING_ALLOWED=NO` | BUILD SUCCEEDED |
 
 Run the app with `bash scripts/run-macos.sh [--release]` (signs the bundle so Local Network privacy allows LAN).

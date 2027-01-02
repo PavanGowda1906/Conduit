@@ -102,6 +102,7 @@ public enum AppListOrder {
 public enum PackageList {
     public static let maxPinned = 8
     public static let maxRecent = 12
+    public static let maxOnMac = 200
 
     /// Valid names, each once, at most `max`.
     public static func clean(_ packages: [String], max: Int) -> [String] {
@@ -141,6 +142,16 @@ public struct PackagesByPhone: Equatable, Sendable {
     }
 
     public func packages(for peer: String?) -> [String] { peer.flatMap { phones[$0] } ?? [] }
+
+    public var all: Set<String> { Set(phones.values.joined()) }
+
+    /// Without these, on every phone.
+    public func without(_ gone: Set<String>) -> PackagesByPhone {
+        PackagesByPhone(phones.compactMapValues { list in
+            let left = list.filter { !gone.contains($0) }
+            return left.isEmpty ? nil : left
+        })
+    }
 
     public func setting(_ packages: [String], for peer: String) -> PackagesByPhone {
         var next = phones

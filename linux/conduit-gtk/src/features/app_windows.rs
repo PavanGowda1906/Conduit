@@ -226,6 +226,11 @@ impl AppWindows {
             .unwrap_or(0)
     }
 
+    /// None is open or opening.
+    pub fn is_idle(&self) -> bool {
+        self.launching.borrow().is_empty() && self.open_count() == 0
+    }
+
     /// Whether PC Mode's desktop is up, so apps can be opened in it.
     pub fn pc_mode_running(&self) -> bool {
         crate::scrcpy_ui::existing()
@@ -357,7 +362,7 @@ impl AppWindows {
         let address = self.addresses.borrow().get(package).cloned();
         let hypr = self.hypr.borrow().clone();
         let (Some(address), Some(hypr)) = (address, hypr) else {
-            return self.ctx.toast("That app's window is already open");
+            return self.ctx.toasts.tell("That app's window is already open");
         };
         let ctx = self.ctx.clone();
         self.ctx.hub.spawn(
@@ -396,7 +401,7 @@ impl AppWindows {
     pub fn ended(&self, package: &str, code: Option<i32>, summary: Option<&str>) {
         let stayed = self.left(package);
         if let Some(line) = closed_line(&self.label(package), code, summary) {
-            self.ctx.toast(&line);
+            self.ctx.toasts.tell(&line);
         } else if let Some(line) = stayed {
             self.ctx.toasts.tell(&line);
         }

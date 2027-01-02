@@ -69,6 +69,7 @@ fn rec(id: i32, text: &str) -> NotificationRecord {
         is_silent: false,
         is_alerting: false,
         is_call: false,
+        live: None,
         title: "Ana".into(),
         text: text.into(),
         actions: vec![],

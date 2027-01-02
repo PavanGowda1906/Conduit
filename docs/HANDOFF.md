@@ -2148,6 +2148,41 @@ The user's wish: "no one remembers the whole number". "Call a number" on the Mac
 - **The finished app** (Release, the user's own music, Home open, Mirror running): 3.6 to 4.2 % of a core, against 40 to 50 % before (the first version: 5.0 to 5.6 %). 2 to 3 % without music. The user finds the line good.
 - **Not looked into:** the window server stayed at about 50 % of a core with and without music (Mirror open, two screens), and the same line on Linux and in the phone app.
 
+### 10.7zc Phone apps in the Dock and the app menu (2026-12-31, first of the approved features; not tried by the user yet)
+
+- **Mac:** Apps page, an app's menu, "Add to this Mac's apps" makes a small app in `~/Applications/Phone Apps` (`PhoneAppBundle`, `PhoneAppIconTile`, `PhoneAppLaunchers`). Spotlight finds it; the user drags it to the Dock.
+  Conduit never changes the Dock's settings. The app is a shell script that hands Conduit a file of its own bundle with `open -g`. **No address (URL scheme) on purpose:** any web page could call one. Conduit opens only what a bundle it made asks for.
+- **Linux:** the same menu entry makes `~/.local/share/applications/io.conduit.Conduit.phone.<package>.desktop` (`conduit_platform::phone_apps`, `features/phone_apps.rs`), which runs `conduit --open-app=<package>`; Conduit's own window stays closed.
+  Without a tray (GNOME) Conduit started that way ends with the app's window, and shows its own only when the app did not open.
+- **A click** brings an open window to the front, else opens the app; it starts Conduit when needed and waits up to 25 s for the phone, with a message. Not paired, no way to the screen, app gone from the phone: said in words.
+- **The name comes from the phone:** no line break, path or hidden character gets into a file name, the plist or the desktop entry (tests). Only what carries Conduit's mark is ever removed; it goes with uninstalling the app through Conduit
+  and with unpairing the last phone that has it.
+- **Android 9** has no own displays: the entry is greyed out and says so.
+- **Found by trying:** macOS starts a bundle made on the Mac itself without a warning (`spctl` still calls it "rejected": it must be made anew, never copied); a window opened from the background does come to the front; icons in Apple's
+  shape are not put on a grey plate, also with the "Clear Dark" icon style (then every icon is grey, Apple's own too).
+- **The app's window has the app's icon** in the Mac's Dock instead of scrcpy's (`SCRCPY_ICON_DIR` per app, `AppIconCache.windowIcon`); beside the pinned icon there is still a second one, as the window belongs to another program.
+- **Right after a start the pairing is not known yet** (Keychain): a click waits then, and does not say "pair your phone".
+- **A click with Conduit closed gave up too early** (found by the Debian run, both apps): "no way to the screen" counted its two seconds from the click, which a slow start had used up. It counts four from the moment the phone is there.
+- **Checked:** Swift tests; the real waiting code against a pretend phone (23 checks, `flow` in the scratch folder, not in the repo); all Linux tests in Debian 13; `linux/scripts/pretend-phone/menu_apps.py` (24 steps: added, `desktop-file-validate`,
+  clicked with Conduit running, closed and without the cable, removed); on Debian's GNOME the entry is listed, found by the search, and a click without a paired phone says so. **Not yet:** the click in the installed Mac app, the Dock's
+  own behaviour, a real phone on Linux, other Android versions through this way. On Linux the window still counts as "scrcpy" for the dock, not as the app's own icon.
+  The phone sends icons of 96 px: a little soft in a large Dock; sharper ones need a change in the phone app. Linux tests run on the Debian VM from now on, not on Fedora (user, 2026-12-31).
+
+### 10.7zd What's running on the phone (2027-01-01, second of the approved features; not tried by the user yet)
+
+- **What it is:** downloads, timers, stopwatches, directions, workouts and the like stand as one line each on Home ("Running on your phone", three and "2 more") and in the menu bar's or tray's menu, with a bar or a clock, up to two of the
+  app's own buttons and "Open on the phone". Nothing is configured, and nothing shows while nothing runs.
+- **The phone decides** (`LiveRow.of`, pure, no app or brand names): a bar, a running clock, one of Android's categories for it, or a "promoted" alert. Music and calls have their own cards. A full bar on an alert that can be swiped away is done.
+- **On the wire** it is a tail behind the alert's record and behind the list (`notif/live.rs`, `testdata/notification_live.hex`): an older app on either side reads the rest as before. Clocks are sent as an offset, so the computer counts by itself and a timer sends nothing.
+- **Clocks that the alert's fields don't tell** (`DrawnClock.kt`): Android's own clock app draws its timer in a layout of its own, with empty fields. The phone app builds that layout without showing it and asks its `Chronometer`, with public functions only.
+  A layout without a clock is looked at once. Android 17's alerts with numbers (`MetricStyle`) keep theirs under undocumented keys, read off a simulated phone; if they change, the line has no clock.
+- **A running alert never pops up**, and does once it is done. It is not kept under "Earlier".
+- **Less drawing:** a download changes four times a second and used to draw the whole Mac window each time. Now its own line follows at once and everything else once a second (`Pace`; `STEPS` on Linux).
+- **The tray can't tell that its menu is open**, so it names the time ("Tea · until 14:32") where the Mac's menu counts.
+- **Hidden apps** show their name, bar and clock, no words and no buttons. Apps silenced on the computer are left out of the menus; on Linux Privacy Blur empties the tray's lines.
+- **Checked:** all gates; `linux/scripts/pretend-phone/running.py` (19 steps, among them: the button in use keeps the keyboard's focus while the line follows and others join); simulated phones, see `docs/design/2026-12-31-what-comes-next-plan.md` row 2.
+  **Not yet:** the installed Mac app, a real phone, and which apps OriginOS keeps for its island.
+
 ## 11. Probes and tooling reference
 
 **`scripts/probes/perf-baseline.sh`** (not read-only: it sends key events, launches the app and resets `gfxinfo`; results in `scripts/probes/results/perf-<timestamp>/`)

@@ -17,13 +17,13 @@ same pages, controls and shortcuts. Both use the same Android companion and the 
 | Area | What you get |
 |---|---|
 | Connection | USB-first tunnel with Wi-Fi failover; pairing by plugging the phone in, by QR or by code (P-256 ECDH, 6-digit SAS); several phones with a switch; every frame after the handshake is ChaCha20-Poly1305 encrypted; phone-side kill switches (pause / off) |
-| Notifications | Live phone alerts with Copy code, Reply, app actions, Open on Phone and Dismiss; an Alerts list with search, muting and earlier alerts; "Hide Sensitive Apps" |
+| Notifications | Live phone alerts with Copy code, Reply, app actions, Open on Phone and Dismiss; an Alerts list with search, muting and earlier alerts; "Hide Sensitive Apps"; what runs on the phone (downloads, timers, directions) as one line each on Home and in the menu bar |
 | Clipboard | Two-way text and image sync, with echo guard; what a password manager hides is skipped; Recent Clips of the last hour, in memory only |
 | Paste and drop into the phone | Copy a file or take a screenshot on the computer, then press ⌘V (Ctrl+V) in the Mirror, PC Mode or an app window, or drop files on it: the app that is open there gets them |
 | Files | Browse, search, upload and download, several files or whole folders at once; the phone as a disk in **Finder** (loopback-only WebDAV) or in the Linux file manager (FUSE) |
 | Mirroring | scrcpy-based Mirror Mode with presets, bit-rate and FPS controls; recording; the phone's own screen can stay dark, or be broken: then Mirror opens by itself whenever that phone connects; Game mode and game controllers; Screen over Wi-Fi: wireless scrcpy over an encrypted ADB bridge; an H.264 fallback |
 | PC Mode | A DeX-style desktop on a virtual display: taskbar, app drawer, tiling layouts, window controls, Quick Settings |
-| App windows | Open any phone app in its own window; app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
+| App windows | Open any phone app in its own window, also from the Dock or the app menu (Apps page, "Add to this Mac's apps"); app details, pins, Force Stop, Clear Cache, Uninstall and Install APK |
 | Continue here | The app that is open on the phone moves to the computer, still running; close its window and it is back on the phone. It stays where it was, with a half-typed text, on Android 14 or later and on 11. Where it would start over, the phone's whole screen opens instead. Over the cable or Screen over Wi-Fi |
 | Camera | The phone camera in a window, with MP4/MKV recording; on Linux also as a webcam (v4l2loopback) |
 | Handoff | Screenshot and photo handoff, share sheet to the computer, send URLs and files to the phone |

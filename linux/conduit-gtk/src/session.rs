@@ -673,9 +673,10 @@ fn leave_active(ctx: &Ctx) {
 
 /// Settings that belong to a phone although they are kept with everyone's: each phone gets its
 /// own back when it becomes the active one.
-const PHONE_KEYS: [&str; 4] = [
+const PHONE_KEYS: [&str; 5] = [
     crate::ui::apps::KEY_PINNED,
     crate::ui::apps::KEY_RECENT,
+    crate::features::phone_apps::KEY,
     crate::scrcpy_ui::prefs::KEY_PHONE_ASPECT,
     // A yes to one phone is no yes to the next.
     crate::features::remote_pc::KEY_REMOTE_PC_ALLOW,
@@ -1119,6 +1120,9 @@ fn forgotten(ctx: &Ctx, peer: &str, was_active: bool) {
             crate::scrcpy_ui::prefs::take_armed(&mut s.extra);
         }
     });
+    if let Some(f) = crate::features::existing() {
+        f.phone_apps.tidy();
+    }
     if let Some(s) = crate::scrcpy_ui::existing().filter(|_| was_active) {
         s.wireless.reload_prefs();
     }
@@ -1196,6 +1200,19 @@ pub fn try_now(ctx: &Ctx) {
         ctx.toast("Trying to reach the phone…");
     } else {
         toggle_connection(ctx);
+    }
+}
+
+/// Starts the connection when it was stopped; says nothing.
+pub fn connect_if_stopped(ctx: &Ctx) {
+    let (paired, state, trying) = ctx.state.with(|d| (d.is_paired(), d.session.state, d.client_alive));
+    if !paired || !ctx.hub.has_client() && trying {
+        return; // nothing to connect, or the key is still being read
+    }
+    if !ctx.hub.has_client() {
+        load_and_connect(ctx);
+    } else if state == ConnState::Disconnected {
+        ctx.hub.connect();
     }
 }
 

@@ -199,6 +199,10 @@ public struct PixelIcon: View {
         "graphic_eq": "\u{e1b8}",
         "wifi_tethering": "\u{e1e2}",
         "timer": "\u{e425}",
+        "navigation": "\u{e55d}",
+        "hourglass_top": "\u{ea5b}",
+        "directions_run": "\u{e566}",
+        "pending": "\u{ef64}",
         // PC Mode tray and Quick Settings (verified by shaping each ligature name with CoreText
         // against MaterialSymbolsRounded.ttf).
         "power_settings_new": "\u{e8ac}",
@@ -370,6 +374,10 @@ public struct PixelIcon: View {
         case "graphic_eq": return "waveform"
         case "wifi_tethering": return "dot.radiowaves.left.and.right"
         case "timer": return "timer"
+        case "navigation": return filled ? "location.north.fill" : "location.north"
+        case "hourglass_top": return "hourglass"
+        case "directions_run": return "figure.run"
+        case "pending": return "ellipsis.circle"
         case "power_settings_new": return "power"
         case "battery_0_bar", "battery_1_bar": return "battery.0"
         case "battery_2_bar", "battery_3_bar": return "battery.25"

@@ -8,8 +8,13 @@ import ConduitHelpers
 final class NotificationStore {
     var active: [String: NotificationItem] { shelf.shown }
     private var shelf = AlertShelf<NotificationItem>() {
-        didSet { activeVersion &+= 1 }
+        didSet {
+            activeVersion &+= 1
+            running.update(active.values)
+        }
     }
+    /// What runs on the phone right now.
+    let running = RunningList()
     /// Bumped on every change to `shelf`; keys the sorted sections (Task 12).
     private var activeVersion: UInt64 = 0
     private let sectionsCache = Memoized<UInt64, (alerts: [NotificationItem], quiet: [NotificationItem])>()
@@ -220,7 +225,9 @@ final class NotificationStore {
             let isShownAsPicture = screenshotsAreShown() && AlertsList.repeatsScreenshot(package: item.package)
             if floatingAlertsEnabled, !muted.contains(item.package), !isShownAsCall, !isShownAsPicture { toasts.show(item) }
         case .changed(let item):
+            let isStep = item.isQuiet && !item.isCall && active[item.key]?.isQuiet == true
             shelf.keep(item, hiding: hideSensitiveApps)
+            if isStep { return tellSoon() }
         case .removed(let key):
             shelf.retire(key, nowMs: Self.nowMs)
             toasts.dismiss(key: key)
@@ -251,6 +258,24 @@ final class NotificationStore {
             }
         }
         onChange?()
+    }
+
+    private var steps = Pace(seconds: 1)
+    private var isToldSoon = false
+
+    /// A download changes its words four times a second. `running` has them at once; everything else, which draws the
+    /// whole window anew, hears of it once a second.
+    private func tellSoon() {
+        guard !isToldSoon else { return }
+        guard let wait = steps.wait(at: Date()) else { onChange?(); return }
+        isToldSoon = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self else { return }
+            self.isToldSoon = false
+            _ = self.steps.wait(at: Date())
+            self.onChange?()
+        }
     }
 
     /// Starts (or keeps) the stale clock. Once the grace period passes without a bound re-sync, the
@@ -330,7 +355,8 @@ final class NotificationStore {
             actions: [
                 NotificationActionItem(index: 0, title: "Reply", hasReply: true),
                 NotificationActionItem(index: 1, title: "Mark as read", hasReply: false),
-            ]
+            ],
+            live: nil
         )
         shelf.keep(item, hiding: hideSensitiveApps)
         if floatingAlertsEnabled { toasts.show(item) }
@@ -488,6 +514,12 @@ extension NotificationStore: ToastActionHandler {
         return await openOnPhone(package: item.package)
     }
 
+    /// From a click on a line of what runs there.
+    func openOnPhone(_ item: RunningOnPhone) {
+        guard let alert = active[item.key] else { return }
+        Task { _ = await toastOpenOnPhone(alert) }
+    }
+
     func toastMute(package: String) { setMuted(package, true) }
 
     func toastPicture(key: String) async -> NSImage? {
@@ -505,11 +537,42 @@ extension NotificationStore: ToastActionHandler {
     }
 }
 
+/// Changes only when a line does, and never with the rest of the alerts.
+@MainActor
+final class RunningList: ObservableObject {
+    @Published private(set) var items: [RunningOnPhone] = []
+
+    func update(_ alerts: some Sequence<NotificationItem>) {
+        let now = RunningOnPhone.sorted(alerts.compactMap(RunningOnPhone.init))
+        if now != items { items = now }
+    }
+}
+
+extension RunningOnPhone {
+    init?(_ item: NotificationItem) {
+        guard let live = item.live else { return nil }
+        let kind: Kind = switch live.kind {
+        case .navigation: .navigation
+        case .timer: .timer
+        case .stopwatch: .stopwatch
+        case .workout: .workout
+        case .progress: .progress
+        case .location: .location
+        case .other: .other
+        }
+        self.init(key: item.key, package: item.package, app: item.appLabel.isEmpty ? item.package : item.appLabel, title: item.title, text: item.text,
+                  kind: kind, permille: live.permille.map(Int.init), isUnderWay: live.isUnderWay,
+                  clockAt: live.clockAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000) }, countsDown: live.countsDown, short: live.short,
+                  buttons: item.redacted ? [] : item.actions.filter { !$0.hasReply }.map { Button(index: $0.index, title: $0.title) })
+    }
+}
+
 extension NotificationItem: ListedAlert {
     public var isTest: Bool { key.hasPrefix(NotificationStore.testKeyPrefix) }
+    public var isRunning: Bool { live != nil }
 
-    /// Ongoing or silent: listed apart from alerts, never toasted, never counted as unread.
-    var isQuiet: Bool { isOngoing || isSilent }
+    /// Ongoing, silent or running: listed apart from alerts, never toasted, never counted as unread.
+    var isQuiet: Bool { isOngoing || isSilent || live != nil }
 
     /// The same alert without its content, as the core gives it for a hidden app.
     public var covered: NotificationItem {
@@ -518,6 +581,7 @@ extension NotificationItem: ListedAlert {
         item.title = ""
         item.text = ""
         item.otp = nil
+        item.live?.short = ""
         return item
     }
 

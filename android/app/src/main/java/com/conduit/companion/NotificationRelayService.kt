@@ -92,6 +92,14 @@ class NotificationRelayService : NotificationListenerService() {
         val actions = n.actions.orEmpty().take(NotificationCodec.MAX_ACTIONS).mapIndexed { i, a ->
             NotificationAction(i, a.title?.toString().orEmpty(), a.remoteInputs?.any { it.allowFreeFormInput } == true)
         }
+        val isMedia = NotificationFilter.isMediaStyle(
+            extras.getString(Notification.EXTRA_TEMPLATE),
+            extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
+        )
+        val isCall = n.category == NotificationFilter.CATEGORY_CALL && NotificationFilter.isPhoneCall(
+            n.category, NotificationFilter.isOngoing(n.flags), n.fullScreenIntent != null, isPhoneApp(sbn),
+        )
+        val clock = clock(sbn, isMedia || isCall)
         return NotificationCodec.record(
             key = sbn.key,
             packageName = sbn.packageName,
@@ -102,18 +110,49 @@ class NotificationRelayService : NotificationListenerService() {
             isOngoing = NotificationFilter.isOngoing(n.flags),
             isSensitive = NotificationFilter.isSensitive(n.visibility, n.publicVersion != null),
             title = title?.toString().orEmpty(),
-            text = text?.toString().orEmpty(),
+            text = text?.toString() ?: clock?.words.orEmpty(),
             actions = actions,
-            isMedia = NotificationFilter.isMediaStyle(
-                extras.getString(Notification.EXTRA_TEMPLATE),
-                extras.containsKey(Notification.EXTRA_MEDIA_SESSION),
-            ),
+            isMedia = isMedia,
             isSilent = isSilent(sbn),
             isAlerting = NotificationFilter.isAlerting(n.flags),
-            isCall = n.category == NotificationFilter.CATEGORY_CALL && NotificationFilter.isPhoneCall(
-                n.category, NotificationFilter.isOngoing(n.flags), n.fullScreenIntent != null, isPhoneApp(sbn),
-            ),
+            isCall = isCall,
+            live = live(n, isMedia, isCall, clock),
         )
+    }
+
+    private fun live(n: Notification, isMedia: Boolean, isCall: Boolean, clock: AlertClock?): LiveRow? {
+        val extras = n.extras
+        return LiveRow.of(
+            n.flags, n.category, isMedia, isCall,
+            progress = extras.getInt(Notification.EXTRA_PROGRESS), max = extras.getInt(Notification.EXTRA_PROGRESS_MAX),
+            isIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE),
+            showsClock = clock?.atMs != null || extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER),
+            countsDown = clock?.countsDown ?: extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN), whenMs = clock?.atMs ?: n.`when`,
+            short = extras.getCharSequence(EXTRA_SHORT_CRITICAL_TEXT)?.toString() ?: clock?.stoppedMs?.let(LiveRow::duration).orEmpty(),
+            isPaused = clock?.stoppedMs != null,
+        )
+    }
+
+    /** A clock the alert's own fields don't tell of. */
+    private fun clock(sbn: StatusBarNotification, hasOwnCard: Boolean): AlertClock? {
+        val n = sbn.notification
+        metricClock(n.extras)?.let { return it }
+        val tellsItself = n.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) || n.extras.getInt(Notification.EXTRA_PROGRESS_MAX) > 0
+        if (hasOwnCard || tellsItself || !NotificationFilter.isOngoing(n.flags)) return null
+        return NotificationFilter.guarded { DrawnClock.of(this, sbn.packageName, n, sbn.postTime) }
+    }
+
+    /**
+     * Android 17 has alerts of up to three numbers, and a timer may be the first of them. Its keys are not documented (read
+     * off a simulated phone): where they are missing the line simply has no clock.
+     */
+    private fun metricClock(extras: Bundle): AlertClock? {
+        val metrics = BundleCompat.getParcelableArrayList(extras, "android.metrics", Bundle::class.java) ?: return null
+        val value = metrics.getOrNull(extras.getInt("android.metrics.criticalIndex").coerceAtLeast(0))?.getBundle("value") ?: return null
+        fun ms(key: String) = value.getLong(key).takeIf { value.containsKey(key) }
+        val at = ms("zeroTime") ?: ms("zeroElapsedRealtime")?.let { it - SystemClock.elapsedRealtime() + System.currentTimeMillis() }
+        val stopped = ms("pausedDuration")
+        return if (at == null && stopped == null) null else AlertClock(at, stopped, value.getBoolean("countDown"))
     }
 
     /** The app the user makes calls with, or one that came with the phone: many makers draw calls in an app of its own. */
@@ -253,6 +292,8 @@ class NotificationRelayService : NotificationListenerService() {
 
     companion object {
         private const val EXTRA_APP_INFO = "android.appInfo"
+        /** Android 16's words for the status bar. */
+        private const val EXTRA_SHORT_CRITICAL_TEXT = "android.shortCriticalText"
 
         /** From Android 10 only an app in front, or one whose accessibility service runs, brings another to the front. */
         internal fun mayOpenApps(sdk: Int, inputService: Boolean, inFront: Boolean): Boolean =

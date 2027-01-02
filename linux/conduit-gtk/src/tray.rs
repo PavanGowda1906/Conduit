@@ -16,6 +16,8 @@ use ksni::TrayMethods;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     Open,
+    /// The window with Home, where what runs on the phone has its buttons.
+    Home,
     Connect,
     Disconnect,
     /// Connection Mode: which links the tunnel may use.
@@ -109,6 +111,8 @@ pub struct TrayStatus {
     pub records_call: bool,
     /// Who is on the phone, if its own alert says so and it may be shown.
     pub caller: Option<String>,
+    /// What runs on the phone, a line each.
+    pub running: Vec<String>,
     /// The phone controls this computer, or sees its screen.
     pub controlled: bool,
     /// The other paired phones: peer id, and the label with its state (`Work · Nearby`).
@@ -234,6 +238,9 @@ pub fn menu_rows(s: &TrayStatus) -> Vec<MenuRow> {
             }
         }
     }
+    if s.connected {
+        rows.extend(s.running.iter().map(|line| row(line, Some(TrayCommand::Home), true)));
+    }
     rows.extend([
         row("Open Conduit", Some(TrayCommand::Open), true),
         stream("Close phone screen", "Phone screen", TrayCommand::Mirror, s.mirror),
@@ -291,6 +298,7 @@ pub fn row_icon(command: Option<TrayCommand>, connected: bool) -> &'static str {
         None if connected => "phone-symbolic",
         None => "phone-disabled-symbolic",
         Some(TrayCommand::Open) => Section::Home.icon(),
+        Some(TrayCommand::Home) => "document-open-recent-symbolic",
         Some(TrayCommand::Connect) => "network-transmit-receive-symbolic",
         Some(TrayCommand::Disconnect) => "network-offline-symbolic",
         // Drawn as a choice or a check mark, without an icon.
@@ -676,6 +684,16 @@ mod tests {
     }
 
     #[test]
+    fn what_runs_on_the_phone_leads_to_home() {
+        let s = TrayStatus { paired: true, connected: true, running: vec!["Tea · until 14:32".into(), "big.zip · 34%".into()], ..Default::default() };
+        let rows = menu_rows(&s);
+        assert_eq!([&rows[1].label, &rows[2].label], ["Tea · until 14:32", "big.zip · 34%"]);
+        assert!(rows[1].enabled && rows[1].command == Some(TrayCommand::Home) && rows[3].command == Some(TrayCommand::Open));
+        // What was known when the phone went away is not running here.
+        assert_eq!(find(&menu_rows(&TrayStatus { connected: false, ..s }), TrayCommand::Home), None);
+    }
+
+    #[test]
     fn recording_line_formats_time_and_size() {
         assert_eq!(recording_line(0.0, 0), "Stop recording · 00:00 · 0.0 MB");
         assert_eq!(recording_line(3725.4, 2_340_000_000), "Stop recording · 1:02:05 · 2.34 GB");
@@ -687,6 +705,7 @@ mod tests {
         for c in [
             None,
             Some(TrayCommand::Open),
+            Some(TrayCommand::Home),
             Some(TrayCommand::Connect),
             Some(TrayCommand::Disconnect),
             Some(TrayCommand::Mode(TransportModeSetting::Auto)),

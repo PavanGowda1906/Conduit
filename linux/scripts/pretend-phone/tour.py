@@ -52,7 +52,8 @@ emit("NotificationReplied", GLib.Variant("(us)", (max(notes, default=0), "hello"
 say("the reply reaches the phone", until(lambda: "replies [5]" in phone("state"), 6))
 n = len(notes); phone("call"); say("a call shows, with its buttons", until(lambda: "Answer" in texts() and len(notes) > n, 6)); picture("call")
 phone("caller Ana Torres"); say("and who is calling, once the phone's alert says so", until(lambda: "Ana Torres" in texts(), 6)); picture("caller")
-say("in one notice, not two", sum("Ana Torres" in str(v) for v in notes.values()) == 1)
+named = lambda: [v["title"] for v in notes.values() if "Ana Torres" in str(v)]
+say("in one notice, not two", until(lambda: len(named()) == 1, 3) or f"!! {len(named())} of {len(notes)}")
 n = len(notes); phone("answered old"); say("answered, it stays with a clock and an end", until(lambda: "End call" in texts() and has("0:0"), 6) and len(notes) >= n)
 say("with only what this phone can do", all(has(t) for t in ("Mute", "More call buttons")) and not has("Keypad"))
 click("Mute"); say("muted, and it says so", until(lambda: "call [Mute(true)]" in phone("state") and has("Mute, on") and has("Muted"), 5)); picture("call-muted")

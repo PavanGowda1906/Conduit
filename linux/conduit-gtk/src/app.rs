@@ -19,6 +19,7 @@ use crate::toasts::Toasts;
 use crate::features::calls::CallView;
 use crate::features::choices::{self, Choice};
 use crate::features::mount::MountStatus;
+use crate::features::running::MOST_SHOWN;
 use crate::shortcuts::handlers;
 use crate::tray::{self, TrayCall, TrayCommand, TrayHandle, TrayMount, TrayStatus, TrayStream};
 use crate::ui::{self, Ctx, Section};
@@ -64,6 +65,9 @@ struct Controller {
     /// A hidden start is waiting for the capability probe to say whether a tray exists.
     pending_hidden: Cell<bool>,
     caps_known: Cell<bool>,
+    /// Running for a phone app only, and whether that one's window was there.
+    for_app: Cell<bool>,
+    had_app: Cell<bool>,
 }
 
 thread_local! {
@@ -73,6 +77,9 @@ thread_local! {
 fn controller() -> Option<Rc<Controller>> {
     CONTROLLER.with(|c| c.borrow().clone())
 }
+
+/// `--open-app=<package>`, from the entries of [`crate::features::phone_apps`].
+const OPEN_APP: &str = "open-app";
 
 pub fn run() -> glib::ExitCode {
     let _ = PROCESS_START.get_or_init(Instant::now);
@@ -89,6 +96,15 @@ pub fn run() -> glib::ExitCode {
         None,
     );
 
+    app.add_main_option(
+        OPEN_APP,
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Open an app of the phone in its own window, without Conduit's",
+        Some("PACKAGE"),
+    );
+
     app.connect_startup(startup);
     app.connect_activate(|app| {
         if let Some(c) = controller() {
@@ -98,6 +114,14 @@ pub fn run() -> glib::ExitCode {
     app.connect_command_line(|app, cmd| {
         let hidden = cmd.options_dict().contains("hidden");
         if let Some(c) = controller() {
+            // A phone app in the app menu: that one is wanted, not Conduit's window.
+            if let Some(package) = cmd.options_dict().lookup::<String>(OPEN_APP).ok().flatten() {
+                if c.window.borrow().is_none() {
+                    c.start_for_app(app);
+                }
+                crate::features::start(&c.ctx).phone_apps.open(&package);
+                return glib::ExitCode::SUCCESS;
+            }
             // The first launch may start hidden; any later launch is the user asking for the window.
             let first = c.window.borrow().is_none();
             let start_hidden = first && (hidden || c.ctx.settings.borrow().start_hidden);
@@ -183,6 +207,8 @@ fn startup(app: &adw::Application) {
         hold: RefCell::new(Some(app.hold())),
         pending_hidden: Cell::new(false),
         caps_known: Cell::new(false),
+        for_app: Cell::new(false),
+        had_app: Cell::new(false),
     });
     CONTROLLER.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&c)));
 
@@ -279,6 +305,7 @@ fn probe_capabilities(c: &Rc<Controller>) {
         }
         c.caps_known.set(true);
         c.settle_visibility();
+        c.after_app();
     });
 }
 
@@ -299,6 +326,7 @@ impl Controller {
 
     fn present(&self, app: &adw::Application) {
         self.pending_hidden.set(false);
+        self.for_app.set(false);
         let window = self.window(app);
         let opens = !window.is_visible();
         window.present();
@@ -307,6 +335,50 @@ impl Controller {
             crate::mirror::at_open::app_opened(&self.ctx);
         }
         crate::mirror::broken::watch(&self.ctx);
+    }
+
+    /// Started by a click on a phone app: only that is wanted. Without a tray nothing could bring Conduit's window back or
+    /// end it, so Conduit ends with the app's window then ([`Controller::after_app`]).
+    fn start_for_app(self: &Rc<Self>, app: &adw::Application) {
+        let _ = self.window(app);
+        self.for_app.set(true);
+        crate::mirror::broken::watch(&self.ctx);
+        let f = crate::features::start(&self.ctx);
+        for changed in [&f.app_windows.changed, &f.phone_apps.changed] {
+            let weak = Rc::downgrade(self);
+            changed.add(move || {
+                let Some(c) = weak.upgrade().filter(|c| c.for_app.get()) else { return };
+                let had = crate::features::existing().is_some_and(|f| f.app_windows.open_count() > 0);
+                c.had_app.set(c.had_app.get() || had);
+                // A moment later: between the click and the window nothing is open or opening for an instant.
+                let weak = Rc::downgrade(&c);
+                glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                    if let Some(c) = weak.upgrade() {
+                        c.after_app();
+                    }
+                });
+            });
+        }
+    }
+
+    fn after_app(&self) {
+        if !self.for_app.get() || !self.caps_known.get() {
+            return;
+        }
+        let Some(f) = crate::features::existing() else { return };
+        if !f.app_windows.is_idle() || !f.phone_apps.is_idle() {
+            return;
+        }
+        self.for_app.set(false);
+        if self.ctx.state.with(|d| d.tray_active) {
+            return;
+        }
+        if self.had_app.get() {
+            self.ctx.app.activate_action("quit", None);
+        } else {
+            // It did not open: the window shows what is missing.
+            self.present(&self.ctx.app);
+        }
     }
 
     fn start_hidden(&self, app: &adw::Application) {
@@ -371,6 +443,7 @@ impl Controller {
             }
         };
         let f = crate::features::start(&self.ctx);
+        f.notifications.changed.add(push.clone());
         f.calls.observers.add(push.clone());
         f.remote_pc.observers.add(push.clone());
         f.mount.changed.add(push);
@@ -424,6 +497,12 @@ impl Controller {
         };
         status.records_call = f.calls.sound.standing().is_recording();
         status.caller = f.calls.card().and_then(|c| c.caller);
+        if !crate::features::transfers::is_private() {
+            // Without the apps whose alerts the user has silenced here.
+            let (muted, all) = (f.notifications.muted(), f.notifications.running());
+            let loud = all.iter().filter(|r| !muted.contains(&r.package));
+            status.running = loud.take(MOST_SHOWN).map(|r| r.menu_title(ui::home::clock)).collect();
+        }
         status.controlled = f.remote_pc.is_controlling();
         status.screen_recording = crate::mirror::is_recording_screen();
         t.update(status);
@@ -433,6 +512,10 @@ impl Controller {
         let app = self.ctx.app.clone();
         match cmd {
             TrayCommand::Open => self.present(&app),
+            TrayCommand::Home => {
+                self.present(&app);
+                self.ctx.navigate(Section::Home);
+            }
             TrayCommand::Connect | TrayCommand::Disconnect => session::toggle_connection(&self.ctx),
             TrayCommand::Mode(mode) => session::set_transport_mode(&self.ctx, session::mode_from_setting(mode)),
             TrayCommand::PairCode => {

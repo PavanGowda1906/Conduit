@@ -35,11 +35,13 @@ data class NotificationRecord(
     val isAlerting: Boolean = false,
     /** The phone's own alert for a call that rings or goes on ([NotificationFilter.isPhoneCall]). */
     val isCall: Boolean = false,
+    /** It runs: how far it is, or its clock ([LiveRow.of]). Travels behind the record, where older computers skip it. */
+    val live: LiveRow? = null,
 ) {
     val ref: NotificationRef get() = NotificationRef(key, packageName, id, tag)
 
     override fun toString() =
-        "NotificationRecord(package=$packageName, id=$id, ongoing=$isOngoing, sensitive=$isSensitive, silent=$isSilent, actions=${actions.size})"
+        "NotificationRecord(package=$packageName, id=$id, ongoing=$isOngoing, sensitive=$isSensitive, silent=$isSilent, live=$live, actions=${actions.size})"
 }
 
 data class NotificationRef(val key: String, val packageName: String, val id: Int, val tag: String?)
@@ -217,11 +219,16 @@ object NotificationCodec {
     /** `notif::FLAG_CALL` there. */
     internal const val FLAG_CALL = 0x20
 
+    private const val LIVE_BAR = 0x01
+    private const val LIVE_CLOCK = 0x02
+    private const val LIVE_DOWN = 0x04
+
     /** Builds a record with every free-text field clamped to its wire limit. */
     fun record(
         key: String, packageName: String, appLabel: String, id: Int, tag: String?, postTimeMs: Long,
         isOngoing: Boolean, isSensitive: Boolean, title: String, text: String, actions: List<NotificationAction>,
         isMedia: Boolean = false, isSilent: Boolean = false, isAlerting: Boolean = false, isCall: Boolean = false,
+        live: LiveRow? = null,
     ) = NotificationRecord(
         key = key,
         packageName = packageName,
@@ -238,16 +245,21 @@ object NotificationCodec {
         isSilent = isSilent,
         isAlerting = isAlerting,
         isCall = isCall,
+        live = live,
     )
 
-    fun encodeEvent(ev: NotificationEvent): ByteArray = when (ev) {
-        is NotificationEvent.Added -> encodeRecord(ev.record)
-        is NotificationEvent.Updated -> encodeRecord(ev.record)
+    /** [nowMs]: the phone's clock at the moment of sending, so that the computer's own may differ. */
+    fun encodeEvent(ev: NotificationEvent, nowMs: Long = System.currentTimeMillis()): ByteArray = when (ev) {
+        is NotificationEvent.Added -> encodeRecord(ev.record, nowMs)
+        is NotificationEvent.Updated -> encodeRecord(ev.record, nowMs)
         is NotificationEvent.Removed -> encodeRef(ev.ref)
         is NotificationEvent.ListenerState -> byteArrayOf(if (ev.bound) 1 else 0)
     }
 
-    fun encodeRecord(r: NotificationRecord): ByteArray = WireWriter().also { it.record(r) }.bytes()
+    fun encodeRecord(r: NotificationRecord, nowMs: Long = System.currentTimeMillis()): ByteArray = WireWriter().apply {
+        record(r)
+        r.live?.let { live(it, nowMs) }
+    }.bytes()
 
     fun encodeRef(r: NotificationRef): ByteArray = WireWriter().apply {
         text(r.key, MAX_KEY_LEN)
@@ -256,12 +268,19 @@ object NotificationCodec {
         optText(r.tag, MAX_TAG_LEN)
     }.bytes()
 
-    fun encodeSnapshot(s: NotificationSnapshot): ByteArray {
+    fun encodeSnapshot(s: NotificationSnapshot, nowMs: Long = System.currentTimeMillis()): ByteArray {
         val records = s.records.take(MAX_LIST_LEN)
         return WireWriter().apply {
             bool(s.listenerBound)
             u16(records.size)
             records.forEach { record(it) }
+            // Behind the last record: a record itself can't grow, an older computer reads the next one right after it.
+            val running = records.withIndex().filter { it.value.live != null }
+            if (running.isNotEmpty()) u16(running.size)
+            for ((at, r) in running) {
+                u16(at)
+                r.live?.let { live(it, nowMs) }
+            }
         }.bytes()
     }
 
@@ -323,6 +342,19 @@ object NotificationCodec {
             text(a.title, MAX_ACTION_TITLE_LEN, clamp = true)
             bool(a.hasReply)
         }
+    }
+
+    /** With its length first, so that a later version can add to it. */
+    private fun WireWriter.live(l: LiveRow, nowMs: Long) {
+        val body = WireWriter().apply {
+            u8(l.kind.code)
+            u8((if (l.permille != null) LIVE_BAR else 0) or (if (l.clockAtMs != null) LIVE_CLOCK else 0) or (if (l.countsDown) LIVE_DOWN else 0))
+            u16(l.permille ?: 0)
+            i64(l.clockAtMs?.let { it - nowMs } ?: 0)
+            text(l.short, LiveRow.MAX_SHORT_LEN, clamp = true)
+        }.bytes()
+        u16(body.size)
+        body.forEach { u8(it.toInt()) }
     }
 
     private fun WireReader.key(): String = string(MAX_KEY_LEN).also { if (it.isEmpty()) throw ProtocolException("empty key") }

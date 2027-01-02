@@ -104,6 +104,8 @@ public enum DefaultsKey: String, CaseIterable, Sendable {
     case appsPinned = "conduit.apps.pinned"
     /// Peer id -> packages opened from Conduit, newest first (`PackagesByPhone`).
     case appsRecent = "conduit.apps.recent"
+    /// Peer id -> packages among this Mac's apps (`PackagesByPhone`, `PhoneAppLaunchers`).
+    case appsOnMac = "conduit.apps.onMac"
     /// `AppSort`.
     case appsSort = "conduit.apps.sort"
     /// Apps whose alerts never pop up on this Mac (`MutedApps`).

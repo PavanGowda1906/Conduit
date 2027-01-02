@@ -36,6 +36,8 @@ final class AppEnvironment: ObservableObject {
     let pcMode: PcModeController
     let appWindows: AppWindowController
     let continueHere: ContinueHereController
+    /// Phone apps in the Dock and in Spotlight.
+    let phoneApps: PhoneAppLaunchers
     let camera: CameraController
     /// Not forwarded into `objectWillChange`: its 1 s tick only re-renders views observing it.
     /// Phase changes reach the rest of the UI through `notifyChanged()`.
@@ -131,6 +133,7 @@ final class AppEnvironment: ObservableObject {
         self.pcMode = pcMode
         self.appWindows = appWindows
         continueHere = ContinueHereController(windows: appWindows)
+        phoneApps = PhoneAppLaunchers(library: appLibrary, windows: appWindows)
         continueHere.phoneSdk = { [weak tunnel] in tunnel?.phoneSdk }
         self.camera = camera
         self.cameraRecording = cameraRecording

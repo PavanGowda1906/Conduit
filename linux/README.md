@@ -231,12 +231,13 @@ pywal's `colors.json`, and follows a file that changes. A file it can't read is 
 
 ## Desktop integration
 
-Conduit is a normal window app that can also live in the background (`conduit --hidden`). An installed copy adds
+Conduit is a normal window app that can also live in the background (`conduit --hidden`). "Add to this computer's apps" on the Apps page puts a phone app
+into the app menu; its entry runs `conduit --open-app=<package>`. An installed copy adds
 itself to the desktop's autostart (`~/.config/autostart/`) at its first start, once; *Open at Login* in Settings turns
 that off for good.
 
 Live phone alerts use your desktop's notification server (`org.freedesktop.Notifications`), with action buttons
-and inline reply where the server supports them. With no notification server, alerts appear as in-app toasts, and
+and inline reply where the server supports them. What runs on the phone (downloads, timers, directions) has one line each on Home and in the tray menu, and never pops up. With no notification server, alerts appear as in-app toasts, and
 Conduit says so. The tray icon uses StatusNotifierItem and appears only when a tray host is running.
 
 | Desktop | Notifications | Tray |
@@ -327,6 +328,7 @@ in Settings, *Record calls, talk through this computer*, turns all of this off.
 | `linux/scripts` | `run-linux.sh`, `test-linux.sh` |
 
 ```sh
+linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/running.py  # what runs on the phone; menu_apps.py: phone apps in the app menu
 linux/scripts/pretend-phone/run.sh linux/scripts/pretend-phone/calls.py    # a call's sound, with pretend devices; callrecord.py: recording it
 bash linux/scripts/test-linux.sh             # core tests + Linux workspace tests + packaging lint
 bash linux/scripts/test-linux.sh --clippy    # also clippy -D warnings on linux/

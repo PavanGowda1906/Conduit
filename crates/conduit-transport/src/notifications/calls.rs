@@ -50,6 +50,7 @@ mod tests {
             is_silent: false,
             is_alerting: true,
             is_call: false,
+            live: None,
             title: "Ana".into(),
             text: "Incoming call".into(),
             actions: vec![NotificationAction { index: 0, title: "Answer".into(), has_reply: false }],

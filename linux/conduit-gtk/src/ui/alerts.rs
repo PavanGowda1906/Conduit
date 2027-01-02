@@ -1608,8 +1608,8 @@ impl Page {
     }
 }
 
-/// An app name for the filter button, which must not push the search field away.
-fn short_name(name: &str) -> String {
+/// An app name for the filter button, which must not push the search field away; a name in the status icon's menu.
+pub(crate) fn short_name(name: &str) -> String {
     if name.chars().count() <= 22 {
         return name.to_owned();
     }
@@ -1828,6 +1828,7 @@ mod tests {
             is_ongoing: false,
             is_silent: false,
             is_call: false,
+            live: None,
             is_sensitive: false,
             redacted: false,
             title: title.into(),

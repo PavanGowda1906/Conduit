@@ -298,12 +298,33 @@ pub fn chat_notification(id: i32, title: &str, text: &str) -> NotificationRecord
         is_silent: false,
         is_alerting: true,
         is_call: false,
+        live: None,
         title: title.into(),
         text: text.into(),
         actions: vec![
             conduit_protocol::NotificationAction { index: 0, title: "Reply".into(), has_reply: true },
             conduit_protocol::NotificationAction { index: 1, title: "Mark as read".into(), has_reply: false },
         ],
+    }
+}
+
+/// Something that runs on the phone, with one plain action: a download with `permille`, a timer that ends `ends_in_ms` from now.
+pub fn running_notification(id: i32, title: &str, permille: Option<u16>, ends_in_ms: Option<i64>) -> NotificationRecord {
+    use conduit_protocol::{Live, LiveKind};
+    NotificationRecord {
+        key: format!("0|com.example.files|{id}|null|10002"),
+        package: "com.example.files".into(),
+        app_label: "Files".into(),
+        is_ongoing: true,
+        live: Some(Live {
+            kind: if ends_in_ms.is_some() { LiveKind::Timer } else { LiveKind::Progress },
+            permille,
+            clock_ms: ends_in_ms,
+            counts_down: ends_in_ms.is_some(),
+            short: String::new(),
+        }),
+        actions: vec![conduit_protocol::NotificationAction { index: 0, title: "Cancel".into(), has_reply: false }],
+        ..chat_notification(id, title, "")
     }
 }
 

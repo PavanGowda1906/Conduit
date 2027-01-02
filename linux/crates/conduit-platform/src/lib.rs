@@ -16,6 +16,7 @@
 //! - [`network`]: resume and network-change events, for an immediate redial.
 //! - [`screen_lock`]: when the screen locks, so secrets in memory can go.
 //! - [`caps`]: honest capability probe for the UI.
+//! - [`phone_apps`]: phone apps in the computer's app menu (`PhoneAppBundle.swift`).
 //! - [`sound_output`]: the name of the default sound output, for the phone sound picker.
 //! - [`hyprland`]: Hyprland IPC (window queries, dispatches, events) for PC Mode placement.
 //! - [`remote_input`]: Remote PC input injection (Wayland virtual input, uinput, ydotool), media
@@ -31,6 +32,7 @@ pub mod lan;
 pub mod network;
 pub mod notify;
 pub mod paths;
+pub mod phone_apps;
 /// Remote PC: input injection, media keys, lock and screen capture for the phone's remote control.
 pub mod remote_input;
 pub mod screen_lock;

@@ -1,8 +1,8 @@
 import ConduitHelpers
 import Foundation
 
-/// What the Apps page keeps beside the phone's own list: the order, pinned and recently opened apps
-/// (both for each paired phone), and how much space the apps take. Package names are stored,
+/// What the Apps page keeps beside the phone's own list: the order, pinned and recently opened apps, those
+/// among the Mac's apps (each for each paired phone), and how much space the apps take. Package names are stored,
 /// nothing else; sizes stay in memory.
 @MainActor
 final class AppLibrary {
@@ -19,11 +19,14 @@ final class AppLibrary {
     /// Bumped on every change here; keys the Apps page's sorted list.
     private(set) var version: UInt64 = 0
     var onChange: (() -> Void)?
+    /// No paired phone has these among the Mac's apps any more.
+    var onMacAppsGone: ((Set<String>) -> Void)?
 
     private let defaults: UserDefaults
     private var peer: String?
     private var pinnedByPhone: PackagesByPhone
     private var recentByPhone: PackagesByPhone
+    private var macAppsByPhone: PackagesByPhone
     /// The app list (`AppCatalogStore.appsVersion`) the sizes were asked for.
     private var measuredList: UInt64?
     private var measurement: Task<Void, Never>?
@@ -33,6 +36,7 @@ final class AppLibrary {
         sort = AppSort(stored: defaults.string(forKey: DefaultsKey.appsSort.rawValue))
         pinnedByPhone = PackagesByPhone(stored: defaults.dictionary(forKey: DefaultsKey.appsPinned.rawValue), max: PackageList.maxPinned)
         recentByPhone = PackagesByPhone(stored: defaults.dictionary(forKey: DefaultsKey.appsRecent.rawValue), max: PackageList.maxRecent)
+        macAppsByPhone = PackagesByPhone(stored: defaults.dictionary(forKey: DefaultsKey.appsOnMac.rawValue), max: PackageList.maxOnMac)
     }
 
     /// The phone in use, and every paired one: a phone that was unpaired takes its lists with it.
@@ -43,6 +47,12 @@ final class AppLibrary {
             let (pins, recent) = (pinnedByPhone.keeping(known), recentByPhone.keeping(known))
             if pins != pinnedByPhone { save(pins, as: .appsPinned, to: \.pinnedByPhone) }
             if recent != recentByPhone { save(recent, as: .appsRecent, to: \.recentByPhone) }
+            let (before, onMac) = (allMacApps, macAppsByPhone.keeping(known))
+            if onMac != macAppsByPhone {
+                save(onMac, as: .appsOnMac, to: \.macAppsByPhone)
+                let gone = before.subtracting(allMacApps)
+                if !gone.isEmpty { onMacAppsGone?(gone) }
+            }
         }
         guard peerId != peer else { return }
         peer = peerId
@@ -60,6 +70,9 @@ final class AppLibrary {
     func phoneMoved(_ old: String, to new: String) {
         save(pinnedByPhone.moving(old, to: new), as: .appsPinned, to: \.pinnedByPhone)
         save(recentByPhone.moving(old, to: new), as: .appsRecent, to: \.recentByPhone)
+        // Both lists count here: what is in the Dock has to go on working.
+        let onMac = PackageList.clean(macAppsByPhone.packages(for: new) + macAppsByPhone.packages(for: old), max: PackageList.maxOnMac)
+        save(macAppsByPhone.setting([], for: old).setting(onMac, for: new), as: .appsOnMac, to: \.macAppsByPhone)
         guard peer == old || peer == new else { return }
         peer = new
         pinned = pinnedByPhone.packages(for: new)
@@ -106,6 +119,28 @@ final class AppLibrary {
         guard next != recents else { return }
         recents = next
         save(recentByPhone.setting(next, for: peer), as: .appsRecent, to: \.recentByPhone)
+        changed()
+    }
+
+    // MARK: Among the Mac's apps
+
+    /// Of all paired phones.
+    var allMacApps: Set<String> { macAppsByPhone.all }
+
+    func isOnMac(_ package: String) -> Bool { macAppsByPhone.packages(for: peer).contains(package) }
+
+    func setOnMac(_ package: String, _ on: Bool) {
+        guard let peer, on != isOnMac(package) else { return }
+        let next = PackageList.toggled(package, in: macAppsByPhone.packages(for: peer), max: PackageList.maxOnMac)
+        save(macAppsByPhone.setting(next, for: peer), as: .appsOnMac, to: \.macAppsByPhone)
+        changed()
+    }
+
+    /// Of the `asked` ones only these are still there: the user removed the others in Finder.
+    func keepMacApps(_ found: Set<String>, of asked: Set<String>) {
+        let next = macAppsByPhone.without(asked.subtracting(found))
+        guard next != macAppsByPhone else { return }
+        save(next, as: .appsOnMac, to: \.macAppsByPhone)
         changed()
     }
 

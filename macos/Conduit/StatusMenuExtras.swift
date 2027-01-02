@@ -2,7 +2,7 @@ import AppKit
 import ConduitHelpers
 
 /// The rows of the menu bar menu that are only there when there is something to do: a call, the phone
-/// controlling this Mac, a recording, and the other phones.
+/// controlling this Mac, a recording, what runs on the phone, and the other phones.
 @MainActor
 final class StatusMenuExtras: NSObject {
     private let environment: AppEnvironment
@@ -15,6 +15,9 @@ final class StatusMenuExtras: NSObject {
     private lazy var answerItem = item("Answer call", #selector(answerCall))
     private lazy var muteItem = item("", #selector(muteCall))
     private lazy var endItem = item("End call", #selector(endCall))
+    private lazy var runningItems = (0..<RunningOnPhone.mostShown).map { _ in item("", #selector(showRunning)) }
+    /// Opens Home, where the lines have their buttons.
+    var openHome: () -> Void = {}
     let phonesItem = NSMenuItem(title: StatusMenu.phones.title(), action: nil, keyEquivalent: "")
     /// What the submenu was built from: rebuilt only when that changes, also while it is open.
     private var shownPhones: [String] = []
@@ -28,6 +31,25 @@ final class StatusMenuExtras: NSObject {
     /// Under the status line.
     var liveItems: [NSMenuItem] {
         [controlledItem, stopControlItem, stopRecordingItem, stopCameraRecordingItem, callItem, stopCallRecordingItem, answerItem, muteItem, endItem]
+            + runningItems
+    }
+
+    /// A clock in the open menu ticks.
+    var hasClock: Bool { running.contains { $0.clockAt != nil } }
+
+    /// Without the apps whose alerts the user has silenced here.
+    private var running: ArraySlice<RunningOnPhone> {
+        guard environment.tunnel.state == .active else { return [] }
+        return environment.notifications.running.items.filter { !environment.notifications.muted.contains($0.package) }.prefix(RunningOnPhone.mostShown)
+    }
+
+    private func refreshRunning() {
+        let now = Date(), running = Array(running)
+        for (at, item) in runningItems.enumerated() {
+            let title = at < running.count ? running[at].menuTitle(at: now) : ""
+            if item.title != title { item.title = title }
+            item.isHidden = title.isEmpty
+        }
     }
 
     func refresh() {
@@ -50,6 +72,7 @@ final class StatusMenuExtras: NSObject {
             item.title = title ?? ""
             item.isHidden = title == nil
         }
+        refreshRunning()
         refreshPhones()
     }
 
@@ -75,6 +98,7 @@ final class StatusMenuExtras: NSObject {
         return item
     }
 
+    @objc private func showRunning() { openHome() }
     @objc private func stopControl() { environment.remotePc.stopHere() }
     @objc private func stopRecording() { environment.screenRecording.stop() }
     @objc private func stopCameraRecording() { if environment.cameraRecording.phase == .recording { environment.cameraRecording.toggle() } }
