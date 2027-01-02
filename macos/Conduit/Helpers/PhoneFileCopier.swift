@@ -449,8 +449,8 @@ public enum PhoneFileCopier {
             var offset: UInt32 = 0
             while true {
                 do {
-                    let page = try await patiently(phone, progress) { _ in try await phone.list(remote, offset: offset, limit: page) }
-                    for entry in page.entries {
+                    let part = try await patiently(phone, progress) { _ in try await phone.list(remote, offset: offset, limit: page) }
+                    for entry in part.entries {
                         guard let url = destinations.reserve(in: folder, name: entry.name) else {
                             out.fail("No free name in \(folder.lastPathComponent)")
                             continue
@@ -458,12 +458,12 @@ public enum PhoneFileCopier {
                         held.append(url)
                         if entry.isDir { todo.append((entry.path, url, top)) } else { files.append((entry.path, url, top)) }
                     }
-                    offset += UInt32(clamping: page.entries.count)
+                    offset += UInt32(clamping: part.entries.count)
                     if held.count >= maxEntries {
                         if out.error == nil { out.error = tooMany }
                         todo = []
                     }
-                    if !page.hasMore || page.entries.isEmpty || held.count >= maxEntries { break }
+                    if !part.hasMore || part.entries.isEmpty || held.count >= maxEntries { break }
                 } catch {
                     if Task.isCancelled { return cancelled() }
                     out.fail(phone.explain(error))
