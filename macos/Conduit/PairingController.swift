@@ -8,6 +8,8 @@ import Foundation
 @MainActor
 final class PairingController: ObservableObject {
     @Published private(set) var isPairing = false
+    /// A code is on this screen and the phone has to scan it; false while it pairs over the cable or with a typed code.
+    private(set) var waitsForScan = false
     @Published private(set) var pairedPeerId: String?
     @Published private(set) var pairedDeviceName: String?
     @Published private(set) var lastError: String?
@@ -292,6 +294,7 @@ final class PairingController: ObservableObject {
             return .failure(err)
         }
 
+        waitsForScan = false
         isPairing = true
         lastError = nil
         onChange?()
@@ -356,6 +359,7 @@ final class PairingController: ObservableObject {
     func autoPairOverUsb(serial: String, replacing old: String? = nil) async -> Result<(name: String, nowInUse: Bool), Error> {
         guard !isBusy else { return .failure(PairingControllerError.alreadyInProgress) }
         guard let adbPath = TunnelModel.locateADB() else { return .failure(PairingControllerError.noAdb) }
+        waitsForScan = false
         isPairing = true
         onChange?()
         let result: Result<(PairedCredentials, Bool), Error> = await Task.detached(priority: .userInitiated) {
@@ -429,6 +433,7 @@ final class PairingController: ObservableObject {
         }
         guard !isPairing, !isUnpairing else { return }
 
+        waitsForScan = true
         isPairing = true
         awaitingPostPairConnect = false
         qrCancelledByUser = false

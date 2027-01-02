@@ -259,7 +259,7 @@ struct HomeView: View {
         case .connected where env.tunnel.state == .active:
             return PhoneLine.connected(env.linkWay, battery: battery.map { Int($0.levelPct) }, isCharging: battery?.isCharging ?? false)
         case .connected: return "Connecting…"
-        case _ where env.pairing.isPairing: return "Waiting for your phone to scan the code…"
+        case _ where env.pairing.isPairing: return env.pairing.waitsForScan ? "Waiting for your phone to scan the code…" : "Pairing…"
         case .away: return PhoneLine.away(lastSeen: env.lastSeen, now: now)
         case .guide: return "Your phone and this Mac, together. No account, no server"
         case .loading:

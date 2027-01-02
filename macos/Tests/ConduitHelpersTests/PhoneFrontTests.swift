@@ -32,7 +32,8 @@ import Testing
         }
         private let fake: String
 
-        func write(_ file: String, _ text: String) throws { try text.write(to: dir.appendingPathComponent(file), atomically: false, encoding: .utf8) }
+        /// In one piece: the script may look at any moment, and an empty "power" reads as asleep.
+        func write(_ file: String, _ text: String) throws { try text.write(to: dir.appendingPathComponent(file), atomically: true, encoding: .utf8) }
         func read(_ file: String) -> String { (try? String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)) ?? "" }
         /// `extra`: what vivo prints behind the name.
         func window(_ name: String?, extra: String = "", display: Int = 0) -> String {
