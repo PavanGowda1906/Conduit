@@ -48,6 +48,17 @@ class ClipboardBridgeTest {
     }
 
     @Test
+    fun saysThatSomethingArrivedOnlyWhenItDid() {
+        val seen = mutableListOf<Boolean>()
+        val b = ClipboardBridge(platform) { seen += it }
+        b.setText("hello")
+        b.setImage("image/png", png)
+        assertThrows(DeviceException::class.java) { b.setText("a".repeat(DeviceCodec.MAX_CLIP_TEXT_BYTES + 1)) }
+        assertThrows(DeviceException::class.java) { b.setImage("image/jpeg", png) }
+        assertEquals(listOf(false, true), seen)
+    }
+
+    @Test
     fun textRoundtripAndSizeCap() {
         bridge.setText("hello")
         platform.appInForeground = true

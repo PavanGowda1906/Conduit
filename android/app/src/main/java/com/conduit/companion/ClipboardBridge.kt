@@ -65,12 +65,14 @@ interface ClipboardPlatform {
     fun readImage(maxBytes: Int): ClipImage?
 }
 
-class ClipboardBridge(private val platform: ClipboardPlatform) {
+/** [onReceived] hears that the computer put something here (true: a picture), never what. */
+class ClipboardBridge(private val platform: ClipboardPlatform, private val onReceived: (image: Boolean) -> Unit = {}) {
     fun setText(text: String) {
         if (text.toByteArray(Charsets.UTF_8).size > DeviceCodec.MAX_CLIP_TEXT_BYTES) {
             throw DeviceException(Rpc.STATUS_PAYLOAD_TOO_LARGE, "text too large")
         }
         platform.writeText(text)
+        onReceived(false)
     }
 
     fun getText(): String {
@@ -84,6 +86,7 @@ class ClipboardBridge(private val platform: ClipboardPlatform) {
     fun setImage(mime: String, bytes: ByteArray) {
         ClipboardValidation.validateImage(mime, bytes)
         platform.writeImage(ClipImage(mime, bytes))
+        onReceived(true)
     }
 
     fun getImage(): ClipImage {

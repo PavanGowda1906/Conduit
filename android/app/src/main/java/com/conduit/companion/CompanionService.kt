@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -202,7 +203,7 @@ class CompanionService : Service() {
         )
         telemetryBridge = telemetry
         telemetryInstance = telemetry
-        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this)), telemetry)
+        deviceBackend = DefaultDeviceBackend(ClipboardBridge(AndroidClipboardPlatform(this), ::showClipReceived), telemetry)
         telemetry.start()
         registerNetworkWatchers()
         appsBridge = AppsBridge(this)
@@ -592,6 +593,12 @@ class CompanionService : Service() {
     )
 
     /** Swaps the ongoing row to show (or drop) the "Stop ringing" action. */
+    /** A short message that the computer put something on the clipboard here, never what. */
+    private fun showClipReceived(image: Boolean) {
+        val text = if (image) R.string.clipboard_received_image else R.string.clipboard_received_text
+        mainHandler.post { Toast.makeText(applicationContext, text, Toast.LENGTH_SHORT).show() }
+    }
+
     private fun updateNotification(@Suppress("UNUSED_PARAMETER") ringing: Boolean) {
         if (running) post(buildNotification())
     }

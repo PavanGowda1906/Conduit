@@ -101,6 +101,8 @@
     </plurals>
     <string name="action_send_clipboard">Send clipboard</string>
     <string name="clipboard_push_sent">Clipboard sent to your computer</string>
+    <string name="clipboard_received_text">Text received from your computer</string>
+    <string name="clipboard_received_image">Picture received from your computer</string>
     <string name="clipboard_push_empty">Clipboard has no text</string>
     <string name="clipboard_push_too_large">Clipboard text is too large</string>
     <string name="media_channel_name">Screen &amp; camera requests from computer</string>
