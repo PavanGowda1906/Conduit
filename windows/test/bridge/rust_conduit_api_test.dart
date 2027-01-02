@@ -136,6 +136,47 @@ void main() {
     expect((await api.phoneRoster()).phones, isEmpty);
   });
 
+  test('USB: an offer found before its page is there waits for it, until it is answered', () async {
+    lib.usbEnabled = true;
+    final api = await start();
+    lib.offers.add(const rust.UsbOffer(id: 'usb-1', model: 'Model'));
+    await pumpEventQueue();
+    Future<List<String>> seenNow() async {
+      final seen = <String>[];
+      final sub = api.usbPairOffers.listen((o) => seen.add(o.offerId));
+      await pumpEventQueue();
+      await sub.cancel();
+      return seen;
+    }
+
+    expect(await seenNow(), ['usb-1']);
+    expect(lib.calls, isNot(contains('beginUsb usb-1')), reason: 'only a question');
+    await api.declineUsbPair('usb-1');
+    expect(await seenNow(), isEmpty);
+    lib.offers.add(const rust.UsbOffer(id: 'usb-2', model: 'Model'));
+    await pumpEventQueue();
+    lib.held.complete(const rust.HeldPairing(deviceName: 'Phone', sasCode: '123456'));
+    await api.startUsbPairing('usb-2');
+    expect(await seenNow(), isEmpty, reason: 'never asked twice');
+  });
+
+  test('USB: after "Codes match" the phone shows up at once, and forgetting it ends cleanly', () async {
+    lib.usbEnabled = true;
+    final api = await start();
+    await pumpEventQueue();
+    lib.offers.add(const rust.UsbOffer(id: 'usb-1', model: 'Model'));
+    await pumpEventQueue();
+    lib.held.complete(const rust.HeldPairing(deviceName: 'Phone', sasCode: '123456'));
+    final s = await api.startUsbPairing('usb-1');
+    const wait = Duration(seconds: 5);
+    expect((await api.confirmPairing(s.id).timeout(wait)).stage, PairingStage.paired);
+    final roster = await api.phoneRoster();
+    expect(roster.phones, hasLength(1));
+    await api.forgetPhone(roster.phones.single.id).timeout(wait);
+    expect((await api.phoneRoster()).phones, isEmpty);
+    await api.dispose().timeout(wait);
+  });
+
   test('session states are mapped and numbered', () async {
     lib.phones = [const rust.SavedPhone(id: 'peer', name: 'Phone', inUse: true)];
     final api = await start();
@@ -146,12 +187,15 @@ void main() {
     lib.session
       ..add(info(rust.TunnelState.connecting, rust.RouteKind.disconnected))
       ..add(info(rust.TunnelState.active, rust.RouteKind.wifi))
-      ..add(info(rust.TunnelState.reconnecting, rust.RouteKind.disconnected, sys.Problem.authRejected));
+      ..add(info(rust.TunnelState.reconnecting, rust.RouteKind.disconnected, sys.Problem.authRejected))
+      // A phone that was unpaired there only hangs up.
+      ..add(info(rust.TunnelState.reconnecting, rust.RouteKind.disconnected, sys.Problem.other));
     await pumpEventQueue();
     expect(seen.map((s) => (s.phase, s.route, s.lastError)), [
       (SessionPhase.connecting, ConnectionRoute.searching, null),
       (SessionPhase.connected, ConnectionRoute.wifiLan, null),
       (SessionPhase.backoff, ConnectionRoute.searching, FailureCode.notPaired),
+      (SessionPhase.backoff, ConnectionRoute.searching, FailureCode.connectionFailed),
     ]);
     expect(seen.last.phoneId, 'peer');
     expect(seen[1].sequence, greaterThan(seen[0].sequence));

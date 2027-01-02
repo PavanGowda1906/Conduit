@@ -4,7 +4,9 @@
 
   A serial is eligible only when its `adb devices -l` line
     - is in state `device`,
-    - has both `usb:` and `model:` fields (ADB gadgets such as an Arduino have no `model:`),
+    - has a `model:` field (ADB gadgets such as an Arduino have none),
+    - has a `usb:` field; adb on Windows may leave it out, then Windows must have a USB device with exactly
+      this serial number plugged in,
     - is not `host:port` (so never :5555), not a 127.0.0.1: bridge serial, not an mDNS / TLS serial,
       and contains only [A-Za-z0-9._-], at most 64 characters,
   and `adb -s <serial> shell pm path com.conduit.companion` prints a `package:` line.
@@ -29,24 +31,30 @@ Set-StrictMode -Version Latest
 
 $Package = 'com.conduit.companion'
 
-function Get-EligibleSerial([string]$Listing) {
+# Asks Windows, not the device. No answer counts as no. Same rule as rust/host/src/usb_bus.rs.
+function Test-PluggedIn([string]$Serial) {
+  try { $ids = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | ForEach-Object { $_.InstanceId }) } catch { return $false }
+  return [bool]@($ids | Where-Object { $_ -match '^USB\\VID_[^\\]+\\([^\\&]+)$' -and $Matches[1] -ceq $Serial })
+}
+
+function Get-EligibleSerial([string]$Listing, [scriptblock]$PluggedIn) {
   foreach ($line in ($Listing -split "\r?\n")) {
     $parts = @($line.Trim() -split '\s+')
     if ($parts.Count -lt 3 -or $parts[1] -cne 'device') { continue }
     $serial = $parts[0]
     $fields = @($parts[2..($parts.Count - 1)])
-    if (-not @($fields | Where-Object { $_ -cmatch '^usb:.' })) { continue }
     if (-not @($fields | Where-Object { $_ -cmatch '^model:.' })) { continue }
     if ($serial -match '\._tcp') { continue }                      # mDNS / TLS serials
     if ($serial -match '^127\.0\.0\.1') { continue }
     if ($serial -cnotmatch '\A[A-Za-z0-9._-]{1,64}\z') { continue } # no ':' either: never host:port
+    if (-not @($fields | Where-Object { $_ -cmatch '^usb:.' }) -and -not (& $PluggedIn $serial)) { continue }
     $serial
   }
 }
 
 # Returns @{ Code; Serial; Message }. $HasCompanion takes a serial and returns a boolean.
-function Resolve-PhoneSerial([string]$Listing, [string]$Pinned, [scriptblock]$HasCompanion) {
-  $eligible = @(Get-EligibleSerial $Listing)
+function Resolve-PhoneSerial([string]$Listing, [string]$Pinned, [scriptblock]$HasCompanion, [scriptblock]$PluggedIn) {
+  $eligible = @(Get-EligibleSerial $Listing $PluggedIn)
   if ($Pinned) {
     if ($eligible -cnotcontains $Pinned) {
       return @{ Code = 1; Serial = ''; Message = 'the pinned serial is not an attached USB Android phone in state "device"' }
@@ -95,9 +103,9 @@ function Invoke-Adb([string]$Adb, [string[]]$Arguments) {
 function Invoke-SelfTest {
   $script:pass = 0
   $script:fail = 0
-  function Check([string]$Name, [int]$Code, [string]$Serial, [string]$Pinned, [string[]]$Installed, [string[]]$Lines) {
+  function Check([string]$Name, [int]$Code, [string]$Serial, [string]$Pinned, [string[]]$Installed, [string[]]$Lines, [string[]]$Plugged = @()) {
     $listing = (@('List of devices attached') + $Lines) -join "`r`n"
-    $r = Resolve-PhoneSerial $listing $Pinned { param($s) $Installed -ccontains $s }.GetNewClosure()
+    $r = Resolve-PhoneSerial $listing $Pinned { param($s) $Installed -ccontains $s }.GetNewClosure() { param($s) $Plugged -ccontains $s }.GetNewClosure()
     if ($r.Code -eq $Code -and $r.Serial -ceq $Serial) { $script:pass++; Write-Host "ok    $Name" }
     else { $script:fail++; Write-Host "FAIL  $Name (code $($r.Code), want $Code)" }
   }
@@ -136,6 +144,14 @@ function Invoke-SelfTest {
   Check 'pinned gadget refused' 1 '' 'TESTGADGET01' $all @($gadget)
   Check 'pin without the companion' 1 '' 'TESTSERIAL01' @() @($one)
 
+  # adb on Windows may leave out `usb:`.
+  $bare = 'TESTSERIAL01   device product:x model:Phone_A device:x transport_id:3'
+  Check 'no usb:, but plugged in' 0 'TESTSERIAL01' '' $all @($bare) @('TESTSERIAL01')
+  Check 'no usb:, not plugged in' 1 '' '' $all @($bare)
+  Check 'no usb:, another serial plugged in' 1 '' '' $all @($bare) @('testserial01', 'TESTSERIAL02')
+  Check 'network serials stay out' 1 '' '' $all @($tcp, $bridge, $mdns) $all
+  Check 'gadget stays out' 1 '' '' $all @('TESTGADGET01 device transport_id:5') $all
+
   Write-Host "$script:pass passed, $script:fail failed"
   if ($script:fail) { return 1 }
   return 0
@@ -151,7 +167,7 @@ $pinned = if ($env:CONDUIT_PHONE_SERIAL) { $env:CONDUIT_PHONE_SERIAL } else { "$
 $result = Resolve-PhoneSerial $listing $pinned {
   param($serial)
   "$(Invoke-Adb $adb @('-s', $serial, 'shell', 'pm', 'path', $Package))" -match '(?m)^package:'
-}
+} { param($serial) Test-PluggedIn $serial }
 if ($result.Code) { [Console]::Error.WriteLine("error: $($result.Message)"); exit $result.Code }
 Write-Output $result.Serial
 exit 0

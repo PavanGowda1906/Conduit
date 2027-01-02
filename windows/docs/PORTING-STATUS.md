@@ -130,8 +130,8 @@ How some of it behaves:
 - **No source in the protocol:** mobile network, signal and Wi-Fi name stay empty; `quietCount` stays 0 until the quiet hours
   of D5. Screenshots from the phone have no contract member yet.
 
-**USB pairing is switched off** (`USB_PAIRING` in `rust/src/api/usb_offers.rs`): it was tested without a phone only. To
-turn it on, install the phone app from this branch, start Conduit with `CONDUIT_USB_PAIRING=1` and check on a real phone:
+**USB pairing is switched off** (`USB_PAIRING` in `rust/src/api/usb_offers.rs`): steps 2 and 5 are not complete yet
+(below). To check, install the phone app from this branch, start Conduit with `CONDUIT_USB_PAIRING=1` and use a real phone:
 
 1. Plug in: the warning comes first, and the phone shows nothing yet.
 2. Continue: the same code on both. Before the click, the PC list is empty and the old computer still connects.
@@ -140,7 +140,13 @@ turn it on, install the phone app from this branch, start Conduit with `CONDUIT_
    saved on either side, and the old computer still connects.
 5. With an older phone app: "Update the Conduit app on the phone", and nothing paired.
 
-Not tried yet at all: any real phone, Android 9 to 16, any brand.
+**Tried on 2027-01-02** with one realme RMX3867 (Android 16), by hand, with the PC's store checked after each step:
+steps 1 to 4 pass, apart from everything about an old computer (this phone had none). The PC shows the phone as connected
+without a restart, still does after one, and "Forget" brings the question back. Found and fixed on the way: adb on Windows
+leaves out `usb:`; the question got lost when the phone was plugged in before the app started; the app hung after
+"Codes match" (it awaited the end of a Rust stream).
+
+Not tried yet: an old computer that loses or keeps access, an older phone app (step 5), Android 9 to 15, other brands.
 
 Checked 2027-01-02 without a phone: `flutter test` 698 passed, analyzer clean, `conduit_host` 77 and bridge 6 passed, shared
 core 535 passed, release build made and opened. Phone app on Windows: 697 of 706 passed; the other 9 (`AndroidVfsBackendTest`,

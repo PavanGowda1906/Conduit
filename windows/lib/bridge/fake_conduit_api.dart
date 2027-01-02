@@ -1526,6 +1526,7 @@ class FakeConduitApi implements ConduitApi {
         FailureCode.internal => 'Something went wrong.',
         FailureCode.usbRequired => 'This works over the USB cable only.',
         FailureCode.storageFull => 'There is not enough free space.',
+        FailureCode.connectionFailed => 'The connection to the phone failed.',
       };
 
   int _taskOrder = 0;

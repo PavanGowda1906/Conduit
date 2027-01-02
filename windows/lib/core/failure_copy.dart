@@ -26,6 +26,7 @@ String failureTitle(FailureCode c) => switch (c) {
       FailureCode.internal => 'Something went wrong',
       FailureCode.usbRequired => 'This needs the USB cable',
       FailureCode.storageFull => 'Not enough free space',
+      FailureCode.connectionFailed => 'The phone does not accept the connection',
     };
 
 String failureHint(FailureCode c) => switch (c) {
@@ -48,6 +49,7 @@ String failureHint(FailureCode c) => switch (c) {
       FailureCode.internal => 'Try again. If it keeps happening, copy diagnostics from Settings > About.',
       FailureCode.usbRequired => 'Plug the phone in, with USB debugging turned on, and try again.',
       FailureCode.storageFull => 'Free some space on the phone or on this PC and try again.',
+      FailureCode.connectionFailed => 'If you unpaired this PC on the phone, forget the phone in Settings > Phones and pair again.',
     };
 
 enum MessageTone { info, success, warning, error }

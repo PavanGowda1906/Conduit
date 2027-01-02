@@ -24,8 +24,9 @@ pub fn is_valid_usb_serial(s: &str) -> bool {
     !s.starts_with('-') && !s.contains("._adb") && !s.ends_with("._tcp") && !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-/// Parses `adb devices -l`: USB phones in state `device` that report a `model:`.
-pub fn parse_devices(output: &str) -> Vec<UsbPhone> {
+/// Parses `adb devices -l`: USB phones in state `device` that report a `model:`. adb on Windows may leave out `usb:`; then
+/// `plugged_in` has to confirm that a USB device with exactly this serial number is there.
+pub fn parse_devices(output: &str, plugged_in: impl Fn(&str) -> bool) -> Vec<UsbPhone> {
     let mut out = Vec::new();
     for line in output.lines() {
         let mut parts = line.split_whitespace();
@@ -34,11 +35,11 @@ pub fn parse_devices(output: &str) -> Vec<UsbPhone> {
             continue;
         }
         let fields: Vec<&str> = parts.collect();
-        if !fields.iter().any(|f| f.starts_with("usb:")) {
-            continue;
-        }
         let Some(model) = fields.iter().find_map(|f| f.strip_prefix("model:")) else { continue };
         if model.is_empty() {
+            continue;
+        }
+        if !fields.iter().any(|f| f.starts_with("usb:")) && !plugged_in(serial) {
             continue;
         }
         out.push(UsbPhone { serial: serial.to_string(), model: model.replace('_', " ") });
@@ -198,7 +199,7 @@ pub(crate) async fn host(adb: &Path, args: &[&str], timeout: Duration) -> Result
 /// `adb devices -l` (a host query: no `-s` needed).
 pub async fn list_phones(adb: &Path) -> Result<Vec<UsbPhone>, AdbError> {
     let o = output(adb, &["devices", "-l"], Duration::from_secs(5), MAX_STDOUT).await?;
-    Ok(parse_devices(&o.stdout))
+    Ok(parse_devices(&o.stdout, crate::usb_bus::has_serial))
 }
 
 /// Whether the companion is installed on `serial` (`pm path`).
@@ -244,7 +245,7 @@ OFFLINE1               offline usb:1-2 model:Pixel_8 transport_id:8
 
     #[test]
     fn keeps_only_authorised_usb_phones_with_a_model() {
-        let phones = parse_devices(FIXTURE);
+        let phones = parse_devices(FIXTURE, |_| false);
         assert_eq!(
             phones,
             vec![
@@ -254,6 +255,27 @@ OFFLINE1               offline usb:1-2 model:Pixel_8 transport_id:8
         );
         // The Arduino (no model:) is never a candidate.
         assert!(!phones.iter().any(|p| p.serial == "9000000001"));
+    }
+
+    /// As adb 37 writes it on Windows 11.
+    #[test]
+    fn without_usb_windows_has_to_confirm_the_cable() {
+        let list = "List of devices attached
+TESTSERIAL00001        device product:x model:RMX3867 device:x transport_id:1
+TESTGADGET01           device transport_id:2
+emulator-5554          device product:x model:sdk_gphone64 device:x transport_id:3
+192.0.2.20:5555        device product:x model:RMX3867 device:x transport_id:4
+127.0.0.1:52344        device product:x model:RMX3867 device:x transport_id:5
+adb-TESTSERIAL00001-abc._adb-tls-connect._tcp device product:x model:RMX3867 device:x transport_id:6
+TESTSERIAL00003        unauthorized transport_id:7
+";
+        let found = |plugged: &[&str]| parse_devices(list, |s| plugged.contains(&s)).into_iter().map(|p| p.serial).collect::<Vec<_>>();
+        assert_eq!(found(&["TESTSERIAL00001"]), ["TESTSERIAL00001"]);
+        assert!(found(&[]).is_empty());
+        assert!(found(&["testserial00001", "TESTSERIAL0000"]).is_empty(), "exactly this one");
+        // Whatever Windows says, the other rules stay.
+        let others = ["TESTGADGET01", "192.0.2.20:5555", "127.0.0.1:52344", "adb-TESTSERIAL00001-abc._adb-tls-connect._tcp", "TESTSERIAL00003"];
+        assert!(found(&others).is_empty());
     }
 
     #[test]
@@ -299,7 +321,7 @@ OFFLINE1               offline usb:1-2 model:Pixel_8 transport_id:8
         assert_eq!(wanted_serial([Some("A1".into()), Some("B2".into())], one), Ok(Some("A1".into())));
         assert_eq!(wanted_serial([Some("192.0.2.20:5555".into()), None], one), Err(AdbError::InvalidSerial));
 
-        let phones = parse_devices(FIXTURE);
+        let phones = parse_devices(FIXTURE, |_| false);
         assert_eq!(eligible(phones.clone(), None).len(), 2);
         assert_eq!(eligible(phones.clone(), one).len(), 1);
         // The pinned phone is not attached: the other phone must not take its place.

@@ -11,7 +11,9 @@ The rules of `../CLAUDE.md` apply here too; the ones that matter most:
 2. **Alerts are our own overlay windows**, never Windows toasts: the Action Center keeps toast text in a database. The one
    system toast allowed takes `GenericToastKind` and is off by default.
 3. **Paired-phone-only adb.** Every device command passes `-s <serial>`; serials only from `adb devices -l` (state
-   `device`, `usb:` and `model:` fields, no `host:port`, mDNS or bridge serials) with the companion installed; never plain
+   `device`, `usb:` and `model:` fields, no `host:port`, mDNS or bridge serials) with the companion installed. adb on Windows
+   may leave out `usb:`: then Windows itself must report a USB device with exactly that serial as plugged in
+   (`rust/host/src/usb_bus.rs`), else the phone is refused (user decision, 2027-01-02). Never plain
    `adb <cmd>`, never "the first device". Scripts get the serial from `scripts/phone-serial.ps1`. Every adb spawn uses
    `CREATE_NO_WINDOW`: Rust via `adb_command`; Dart `Process.start`/`run` gets it in the default
    `ProcessStartMode.normal`, so never use `detached`, `detachedWithStdio`, `inheritStdio` or `runInShell: true`.

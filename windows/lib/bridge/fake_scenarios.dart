@@ -127,6 +127,7 @@ const fakeScenarioNames = [
 const errorScanFailures = {
   'connect': FailureCode.adbNotFound,
   'probeNow': FailureCode.hostUnavailable,
+  'disconnect': FailureCode.connectionFailed,
   'ping': FailureCode.timeout,
   'setActivePhone': FailureCode.notPaired,
   'submitPairingCode': FailureCode.pairingFailed,

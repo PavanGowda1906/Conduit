@@ -207,8 +207,8 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
     _bleOut.close();
     _usbOut.close();
     _addressesOut.close();
-    await _sessionSub?.cancel();
-    await _offerSub?.cancel();
+    unawaited(_sessionSub?.cancel());
+    unawaited(_offerSub?.cancel());
     // What the phone put on the clipboard does not outlive the app.
     await _quietly(pc.pcClipClearIfOurs);
     try {
@@ -296,7 +296,7 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
       _forgetContent();
     }
     _contentOf = _phoneId;
-    await _sessionSub?.cancel();
+    unawaited(_sessionSub?.cancel());
     _sessionSub = client.watchSession().listen((s) => unawaited(_onSession(s)), onError: (Object _) {});
     final c = _settings.connection;
     await _quietly(() => sys.setTransportMode(mode: _rustMode(c.transportMode)));
@@ -412,7 +412,7 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
       sys.Problem.usbUnavailable => (ProblemSeverity.info, 'The phone is not reachable over USB.'),
       sys.Problem.pausedOnPhone => (ProblemSeverity.info, 'This PC was disconnected on the phone.'),
       sys.Problem.turnedOffOnPhone => (ProblemSeverity.info, 'Conduit is turned off on the phone.'),
-      sys.Problem.other => (ProblemSeverity.warn, 'The connection failed.'),
+      sys.Problem.other => (ProblemSeverity.warn, 'The phone does not accept the connection. If you unpaired this PC there, forget the phone here and pair again.'),
     };
     final id = 'connection.${p.name}';
     final next = Problem(id: id, severity: severity, message: message, since: _now(), count: (_problemsSeen[id]?.count ?? 0) + 1);
@@ -460,7 +460,7 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
         null => null,
         sys.Problem.authRejected => FailureCode.notPaired,
         sys.Problem.pausedOnPhone || sys.Problem.turnedOffOnPhone => FailureCode.permissionDenied,
-        sys.Problem.other => FailureCode.internal,
+        sys.Problem.other => FailureCode.connectionFailed,
         _ => FailureCode.phoneOffline,
       };
 
@@ -554,7 +554,7 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
         await pair.forgetPhone(id: phoneId);
         await _publishRoster();
         if (client.hasClient()) return;
-        await _sessionSub?.cancel();
+        unawaited(_sessionSub?.cancel());
         _sessionSub = null;
         _setSession(phase: SessionPhase.idle, route: ConnectionRoute.disconnected);
         _forgetContent();
@@ -673,8 +673,10 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
       _confirming = null;
     }
     final done = _put(s.copyWith(stage: PairingStage.paired));
-    await _quietly(_offerSub?.cancel);
+    // Never awaited: cancelling a stream from Rust completes only with its next event, or when Rust ends it.
+    unawaited(_offerSub?.cancel());
     _offerSub = null;
+    _offer = null;
     await _quietly(usb.stopUsbOffers);
     try {
       await _publishRoster();
@@ -696,23 +698,42 @@ class RustConduitApi extends _Shared with _Alerts, _Media, _Shell, _Mirror, _PcM
   void _watchOffers() {
     if (_disposed || !usb.usbPairingEnabled()) return;
     unawaited(_offerSub?.cancel());
+    _offer = null;
     _offerSub = usb.watchUsbOffers().listen((o) {
-      if (!_disposed) _offersCtl.add(UsbPairOffer(offerId: o.id, deviceLabel: o.model, sas: '', expiresAt: _now().add(_window)));
+      if (_disposed) return;
+      _offer = o;
+      _offersCtl.add(_shownOffer(o));
     }, onError: (Object _) {});
   }
 
+  /// The phone on offer that nobody answered yet. It is mostly found before the page that asks is there (the phone was
+  /// plugged in already, or the first-run setup is open).
+  rust.UsbOffer? _offer;
+
+  /// The time to answer starts when it is shown.
+  UsbPairOffer _shownOffer(rust.UsbOffer o) => UsbPairOffer(offerId: o.id, deviceLabel: o.model, sas: '', expiresAt: _now().add(_window));
+
+  void _answered(String offerId) {
+    if (_offer?.id == offerId) _offer = null;
+  }
+
   @override
-  Stream<UsbPairOffer> get usbPairOffers => _offersCtl.stream;
+  late final Stream<UsbPairOffer> usbPairOffers = Stream.multi((c) {
+    if (_offer case final o?) c.add(_shownOffer(o));
+    final sub = _offersCtl.stream.listen(c.add, onDone: c.close);
+    c.onCancel = sub.cancel;
+  }, isBroadcast: true);
 
   @override
   Future<PairingSession> startUsbPairing(String offerId) async {
+    _answered(offerId);
     final s = _begin(PairingMethod.usbZeroClick, PairingStage.awaitingPhone);
     return _exchange(s, () => pair.beginUsbPairing(id: s.id, offerId: offerId));
   }
 
   /// Nothing was exchanged for an offer, so there is nothing to undo.
   @override
-  Future<void> declineUsbPair(String offerId) async {}
+  Future<void> declineUsbPair(String offerId) async => _answered(offerId);
 
   // D14: settings ---------------------------------------------------------------------------------------
 

@@ -214,7 +214,7 @@ class RustStandIn implements RustLibApi {
   @override
   Stream<client.SessionInfo> crateApiClientWatchSession() {
     calls.add('watchSession');
-    return (session = StreamController()).stream;
+    return _likeTheBridge((session = StreamController()).stream);
   }
 
   @override
@@ -238,7 +238,15 @@ class RustStandIn implements RustLibApi {
   @override
   bool crateApiUsbOffersUsbPairingEnabled() => usbEnabled;
   @override
-  Stream<rust.UsbOffer> crateApiUsbOffersWatchUsbOffers() => offers.stream;
+  Stream<rust.UsbOffer> crateApiUsbOffersWatchUsbOffers() => _likeTheBridge(offers.stream);
+
+  /// A stream of flutter_rust_bridge is an `async*` loop: `cancel()` only completes when one more event comes or Rust ends
+  /// the stream. Whoever awaits it can wait forever.
+  Stream<T> _likeTheBridge<T>(Stream<T> events) async* {
+    await for (final e in events) {
+      yield e;
+    }
+  }
 
   @override
   rust.PairingCodeInfo crateApiPairingParsePairingCode({required String code}) =>

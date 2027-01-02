@@ -85,6 +85,9 @@ enum FailureCode {
 
   /// Not enough free space, on the phone or on this PC (X1 2027-01-02).
   storageFull,
+
+  /// The connection fails without a reason, as with a phone that was unpaired there: it only hangs up (X1 2027-01-02).
+  connectionFailed,
 }
 
 /// The only error type that crosses the bridge. [message] is short, safe user-facing English; [detail] is

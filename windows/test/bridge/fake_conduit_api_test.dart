@@ -105,6 +105,7 @@ void main() {
 
       await hit(api.connect);
       await hit(api.probeNow);
+      await hit(api.disconnect);
       await hit(api.ping);
       await hit(() => api.setActivePhone(demoPhoneId));
       await hit(() => api.submitPairingCode('x', '123456'));

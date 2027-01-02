@@ -32,6 +32,7 @@ pub mod scrcpy;
 pub mod shell;
 pub mod upstream;
 pub mod wireless;
+mod usb_bus;
 pub mod usb_pair;
 pub mod window;
 pub mod winmgmt;

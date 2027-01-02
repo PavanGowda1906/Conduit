@@ -24,6 +24,7 @@ It has no Flutter dependency, so its tests run without a Flutter build.
 | `clipboard`, `dib` | the PC clipboard: every write private, one-time codes for 45 s, clear if ours; the bitmap layout | |
 | `creds` | the pairings in Credential Manager (`CNDW` v1), on this PC only, one entry per phone | |
 | `hold` | a finished pairing waits here, in memory, for "Codes match" | |
+| `usb_bus` | the serial numbers on this PC's USB ports, asked from Windows: proof of the cable when adb writes no `usb:` | |
 | `usb_pair` | the phone's side of USB pairing, asked through adb; both sides hold | try it with a phone, then turn it on (`PORTING-STATUS.md`, A3) |
 | `prefs` | `%LOCALAPPDATA%\Conduit\settings.json`; the app's settings are under `app` | |
 | `proc` | children without a window that end with the app; stopping one gently | |
