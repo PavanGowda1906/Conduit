@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn no_phone() -> BridgeError {
-    BridgeError::new(ErrorKind::NotConnected, "This needs the phone on USB.")
+    BridgeError::new(ErrorKind::NeedsUsb, "This needs the phone on USB.")
 }
 
 async fn target() -> Result<(PathBuf, String), BridgeError> {
-    let adb_path = adb::locate_adb().ok_or_else(|| BridgeError::platform("adb not found: install Android platform-tools"))?;
+    let adb_path = adb::locate_adb().ok_or_else(|| BridgeError::new(ErrorKind::AdbMissing, "adb not found: install Android platform-tools"))?;
     let saved = creds::load().map_err(|e| BridgeError::platform(e.to_string()))?.and_then(|c| c.usb_serial);
     match adb::paired_phone(&adb_path, saved.as_deref()).await {
         Ok(serial) => Ok((adb_path, serial)),
@@ -68,6 +68,12 @@ pub async fn open_app_info(pkg: String) -> Result<(), BridgeError> {
         true,
     )
     .await
+}
+
+/// Force stops the app on the phone.
+pub async fn stop_app(pkg: String) -> Result<(), BridgeError> {
+    let p = package(&pkg)?;
+    exec(vec!["shell".into(), "am".into(), "force-stop".into(), p], Duration::from_secs(10), true).await
 }
 
 /// Removes the app and its data. Refused for the Conduit companion.

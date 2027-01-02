@@ -75,7 +75,7 @@ void main() {
     final cfg = h.api.lastShellConfig!;
     expect(cfg.overlayIconState, OverlayIconState.connected);
     expect(cfg.systrayTooltip, 'Conduit: Connected over USB');
-    expect(cfg.trayMenu.map((m) => m.id), containsAll(['open.home', 'mirror.start', 'sendToPhone', 'open.settings']));
+    expect(cfg.trayMenu.map((m) => m.id), ['open.home', 'mirror.start', 'sendToPhone', 'open.settings', 'quit']);
     await h.api.disconnect();
     await settle(t);
     expect(h.api.lastShellConfig!.overlayIconState, OverlayIconState.none);

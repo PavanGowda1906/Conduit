@@ -1446,6 +1446,15 @@ class FakeConduitApi implements ConduitApi {
     return const ShellIntegrationStatus(kind: ShellIntegrationKind.sendToPhone, enabled: false, available: false, detail: 'notYetAvailable');
   }
 
+  /// Nothing by default, like a build without them; a test puts its own here.
+  List<ShellIntegrationStatus> integrations = const [];
+
+  @override
+  Future<List<ShellIntegrationStatus>> shellIntegrations() async {
+    _enter('shellIntegrations');
+    return integrations;
+  }
+
   @override
   Future<void> setShellIntegrationEnabled(ShellIntegrationKind kind, bool enabled) async {
     _enter('setShellIntegrationEnabled');
@@ -1515,6 +1524,8 @@ class FakeConduitApi implements ConduitApi {
         FailureCode.hostUnavailable => 'A part of Conduit on this PC is not running.',
         FailureCode.notSupported => 'Not available on this PC or build.',
         FailureCode.internal => 'Something went wrong.',
+        FailureCode.usbRequired => 'This works over the USB cable only.',
+        FailureCode.storageFull => 'There is not enough free space.',
       };
 
   int _taskOrder = 0;

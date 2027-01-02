@@ -2,6 +2,9 @@
 
 use super::types::BridgeError;
 use crate::core::{self, on_runtime};
+use crate::jobs;
+use conduit_host::received::Arriving;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneFile {
@@ -97,6 +100,64 @@ pub async fn storage_summary() -> Result<Storage, BridgeError> {
         free_bytes: s.free_bytes,
         all_files_access: s.all_files_access,
     })
+}
+
+/// Names containing `query` below `root`, nearest folders first.
+pub async fn search_files(root: String, query: String, limit: u32) -> Result<FilePage, BridgeError> {
+    let c = core::client()?;
+    on_runtime(async move { c.vfs_search(root, query, limit).await })
+        .await
+        .map(|p| FilePage { entries: p.entries.into_iter().map(PhoneFile::from).collect(), has_more: p.has_more })
+}
+
+/// Downloads to the path the user picked, replacing what is there. The file carries the Mark-of-the-Web
+/// before it gets its name. Ends with `Cancelled` after [`cancel_transfer`]. Returns the size.
+pub async fn run_download(id: String, remote_path: String, local_path: String) -> Result<u64, BridgeError> {
+    let c = core::client()?;
+    jobs::run(id, async move {
+        let target = PathBuf::from(local_path);
+        let arriving = Arriving::for_target(&target)?;
+        let n = c.vfs_download_file(remote_path, arriving.path().to_string_lossy().into_owned()).await?;
+        arriving.replace(&target)?;
+        Ok(n)
+    })
+    .await
+}
+
+/// Uploads a file of this PC; a file of that name on the phone is a `Conflict`.
+pub async fn run_upload(id: String, local_path: String, remote_path: String) -> Result<PhoneFile, BridgeError> {
+    let c = core::client()?;
+    jobs::run(id, async move { Ok(c.vfs_upload_file(local_path, remote_path, false).await?.into()) }).await
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn cancel_transfer(id: String) {
+    jobs::cancel(&id);
+}
+
+/// How far a running transfer got. `name` is the file's name on the phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferProgress {
+    pub to_pc: bool,
+    pub name: String,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+}
+
+/// Cheap: may be asked several times a second. Newest last.
+#[flutter_rust_bridge::frb(sync)]
+pub fn running_transfers() -> Vec<TransferProgress> {
+    let Ok(c) = core::client() else { return Vec::new() };
+    c.vfs_active_transfers()
+        .into_iter()
+        .filter(|t| t.state == conduit_ffi::TransferState::Running)
+        .map(|t| TransferProgress {
+            to_pc: t.direction == conduit_ffi::TransferDirection::ToMac,
+            name: t.name,
+            total_bytes: t.total_bytes,
+            done_bytes: t.done_bytes,
+        })
+        .collect()
 }
 
 /// Downloads to an absolute local path; returns bytes written.

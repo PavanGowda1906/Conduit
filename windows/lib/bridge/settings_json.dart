@@ -44,6 +44,9 @@ Map<String, Object?> settingsToJson(AppSettings s) => {
         'startMinimized': s.shell.startMinimized,
         'startOnLogin': s.shell.startOnLogin,
         'closeToTray': s.shell.closeToTray,
+        'mediaControls': s.shell.mediaControls,
+        'jumpList': s.shell.jumpList,
+        'taskbarBadge': s.shell.taskbarBadge,
         'hotkeys': [for (final h in s.shell.hotkeys) {'actionId': h.actionId, 'chord': h.chord, 'enabled': h.enabled}],
       },
       'appearance': {
@@ -116,6 +119,9 @@ AppSettings settingsFromJson(Object? json) {
       startMinimized: shell.get('startMinimized', d.shell.startMinimized),
       startOnLogin: shell.get('startOnLogin', d.shell.startOnLogin),
       closeToTray: shell.get('closeToTray', d.shell.closeToTray),
+      mediaControls: shell.get('mediaControls', d.shell.mediaControls),
+      jumpList: shell.get('jumpList', d.shell.jumpList),
+      taskbarBadge: shell.get('taskbarBadge', d.shell.taskbarBadge),
       hotkeys: [
         for (final h in shell.list('hotkeys'))
           if (h.maybe<String>('actionId') case final id?)

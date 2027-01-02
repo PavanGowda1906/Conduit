@@ -358,6 +358,8 @@ abstract class UnwiredConduitApi implements ConduitApi {
   @override
   Future<ShellIntegrationStatus> shellIntegrationStatus() => _no();
   @override
+  Future<List<ShellIntegrationStatus>> shellIntegrations() => _no();
+  @override
   Future<void> setShellIntegrationEnabled(ShellIntegrationKind kind, bool enabled) => _no();
   @override
   Stream<IncomingShellFiles> get incomingShellFiles => const Stream.empty();

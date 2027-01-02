@@ -79,6 +79,12 @@ enum FailureCode {
   hostUnavailable,
   notSupported,
   internal,
+
+  /// Works only while the phone is on the USB cable (X1 2027-01-02).
+  usbRequired,
+
+  /// Not enough free space, on the phone or on this PC (X1 2027-01-02).
+  storageFull,
 }
 
 /// The only error type that crosses the bridge. [message] is short, safe user-facing English; [detail] is
@@ -128,6 +134,8 @@ class HostCapabilities extends ContractValue {
     this.bleAvailable = false,
     this.bleAdapterName,
     this.systemToastAvailable = false,
+    this.smtcAvailable = false,
+    this.remotePcAudioAvailable = false,
     this.msixPackaged = false,
     this.supportLevel = SupportLevel.primary,
   });
@@ -144,6 +152,12 @@ class HostCapabilities extends ContractValue {
   final bool bleAvailable;
   final String? bleAdapterName;
   final bool systemToastAvailable;
+
+  /// Windows' media controls (volume flyout, media keys) can show what the phone plays (A4, add-only).
+  final bool smtcAvailable;
+
+  /// Remote PC can send this PC's sound (A7, add-only). The phone's app has no way to take it yet.
+  final bool remotePcAudioAvailable;
   final bool msixPackaged;
   final SupportLevel supportLevel;
 
@@ -151,7 +165,7 @@ class HostCapabilities extends ContractValue {
   List<Object?> get props => [
         platform, windowsMajor, windowsBuild, isWindows11, windowsHelloAvailable, cloudFilesAvailable, //
         virtualCameraSupported, mediaFoundationAvailable, nativeMirrorAvailable, bleAvailable, bleAdapterName,
-        systemToastAvailable, msixPackaged, supportLevel,
+        systemToastAvailable, smtcAvailable, remotePcAudioAvailable, msixPackaged, supportLevel,
       ];
 }
 
@@ -1601,12 +1615,19 @@ class MirrorSettings extends ContractValue {
 }
 
 class ShellSettings extends ContractValue {
-  const ShellSettings({this.startMinimized = false, this.startOnLogin = false, this.closeToTray = true, this.hotkeys = const []});
+  const ShellSettings({this.startMinimized = false, this.startOnLogin = false, this.closeToTray = true, this.hotkeys = const [], this.mediaControls = false, this.jumpList = true, this.taskbarBadge = true});
 
   final bool startMinimized;
   final bool startOnLogin;
   final bool closeToTray;
   final List<HotkeyBinding> hotkeys;
+
+  /// What the phone plays shows in Windows' media controls (A4, add-only). Off by default: other programs can read it there.
+  final bool mediaControls;
+
+  /// Tasks on the taskbar button's menu, and the badge on it (A9, add-only).
+  final bool jumpList;
+  final bool taskbarBadge;
 
   ShellSettings apply(ShellSettingsPatch? p) => p == null
       ? this
@@ -1615,10 +1636,13 @@ class ShellSettings extends ContractValue {
           startOnLogin: p.startOnLogin ?? startOnLogin,
           closeToTray: p.closeToTray ?? closeToTray,
           hotkeys: p.hotkeys ?? hotkeys,
+          mediaControls: p.mediaControls ?? mediaControls,
+          jumpList: p.jumpList ?? jumpList,
+          taskbarBadge: p.taskbarBadge ?? taskbarBadge,
         );
 
   @override
-  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys];
+  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys, mediaControls, jumpList, taskbarBadge];
 }
 
 class AppearanceSettings extends ContractValue {
@@ -1793,15 +1817,18 @@ class MirrorSettingsPatch extends ContractValue {
 }
 
 class ShellSettingsPatch extends ContractValue {
-  const ShellSettingsPatch({this.startMinimized, this.startOnLogin, this.closeToTray, this.hotkeys});
+  const ShellSettingsPatch({this.startMinimized, this.startOnLogin, this.closeToTray, this.hotkeys, this.mediaControls, this.jumpList, this.taskbarBadge});
 
   final bool? startMinimized;
   final bool? startOnLogin;
   final bool? closeToTray;
   final List<HotkeyBinding>? hotkeys;
+  final bool? mediaControls;
+  final bool? jumpList;
+  final bool? taskbarBadge;
 
   @override
-  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys];
+  List<Object?> get props => [startMinimized, startOnLogin, closeToTray, hotkeys, mediaControls, jumpList, taskbarBadge];
 }
 
 class AppearanceSettingsPatch extends ContractValue {

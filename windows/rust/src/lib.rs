@@ -1,5 +1,10 @@
 pub mod api;
 mod core;
 mod discovery_task;
+mod finder;
 mod frb_generated;
+mod jobs;
+mod mirrors;
 mod offers;
+mod remote_pc;
+mod wireless;

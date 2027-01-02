@@ -10,9 +10,18 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'types.dart';
 
 // These functions are ignored because they are not marked as `pub`: `err`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `eq`, `eq`, `fmt`
 
 Future<String?> pcClipGetText() =>
     RustLib.instance.api.crateApiPcClipboardPcClipGetText();
+
+/// What of this PC's clipboard may go to the phone (at most 256 KiB, the phone's limit).
+Future<ClipRead> pcClipReadForPhone() =>
+    RustLib.instance.api.crateApiPcClipboardPcClipReadForPhone();
+
+/// Empties the clipboard if it still holds what Conduit wrote last (on quit).
+Future<bool> pcClipClearIfOurs() =>
+    RustLib.instance.api.crateApiPcClipboardPcClipClearIfOurs();
 
 /// `concealed`: one-time codes; they are removed again after 45 s.
 Future<void> pcClipSetText({required String text, required bool concealed}) =>
@@ -39,6 +48,36 @@ Future<void> pcClipSetImage({
 
 Future<RgbaImage?> pcClipGetImage() =>
     RustLib.instance.api.crateApiPcClipboardPcClipGetImage();
+
+enum ClipForPhone {
+  /// `text` may be sent.
+  text,
+
+  /// No text; there may be a picture.
+  noText,
+
+  /// Marked as private by the program that copied it, or written by Conduit itself.
+  concealed,
+  tooLarge,
+}
+
+class ClipRead {
+  final ClipForPhone kind;
+  final String? text;
+
+  const ClipRead({required this.kind, this.text});
+
+  @override
+  int get hashCode => kind.hashCode ^ text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ClipRead &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          text == other.text;
+}
 
 /// RGBA pixels of a clipboard image (Dart encodes/decodes PNG/JPEG).
 class RgbaImage {

@@ -11,8 +11,8 @@ import 'system.dart';
 import 'types.dart';
 
 // These functions are ignored because they are not marked as `pub`: `install_client`, `watch_part`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PartForwarder`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `on_session`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PartForwarder`, `PresenceForwarder`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `from`, `on_session`, `on_usb_presence`
 
 /// Version string of this bridge (shown in Settings > About).
 String bridgeVersion() => RustLib.instance.api.crateApiClientBridgeVersion();
@@ -38,6 +38,10 @@ Stream<Route> watchRoute() => RustLib.instance.api.crateApiClientWatchRoute();
 /// The whole session as one value; emits the current one first. A new call replaces the old stream.
 Stream<SessionInfo> watchSession() =>
     RustLib.instance.api.crateApiClientWatchSession();
+
+/// Whether the paired phone is on the cable, with Conduit on it. The serial stays in Rust.
+Stream<bool> watchUsbPresence() =>
+    RustLib.instance.api.crateApiClientWatchUsbPresence();
 
 /// Checks the connection now instead of waiting for the next heartbeat.
 Future<void> probeNow() => RustLib.instance.api.crateApiClientProbeNow();

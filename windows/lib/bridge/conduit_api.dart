@@ -309,6 +309,9 @@ abstract interface class ConduitApi {
 
   // W-P3-01/02/10 shell integration (Send to phone, Share target, jump lists)
   Future<ShellIntegrationStatus> shellIntegrationStatus();
+
+  /// Every kind (X1 2027-01-02); [shellIntegrationStatus] answers for sendToPhone only.
+  Future<List<ShellIntegrationStatus>> shellIntegrations();
   Future<void> setShellIntegrationEnabled(ShellIntegrationKind kind, bool enabled);
   Stream<IncomingShellFiles> get incomingShellFiles;
   Future<void> respondToIncomingShellFiles(String id, bool accept);

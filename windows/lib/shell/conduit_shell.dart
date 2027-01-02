@@ -112,7 +112,9 @@ class ConduitShellState extends State<ConduitShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _settingsKey.currentState?.open(id));
   }
 
-  /// Tray menu, hotkeys, jump list tasks, a second launch and conduit:// links all land here.
+  void _show() => unawaited(widget.controls.show());
+
+  /// Tray menu, hotkeys, jump list tasks, a second launch and conduit:// links all land here. The window may be hidden.
   void handleShellEvent(ShellEvent e) {
     switch (e) {
       case TrayCommandEvent(:final commandId) || JumpListEvent(taskId: final commandId) || HotkeyEvent(actionId: final commandId):
@@ -121,21 +123,28 @@ class ConduitShellState extends State<ConduitShell> {
         // Untrusted: only known routes, never files or programs.
         if (uri.scheme == 'conduit' && uri.host == 'open' && uri.pathSegments.length == 1) {
           final s = ShellSection.byId(uri.pathSegments.single);
-          if (s != null) go(s);
+          if (s != null) {
+            go(s);
+            _show();
+          }
         }
       case SecondInstanceEvent(:final args):
+        _show();
         for (final a in args) {
           if (a.startsWith('--open=')) {
             final s = ShellSection.byId(a.substring(7));
             if (s != null) go(s);
           }
         }
-      case TrayClickedEvent():
-        break;
+      case TrayClickedEvent(:final button):
+        if (button == TrayButton.left) _show();
     }
   }
 
   void _runCommand(String id) {
+    if (id == 'quit') return unawaited(widget.controls.quit());
+    // Everything else but these opens something.
+    if (id != 'connect' && id != 'disconnect') _show();
     if (id.startsWith('open.')) {
       final s = ShellSection.byId(id.substring(5));
       if (s != null) return go(s);
@@ -174,6 +183,7 @@ class ConduitShellState extends State<ConduitShell> {
         TrayMenuItem(id: 'mirror.start', label: 'Mirror phone'),
         TrayMenuItem(id: 'sendToPhone', label: 'Send to phone…'),
         TrayMenuItem(id: 'open.settings', label: 'Settings'),
+        TrayMenuItem(id: 'quit', label: 'Quit Conduit'),
       ],
       startMinimized: s.startMinimized,
       startOnLogin: s.startOnLogin,
@@ -237,7 +247,10 @@ class ConduitShellState extends State<ConduitShell> {
                       Expanded(
                         // Live alerts and calls become in-app overlays here (never Windows toasts with content).
                         child: AlertOverlayHost(
-                          onOpenAlerts: () => go(ShellSection.alerts),
+                          onOpenAlerts: () {
+                            go(ShellSection.alerts);
+                            _show();
+                          },
                           copyOtp: widget.otpCopy ? (widget.copyOtp ?? (id, _) => _env.api.copyAlertOtp(id)) : null,
                           child: Stack(
                             children: [

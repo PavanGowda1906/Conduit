@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 #[flutter_rust_bridge::frb(init)]
 pub fn init_app() {
     flutter_rust_bridge::setup_default_user_utils();
+    // A crash dump would hold alert text and keys.
+    conduit_host::crash::opt_out_of_crash_reports();
 }
 
 /// Version string of this bridge (shown in Settings > About).
@@ -25,6 +27,8 @@ pub(crate) fn install_client(client: Arc<ConduitClient>) -> Result<(), BridgeErr
         s.cancel_all();
         s.client.replace(client)
     };
+    crate::remote_pc::forget();
+    crate::wireless::forget();
     if let Some(old) = old {
         old.disconnect();
         // Dropped here, on a bridge worker thread (never inside a tokio task): the client owns a
@@ -41,6 +45,8 @@ pub fn drop_client() -> Result<(), BridgeError> {
         s.cancel_all();
         s.client.take()
     };
+    crate::remote_pc::forget();
+    crate::wireless::forget();
     if let Some(old) = old {
         old.disconnect();
     }
@@ -65,6 +71,12 @@ pub fn disconnect() -> Result<(), BridgeError> {
 #[flutter_rust_bridge::frb(sync)]
 pub fn current_state() -> TunnelState {
     core::client().map(|c| c.session().state.into()).unwrap_or(TunnelState::Disconnected)
+}
+
+/// Without a client, `None`.
+#[flutter_rust_bridge::frb(ignore)]
+pub fn current_route() -> Option<Route> {
+    core::client().ok().map(|c| c.session().route.into())
 }
 
 /// Calls `send` with one part of the session snapshot, each time that part changes.
@@ -143,6 +155,21 @@ pub fn watch_session(sink: StreamSink<SessionInfo>) -> Result<(), BridgeError> {
     watch_part("session", SessionInfo::from, move |s| {
         let _ = sink.add(s);
     })
+}
+
+struct PresenceForwarder(StreamSink<bool>);
+
+impl conduit_ffi::UsbPresenceListener for PresenceForwarder {
+    fn on_usb_presence(&self, presence: conduit_ffi::UsbPhonePresence) {
+        let _ = self.0.add(presence.state == conduit_ffi::UsbPhoneState::Present);
+    }
+}
+
+/// Whether the paired phone is on the cable, with Conduit on it. The serial stays in Rust.
+pub fn watch_usb_presence(sink: StreamSink<bool>) -> Result<(), BridgeError> {
+    let sub = core::client()?.subscribe_usb_presence(Arc::new(PresenceForwarder(sink)));
+    core::lock()?.replace_sub("usb", sub);
+    Ok(())
 }
 
 /// Checks the connection now instead of waiting for the next heartbeat.

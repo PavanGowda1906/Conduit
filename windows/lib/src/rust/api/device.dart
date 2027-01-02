@@ -11,7 +11,7 @@ import 'types.dart';
 
 // These functions are ignored because they are not marked as `pub`: `base`, `charge`, `from_update`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ClipForwarder`, `TelemetryForwarder`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `on_clipboard`, `on_update`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `on_clipboard`, `on_update`
 
 Stream<TelemetryEvent> watchTelemetry() =>
     RustLib.instance.api.crateApiDeviceWatchTelemetry();
@@ -23,6 +23,15 @@ Future<Telemetry> getTelemetry({required bool includeArtwork}) => RustLib
 
 Future<void> mediaControl({required MediaCommand command}) =>
     RustLib.instance.api.crateApiDeviceMediaControl(command: command);
+
+/// Moves the playing app `package` to a position. A conflict when another app plays by now.
+Future<void> playerSeek({
+  required String package,
+  required PlatformInt64 positionMs,
+}) => RustLib.instance.api.crateApiDevicePlayerSeek(
+  package: package,
+  positionMs: positionMs,
+);
 
 Future<void> callControl({required bool answer}) =>
     RustLib.instance.api.crateApiDeviceCallControl(answer: answer);
@@ -277,6 +286,50 @@ class PhoneTheme {
           neutral2 == other.neutral2;
 }
 
+/// The playing app's position and what it lets others do with it.
+class Player {
+  final bool available;
+  final String package;
+
+  /// The position moves on by itself.
+  final bool isAdvancing;
+  final PlatformInt64 positionMs;
+
+  /// -1 when unknown, as for a live stream.
+  final PlatformInt64 durationMs;
+  final bool canSeek;
+
+  const Player({
+    required this.available,
+    required this.package,
+    required this.isAdvancing,
+    required this.positionMs,
+    required this.durationMs,
+    required this.canSeek,
+  });
+
+  @override
+  int get hashCode =>
+      available.hashCode ^
+      package.hashCode ^
+      isAdvancing.hashCode ^
+      positionMs.hashCode ^
+      durationMs.hashCode ^
+      canSeek.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is Player &&
+          runtimeType == other.runtimeType &&
+          available == other.available &&
+          package == other.package &&
+          isAdvancing == other.isAdvancing &&
+          positionMs == other.positionMs &&
+          durationMs == other.durationMs &&
+          canSeek == other.canSeek;
+}
+
 class Telemetry {
   final Battery battery;
   final Media media;
@@ -313,6 +366,7 @@ class TelemetryEvent {
   final Telemetry? snapshot;
   final Battery? battery;
   final Media? media;
+  final Player? player;
   final Call? call;
   final bool isRinging;
   final PhoneTheme? theme;
@@ -322,6 +376,7 @@ class TelemetryEvent {
     this.snapshot,
     this.battery,
     this.media,
+    this.player,
     this.call,
     required this.isRinging,
     this.theme,
@@ -333,6 +388,7 @@ class TelemetryEvent {
       snapshot.hashCode ^
       battery.hashCode ^
       media.hashCode ^
+      player.hashCode ^
       call.hashCode ^
       isRinging.hashCode ^
       theme.hashCode;
@@ -346,6 +402,7 @@ class TelemetryEvent {
           snapshot == other.snapshot &&
           battery == other.battery &&
           media == other.media &&
+          player == other.player &&
           call == other.call &&
           isRinging == other.isRinging &&
           theme == other.theme;
@@ -355,6 +412,7 @@ enum TelemetryKind {
   snapshot,
   battery,
   media,
+  player,
   call,
   ring,
   theme,

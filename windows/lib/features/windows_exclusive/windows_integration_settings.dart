@@ -1,6 +1,6 @@
 // Settings rows for the Windows-only entry points (W-P3-01/02/03/10): Explorer "Send to phone", the Share sheet,
 // the taskbar jump list and connection badge, and the phone drive in File Explorer. Built on D15
-// shellIntegrationStatus + cloudFilesStatus; every row stays visible and says why while it is not available.
+// shellIntegrations + cloudFilesStatus; every row stays visible and says why while it is not available.
 //
 // Place it in any settings section: `const WindowsIntegrationSettings()`.
 
@@ -33,7 +33,7 @@ class WindowsIntegrationSettings extends StatefulWidget {
 }
 
 class _WindowsIntegrationSettingsState extends State<WindowsIntegrationSettings> {
-  ShellIntegrationStatus? _shell;
+  List<ShellIntegrationStatus> _shell = const [];
   CloudFilesStatus? _cloud;
   bool _loaded = false;
 
@@ -45,12 +45,12 @@ class _WindowsIntegrationSettingsState extends State<WindowsIntegrationSettings>
 
   Future<void> _load() async {
     final api = context.envRead.api;
-    ShellIntegrationStatus? shell;
+    var shell = const <ShellIntegrationStatus>[];
     CloudFilesStatus? cloud;
     try {
-      shell = await api.shellIntegrationStatus();
+      shell = await api.shellIntegrations();
     } on ConduitFailure {
-      shell = null;
+      // Nothing reported: every row says it is not available.
     }
     try {
       cloud = await api.cloudFilesStatus();
@@ -89,8 +89,7 @@ class _WindowsIntegrationSettingsState extends State<WindowsIntegrationSettings>
       rows: [
         for (final k in ShellIntegrationKind.values)
           Builder(builder: (context) {
-            // shellIntegrationStatus reports one kind today; any other kind counts as not reported (not available).
-            final s = _shell?.kind == k ? _shell : null;
+            final s = _shell.where((i) => i.kind == k).firstOrNull;
             final on = s?.available ?? false;
             return SettingsSwitchRow(
               title: WindowsIntegrationSettings.title(k),

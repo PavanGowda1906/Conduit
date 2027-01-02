@@ -95,6 +95,8 @@ const windows11Capabilities = HostCapabilities(
   bleAvailable: true,
   bleAdapterName: 'Bluetooth LE adapter',
   systemToastAvailable: true,
+  smtcAvailable: true,
+  remotePcAudioAvailable: true,
 );
 
 const windows10Capabilities = HostCapabilities(
@@ -138,6 +140,8 @@ const errorScanFailures = {
   'installApk': FailureCode.invalidArgument,
   'cancelTransfer': FailureCode.cancelled,
   'startPcMode': FailureCode.unsupported,
+  'launchApp': FailureCode.usbRequired,
+  'enqueueDownload': FailureCode.storageFull,
   'startRemotePc': FailureCode.notSupported,
   'runDiagnostics': FailureCode.internal,
 };

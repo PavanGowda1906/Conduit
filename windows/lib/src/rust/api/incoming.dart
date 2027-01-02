@@ -34,6 +34,23 @@ Future<BigInt> downloadShared({
   expectedSize: expectedSize,
 );
 
+/// Saves file `index` of a share to `Downloads\Conduit`, under a safe and free name, with the Mark-of-the-Web.
+Future<void> saveShared({
+  required BigInt shareId,
+  required int index,
+  required String name,
+  required BigInt expectedSize,
+}) => RustLib.instance.api.crateApiIncomingSaveShared(
+  shareId: shareId,
+  index: index,
+  name: name,
+  expectedSize: expectedSize,
+);
+
+/// Saves text from the phone as a file in `Downloads\Conduit`.
+Future<void> saveSharedText({required String name, required String text}) =>
+    RustLib.instance.api.crateApiIncomingSaveSharedText(name: name, text: text);
+
 Future<void> releaseShared({required BigInt shareId}) =>
     RustLib.instance.api.crateApiIncomingReleaseShared(shareId: shareId);
 

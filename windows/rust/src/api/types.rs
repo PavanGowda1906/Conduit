@@ -76,6 +76,8 @@ pub enum ErrorKind {
     /// Not enough free space, on the phone or on this PC.
     StorageFull,
     AdbMissing,
+    /// Works through the cable only, and the paired phone is not on it (or has not allowed adb).
+    NeedsUsb,
     /// The user ended it, or something newer took its place.
     Cancelled,
     /// The phone's user turned Conduit off or disconnected this PC.
@@ -108,6 +110,20 @@ impl BridgeError {
 
     pub fn no_client() -> Self {
         Self::new(ErrorKind::NoClient, "not paired")
+    }
+}
+
+impl From<conduit_host::received::ReceiveError> for BridgeError {
+    fn from(e: conduit_host::received::ReceiveError) -> Self {
+        use conduit_host::received::ReceiveError as E;
+        let kind = match &e {
+            E::BadName => ErrorKind::InvalidArgument,
+            E::NoFolder => ErrorKind::Platform,
+            E::NameTaken => ErrorKind::Conflict,
+            E::Io(io) if io.kind() == std::io::ErrorKind::StorageFull => ErrorKind::StorageFull,
+            E::Io(_) => ErrorKind::FileSystem,
+        };
+        Self::new(kind, e.to_string())
     }
 }
 

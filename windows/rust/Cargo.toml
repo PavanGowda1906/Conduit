@@ -13,6 +13,7 @@ conduit_host = { path = "host" }
 flutter_rust_bridge = "=2.13.0"
 # The same Rust core as the macOS app (one source of truth): sibling checkout, see README.
 conduit-ffi = { path = "../../crates/conduit-ffi" }
+conduit-protocol = { path = "../../crates/conduit-protocol" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 thiserror = "2"
 zeroize = "1"
@@ -21,4 +22,4 @@ zeroize = "1"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }
 
 [workspace]
-members = [".", "host"]
+members = [".", "host", "cli"]

@@ -1,0 +1,84 @@
+# The Windows download: zip, installer and SHA256SUMS.txt. Started by hand, and it publishes nothing: the files stay on the
+# run page for 14 days. Putting them on a GitHub release is a decision of the maintainers (windows/docs/DECISIONS.md).
+#
+# Signing happens only when both secrets are there: WINDOWS_CERTIFICATE_BASE64 (a .pfx) and WINDOWS_CERTIFICATE_PASSWORD.
+# Without them the artifact's name says "unsigned", and SmartScreen warns on first run.
+name: Windows release build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: MAJOR.MINOR.PATCH
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows zip and installer
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          # Release files are built without a restored cache.
+          cache: false
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup --no-progress -y }
+
+      - name: Certificate
+        id: sign
+        env:
+          PFX: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ($env:PFX -and $env:PASSWORD) {
+            [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\conduit.pfx", [Convert]::FromBase64String($env:PFX))
+            'kind=signed' >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host '::notice::No certificate here: this build is not signed.'
+            'kind=unsigned' >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Tests, release build, zip, installer
+        env:
+          VERSION: ${{ inputs.version }}
+          CONDUIT_SIGN_PASSWORD: ${{ steps.sign.outputs.kind == 'signed' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          $sign = @{}
+          if ('${{ steps.sign.outputs.kind }}' -eq 'signed') { $sign.Certificate = "$env:RUNNER_TEMP\conduit.pfx" }
+          ./scripts/build-windows.ps1 -Version $env:VERSION -Zip -Installer @sign
+
+      - name: Remove the certificate
+        if: always()
+        run: Remove-Item "$env:RUNNER_TEMP\conduit.pfx" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conduit-windows-${{ steps.sign.outputs.kind }}
+          path: |
+            windows/build/dist/*.zip
+            windows/build/dist/*.exe
+            windows/build/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

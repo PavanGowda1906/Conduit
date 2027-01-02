@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
   Downloads the official scrcpy Windows release Conduit bundles for Mirror & Camera, verifies its
-  SHA-256 against the release's published SHA256SUMS.txt (and, for the default version, a pinned
-  hash), and extracts it to windows\scrcpy\. The CMake install step then copies that folder next to
+  SHA-256 against the release's published SHA256SUMS.txt and a hash pinned
+  below, and extracts it to windows\scrcpy\. The CMake install step then copies that folder next to
   conduit_windows.exe as scrcpy\ (scrcpy.exe, scrcpy-server, SDL3/FFmpeg DLLs, adb.exe).
 
   Network use: HTTPS to github.com (and its release-asset CDN) only, at build time. The app itself
@@ -56,7 +56,8 @@ try {
   }
   if (-not $published) { throw "$zipName is not listed in SHA256SUMS.txt" }
   $key = "$Version/$Arch"
-  if ($Pinned.ContainsKey($key) -and $Pinned[$key] -ne $published) {
+  if (-not $Pinned.ContainsKey($key)) { throw "No pinned hash for $key. Check the release, then add its hash to this script." }
+  if ($Pinned[$key] -ne $published) {
     throw "SHA256SUMS.txt disagrees with the pinned hash for $key"
   }
   $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant()

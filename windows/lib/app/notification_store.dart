@@ -214,6 +214,7 @@ class NotificationStore extends ChangeNotifier {
       postTimeMs: DateTime.now().millisecondsSinceEpoch,
       isOngoing: false,
       isSilent: false,
+      isCall: false,
       isSensitive: false,
       redacted: false,
       title: title,
@@ -288,6 +289,8 @@ class NotificationStore extends ChangeNotifier {
         return 'Invalid request: ${e.message}';
       case ErrorKind.transport:
         return 'Connection error';
+      case ErrorKind.needsUsb:
+        return e.message;
       case ErrorKind.notFound:
         return 'No longer on the phone';
       case ErrorKind.permissionDenied:

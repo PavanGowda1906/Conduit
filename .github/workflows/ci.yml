@@ -1,7 +1,7 @@
 # Continuous integration: the same gates CLAUDE.md requires before a change is "done".
 #   macos   : Rust workspace tests, rtt_probe example tests, Rust FFI (--dev), swift test, unsigned xcodebuild
 #   android : Gradle unit tests + debug APK
-#   windows-rust : conduit_host tests, host check for x86_64-pc-windows-msvc, then the whole windows/rust workspace
+#   windows-rust : conduit_host tests, host check for x86_64-pc-windows-msvc, then the whole windows/rust workspace (with conduit-cli)
 #   windows : flutter analyze, then windows/scripts/build-windows.ps1 -Zip (cargo test, flutter test, release build, zip)
 # No step talks to a phone; device probes stay local (see scripts/probes).
 name: CI
@@ -175,5 +175,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-app-ci
-          path: windows/build/dist/*.zip
+          path: |
+            windows/build/dist/*.zip
+            windows/build/dist/SHA256SUMS.txt
           retention-days: 7

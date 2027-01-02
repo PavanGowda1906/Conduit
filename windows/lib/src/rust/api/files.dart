@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 Future<FilePage> listDir({
   required String path,
@@ -42,6 +42,47 @@ Future<void> delete({required String path, required bool recursive}) =>
 
 Future<Storage> storageSummary() =>
     RustLib.instance.api.crateApiFilesStorageSummary();
+
+/// Names containing `query` below `root`, nearest folders first.
+Future<FilePage> searchFiles({
+  required String root,
+  required String query,
+  required int limit,
+}) => RustLib.instance.api.crateApiFilesSearchFiles(
+  root: root,
+  query: query,
+  limit: limit,
+);
+
+/// Downloads to the path the user picked, replacing what is there. The file carries the Mark-of-the-Web
+/// before it gets its name. Ends with `Cancelled` after [`cancel_transfer`]. Returns the size.
+Future<BigInt> runDownload({
+  required String id,
+  required String remotePath,
+  required String localPath,
+}) => RustLib.instance.api.crateApiFilesRunDownload(
+  id: id,
+  remotePath: remotePath,
+  localPath: localPath,
+);
+
+/// Uploads a file of this PC; a file of that name on the phone is a `Conflict`.
+Future<PhoneFile> runUpload({
+  required String id,
+  required String localPath,
+  required String remotePath,
+}) => RustLib.instance.api.crateApiFilesRunUpload(
+  id: id,
+  localPath: localPath,
+  remotePath: remotePath,
+);
+
+void cancelTransfer({required String id}) =>
+    RustLib.instance.api.crateApiFilesCancelTransfer(id: id);
+
+/// Cheap: may be asked several times a second. Newest last.
+List<TransferProgress> runningTransfers() =>
+    RustLib.instance.api.crateApiFilesRunningTransfers();
 
 /// Downloads to an absolute local path; returns bytes written.
 Future<BigInt> download({
@@ -235,4 +276,33 @@ class Transfer {
           timestampMs == other.timestampMs &&
           succeeded == other.succeeded &&
           error == other.error;
+}
+
+/// How far a running transfer got. `name` is the file's name on the phone.
+class TransferProgress {
+  final bool toPc;
+  final String name;
+  final BigInt totalBytes;
+  final BigInt doneBytes;
+
+  const TransferProgress({
+    required this.toPc,
+    required this.name,
+    required this.totalBytes,
+    required this.doneBytes,
+  });
+
+  @override
+  int get hashCode =>
+      toPc.hashCode ^ name.hashCode ^ totalBytes.hashCode ^ doneBytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TransferProgress &&
+          runtimeType == other.runtimeType &&
+          toPc == other.toPc &&
+          name == other.name &&
+          totalBytes == other.totalBytes &&
+          doneBytes == other.doneBytes;
 }

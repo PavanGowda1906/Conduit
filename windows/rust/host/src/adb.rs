@@ -18,9 +18,10 @@ pub struct UsbPhone {
     pub model: String,
 }
 
-/// `[A-Za-z0-9._-]`, 1 to 64 characters (no `:`, so never `host:port`).
+/// `[A-Za-z0-9._-]`, 1 to 64 characters (no `:`, so never `host:port`), no mDNS name, nothing adb would take for
+/// an option.
 pub fn is_valid_usb_serial(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !s.starts_with('-') && !s.contains("._adb") && !s.ends_with("._tcp") && !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// Parses `adb devices -l`: USB phones in state `device` that report a `model:`.
@@ -186,6 +187,12 @@ async fn on_phone(adb: &Path, serial: &str, args: &[&str], timeout: Duration) ->
     let mut full = vec!["-s", serial];
     full.extend_from_slice(args);
     output(adb, &full, timeout, MAX_STDOUT).await
+}
+
+/// For [`crate::wireless`], which builds and checks its own arguments. stdout and stderr, whatever the exit code.
+pub(crate) async fn host(adb: &Path, args: &[&str], timeout: Duration) -> Result<String, AdbError> {
+    let o = output(adb, args, timeout, MAX_STDERR).await?;
+    Ok(o.stdout + &o.stderr)
 }
 
 /// `adb devices -l` (a host query: no `-s` needed).

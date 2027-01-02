@@ -19,6 +19,10 @@ Future<void> openAppOnPhone({required String pkg}) =>
 Future<void> openAppInfo({required String pkg}) =>
     RustLib.instance.api.crateApiPhoneAppsOpenAppInfo(pkg: pkg);
 
+/// Force stops the app on the phone.
+Future<void> stopApp({required String pkg}) =>
+    RustLib.instance.api.crateApiPhoneAppsStopApp(pkg: pkg);
+
 /// Removes the app and its data. Refused for the Conduit companion.
 Future<void> uninstallApp({required String pkg}) =>
     RustLib.instance.api.crateApiPhoneAppsUninstallApp(pkg: pkg);

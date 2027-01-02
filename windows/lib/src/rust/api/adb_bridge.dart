@@ -9,54 +9,63 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `map`
+// These functions are ignored because they are not marked as `pub`: `now`, `on_rt`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Forwarder`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `eq`, `fmt`, `on_adb_bridge`
 
-AdbBridgeState adbBridgeState() =>
+Future<AdbBridgeState> adbBridgeState() =>
     RustLib.instance.api.crateApiAdbBridgeAdbBridgeState();
 
+/// The phone's side; emits the current state first.
 Stream<AdbBridgeState> watchAdbBridge() =>
     RustLib.instance.api.crateApiAdbBridgeWatchAdbBridge();
 
-Future<AdbBridgeState> adbBridgeSetEnabled({required bool enabled}) =>
-    RustLib.instance.api.crateApiAdbBridgeAdbBridgeSetEnabled(enabled: enabled);
+/// The user's click: turns it on at the phone and opens 5555, over the cable or the phone's paired Wireless debugging.
+/// `NeedsUsb`: the cable is needed once.
+Future<void> armWireless() =>
+    RustLib.instance.api.crateApiAdbBridgeArmWireless();
 
-/// Records the port adbd was armed on (after `adb -s <usb serial> tcpip <port>`).
-Future<AdbBridgeState> adbBridgeArm({required int port}) =>
-    RustLib.instance.api.crateApiAdbBridgeAdbBridgeArm(port: port);
+/// After the phone came back over the network: connects again if the user had it on.
+Future<void> resumeWireless() =>
+    RustLib.instance.api.crateApiAdbBridgeResumeWireless();
 
-Future<AdbBridgeState> adbBridgeDisarm() =>
-    RustLib.instance.api.crateApiAdbBridgeAdbBridgeDisarm();
+/// The connection is gone, or the app ends. Changes nothing on the phone.
+Future<void> releaseWireless() =>
+    RustLib.instance.api.crateApiAdbBridgeReleaseWireless();
 
-/// Starts the local proxy; returns the loopback port for `adb connect 127.0.0.1:<port>`.
-Future<int> startAdbBridge() =>
-    RustLib.instance.api.crateApiAdbBridgeStartAdbBridge();
-
-Future<void> stopAdbBridge() =>
-    RustLib.instance.api.crateApiAdbBridgeStopAdbBridge();
-
-int? adbBridgeLocalPort() =>
-    RustLib.instance.api.crateApiAdbBridgeAdbBridgeLocalPort();
-
-/// The serial adb uses for the bridge (`127.0.0.1:<port>`), so tunnel hooks skip it.
-Future<void> setAdbBridgeSerial({String? serial}) =>
-    RustLib.instance.api.crateApiAdbBridgeSetAdbBridgeSerial(serial: serial);
+/// The user's click: nothing is forwarded any more. 5555 stays open for Shizuku.
+Future<void> disarmWireless() =>
+    RustLib.instance.api.crateApiAdbBridgeDisarmWireless();
 
 class AdbBridgeState {
+  /// The phone app can do it.
   final bool supported;
+
+  /// The phone's own switch.
   final bool enabled;
   final int? armedPort;
+
+  /// This PC's end, while it runs.
+  final int? localPort;
+
+  /// Checked: it leads to the paired phone.
+  final bool ready;
 
   const AdbBridgeState({
     required this.supported,
     required this.enabled,
     this.armedPort,
+    this.localPort,
+    required this.ready,
   });
 
   @override
   int get hashCode =>
-      supported.hashCode ^ enabled.hashCode ^ armedPort.hashCode;
+      supported.hashCode ^
+      enabled.hashCode ^
+      armedPort.hashCode ^
+      localPort.hashCode ^
+      ready.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -65,5 +74,7 @@ class AdbBridgeState {
           runtimeType == other.runtimeType &&
           supported == other.supported &&
           enabled == other.enabled &&
-          armedPort == other.armedPort;
+          armedPort == other.armedPort &&
+          localPort == other.localPort &&
+          ready == other.ready;
 }

@@ -9,6 +9,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
+/// Opens a web link (http or https only) in this PC's browser. Only after the user said so.
+Future<void> openWebLink({required String url}) =>
+    RustLib.instance.api.crateApiHandoffOpenWebLink(url: url);
+
 Future<void> handoffOpenUrl({required String url}) =>
     RustLib.instance.api.crateApiHandoffHandoffOpenUrl(url: url);
 

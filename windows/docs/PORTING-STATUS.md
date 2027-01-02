@@ -21,14 +21,16 @@ The living status page of the Windows port. Platform rows belong to Track A (Man
 | W-P0-04 | Audit, Windows CI | in progress: the `windows-rust` bridge step and the `windows` job should turn green with A3 (not run on CI yet) | A0, A3 |
 | W-P0-05 | `check-toolchain.ps1`, `phone-serial.ps1`, clean-machine steps | done | A0 |
 | W-P1-02/03/10 | Credentials, clipboard, prefs, adb, processes, logs | done in `conduit_host`; the app uses it from A3 | A1 |
-| W-P2-03/04 | mDNS, adapters, gateway, router probes, cable choice, BLE | in `conduit_host`, not in the app yet; not tried with a phone or a cable | A2, A3 |
-| W-P1-01..06, 11, 12, W-P2-01/02/05/06 | Bridge v1 and `RustConduitApi` | in progress: connection, phones, pairing and settings are on the real platform (section A3) | A3 |
-| W-P1-09 | Tray, hotkeys, single instance, overlay host | todo | A4 |
-| W-P1-07/08, W-P2-09 | Mirror, camera, ADB bridge, wireless scrcpy | todo | A5 |
-| W-P2-07/08/11 | PC Mode, app windows, levels | todo | A6 |
-| W-P2-10 | Remote PC | todo | A7 |
-| W-P2-13 | Diagnostics, packaging, CLI | todo | A8 |
-| W-P3 | Windows-only features | todo | A9 |
+| W-P2-03/04 | mDNS, adapters, gateway, router probes, cable choice, BLE | in the app since A3; not tried with a phone or a cable | A2, A3 |
+| W-P1-01..06, 11, 12, W-P2-01/02/05/06 | Bridge v1 and `RustConduitApi` | built (section A3); not tried with a real phone | A3 |
+| W-P1-09, W-P3-09/14/15/17 | Tray, hotkeys, single instance, pop-ups, power, Focus, media controls, generic toast | built (section A4); tests and one start on this PC, no phone | A4 |
+| W-P1-07/08, W-P2-09 | Mirror, camera, ADB bridge, wireless scrcpy | built (section A5 to A7); no phone yet | A5 |
+| W-P2-07/08/11 | PC Mode, app windows, levels | built, without our own taskbar, tiling and Game Mode; no phone yet | A6 |
+| W-P2-10 | Remote PC | built; no phone yet | A7 |
+| W-P2-06, W-P3-05/06/11/16 | Native mirror, webcam, recording of this PC, GPU path | not built, see `DECISIONS.md` | A7 |
+| W-P2-13, W-P3-08 | Diagnostics, `conduit-cli`, zip, installer, release build | built; the installer was never compiled or run | A8 |
+| W-P3-01/04/10 | Send to, Windows Hello lock, jump list, taskbar badge | built; to try by hand | A9 |
+| W-P3-02/03/07/18/19 | Share sheet, phone drive, controller, walk-away lock, MSIX | not built, see `DECISIONS.md` | A9 |
 
 ## Capability gap: `conduit-ffi` against the old bridge and the contract
 
@@ -40,7 +42,7 @@ Audited 2026-12-31 against `upstream/opt/audit-sweep` (4314d83; `crates/` here i
 | Client, connect, disconnect, ping, shutdown | `lib.rs` | wrapped | D1, D2 | W-P1-01 |
 | Session snapshot, epoch, peer, problem (`subscribe_session`, `session`) | `lib.rs` | wrapped (`watch_session`) | D2 | W-P1-01 |
 | Probe now, route hold | `lib.rs` | wrapped | D2 | W-P1-01 |
-| USB presence, cable owner and policy (`watch_usb_cable`, `set_usb_phone_policy`) | `lib.rs`, `phones.rs` | missing | D2 `usbPresence` | W-P2-02 |
+| USB presence, cable owner and policy (`watch_usb_cable`, `set_usb_phone_policy`) | `lib.rs`, `phones.rs` | presence wrapped; owner and policy missing | D2 `usbPresence` | W-P2-02 |
 | Transport mode, LAN endpoints, `sys.lan`, permissions | `lib.rs` | wrapped | D2 (permissions: no member) | W-P1-01, W-P2-03 |
 | Cable binding (`set_cable_interface`, `redial_when_idle`, `lan_local_address`) | `lib.rs` | wrapped | D2 | W-P2-03 |
 | Several phones (`for_paired_phone`, `for_phone`) | `phones.rs`, `lib.rs` | wrapped: saved phones, switch, rename, forget | D3 roster | W-P2-01 |
@@ -48,8 +50,8 @@ Audited 2026-12-31 against `upstream/opt/audit-sweep` (4314d83; `crates/` here i
 | QR pairing when the phone cannot reach the PC (`dial_phone`) | `pairing.rs` | missing | D3, inside QR pairing | W-P2-04 |
 | Zero-click USB pairing (`pair_over_usb`, `UsbPhoneWatcher`) | `usb_pair.rs` | own version: both sides hold (`conduit_host::usb_pair`); **switched off** | D3 | W-P2-02 |
 | New phone on USB without the companion (`NewUsbPhone`, `subscribe_new_phone`) † | `usb_pair.rs`, `lib.rs` | missing | none | W-P2-05, W-P3-13 |
-| BLE finder and rotating tags (`BleLink`) | `ble.rs` | missing | D3 | W-P2-04 |
-| Notifications: list, live/stale events, quiet rows, hide sensitive, dismiss | `lib.rs` | partial: no list call, no silent or call flags | D4 | W-P1-04 |
+| BLE finder and rotating tags (`BleLink`) | `ble.rs` | own version (`conduit_host::ble`), wrapped | D3 | W-P2-04 |
+| Notifications: list, live/stale events, quiet rows, hide sensitive, dismiss | `lib.rs` | wrapped | D4 | W-P1-04 |
 | Notification reply and action buttons | `lib.rs` | wrapped | none | W-P1-04 |
 | Open a notification on the phone, its picture † | `lib.rs` | missing | none | W-P1-04 |
 | Who is calling (`caller_name`, `is_call`) † | `lib.rs` | missing | partly: `AlertItem.kind`; `CallState` has no name | W-P1-04 |
@@ -58,16 +60,16 @@ Audited 2026-12-31 against `upstream/opt/audit-sweep` (4314d83; `crates/` here i
 | Call recording and talking through the PC † | not in `conduit-ffi`: done by the Mac and Linux apps | missing | none | not planned |
 | Clipboard text and image, auto-sync, push events | `device.rs` | wrapped | D6 | W-P1-03 |
 | Telemetry: battery, media, call | `device.rs` | wrapped | D7 (`network`, `signal`, `wifiSsidKnown` have no source: null) | W-P1-11 |
-| Player: position, seek, speed, rating, own buttons (`player_command`, `player_icon`) | `device.rs` | missing: basic media keys only | D7 play, pause, next, previous, seek | W-P1-11 |
+| Player: position, seek, speed, rating, own buttons (`player_command`, `player_icon`) | `device.rs` | position and seek wrapped; speed, rating and own buttons missing | D7 play, pause, next, previous, seek | W-P1-11 |
 | Ring the phone; phone theme and `set_mac_theme` | `device.rs` | wrapped | none | W-P1-11, W-P2-12 |
 | Files: list, stat, mkdir, rename, delete, storage, download, upload | `files.rs` | wrapped | D8 | W-P1-05 |
-| File search (`vfs_search`), live progress (`vfs_active_transfers`) | `files.rs` | missing | D8 | W-P1-05 |
+| File search (`vfs_search`), live progress (`vfs_active_transfers`) | `files.rs` | wrapped | D8 | W-P1-05 |
 | Transfers that wait for the phone and go on (`vfs_transfer_waits`, `_settled`), quiet downloads † | `files.rs` | missing | D8 `paused`; no resume member | W-P1-05 |
 | Thumbnails, media queries | `files.rs` | wrapped | none (`VfsEntry.hasThumbnail` only) | W-P1-05 |
 | WebDAV mount server | `files.rs` | missing | none (Cloud Files instead) | W-P3-03 |
 | App list | `apps_camera.rs` | wrapped | D9 (`isRunning` has no source: null) | W-P1-06 |
 | App icons | `apps_camera.rs` | wrapped | none (`AppEntry.hasIcon` only) | W-P1-06 |
-| App details, launch, stop, uninstall, install | not in `conduit-ffi`: adb in `conduit_host` | partial: no stop, no details | D9 | W-P1-06 |
+| App details, launch, stop, uninstall, install | not in `conduit-ffi`: adb in `conduit_host` | wrapped; details are what the app list says | D9 | W-P1-06 |
 | Screenshot handoff, shares, open link or file on the phone | `handoff.rs`, `share.rs` | wrapped | D10 | W-P1-12 |
 | Surface requests from the phone and what can start here (`subscribe_phone_surfaces`), lens requests † | `surfaces.rs` | missing | none (D13 is about video surfaces) | W-P2-06 |
 | Wireless mirror and camera (H.264), keyframes | `media.rs` | missing | D11 native engine, D13 frames: need a decoder (A7) | W-P2-06, W-P3-05 |
@@ -108,10 +110,25 @@ queries; phone permissions; the new-phone guide.
 
 ## A3 (2027-01-02): what runs on the real platform
 
-`flutter run -d windows` starts the contract app on `RustConduitApi`: D1, D2 (`usbPresence`, `lanEndpoints` and
-`setLanEndpoints` still missing), D3 without Bluetooth, and the settings of D14. Every other member answers
-`notSupported`, and the pages say "Not available". The app from before the contract, with its alerts, files and mirroring,
-is `flutter run -d windows -t lib/legacy_main.dart` until those parts are moved; its pairing goes through the same block.
+`flutter run -d windows` starts the contract app on `RustConduitApi`. On the real platform: D1, D2, D3, D4 (alerts, calls),
+D6 (clipboard), D7 (battery, storage, now playing), D8 (files, transfers, file dialogs), D9 (apps), D10 (links, text and
+files from the phone), and of D14 the settings, problems, links and four checks. D5 and the shell parts of D14 came
+with A4, D11 and D12 with A5 to A7. D13 and the rest of D15 (A9) answer `notSupported`, and the pages say "Not available". The app from before the contract, with its
+mirroring, is `flutter run -d windows -t lib/legacy_main.dart` until those parts are moved; its pairing goes through the
+same block.
+
+How some of it behaves:
+
+- **Apps:** the list and icons come over any connection. Open, stop, install and uninstall use adb on the cable; without it
+  they say so (`usbRequired`). System apps and the companion cannot be uninstalled from here.
+- **Clipboard:** only what is copied after the connection is sent. What a program marks as private is never sent, nor what
+  Conduit wrote itself. Text up to 256 KiB, pictures up to 8 MiB.
+- **From the phone:** nothing is opened or saved before the user says yes. Files and text are saved in `Downloads\Conduit`
+  under a safe, free name. Only "Send clipboard" on the phone goes to the clipboard at once.
+- **Transfers:** one at a time. A transfer cut off by a lost connection fails; it does not go on by itself yet.
+- **Bluetooth** searches only after "Find", for a minute at most, and stops once connected.
+- **No source in the protocol:** mobile network, signal and Wi-Fi name stay empty; `quietCount` stays 0 until the quiet hours
+  of D5. Screenshots from the phone have no contract member yet.
 
 **USB pairing is switched off** (`USB_PAIRING` in `rust/src/api/usb_offers.rs`): it was tested without a phone only. To
 turn it on, install the phone app from this branch, start Conduit with `CONDUIT_USB_PAIRING=1` and check on a real phone:
@@ -125,9 +142,55 @@ turn it on, install the phone app from this branch, start Conduit with `CONDUIT_
 
 Not tried yet at all: any real phone, Android 9 to 16, any brand.
 
-Checked 2027-01-02 without a phone: `flutter test` 675 passed, analyzer clean, `conduit_host` 71 and bridge 3 passed, shared
+Checked 2027-01-02 without a phone: `flutter test` 698 passed, analyzer clean, `conduit_host` 77 and bridge 6 passed, shared
 core 535 passed, release build made and opened. Phone app on Windows: 697 of 706 passed; the other 9 (`AndroidVfsBackendTest`,
 `CompanionSessionTest` file tests, `PathJailTest`) fail on this PC without the A3 change too. Not run on Linux or CI yet.
+
+## A4 (2027-01-02): around the window
+
+Built: the tray icon with a menu, global hotkeys (a taken chord is reported in Settings), one Conduit per user, "Start with
+Windows", "Start minimized", "Close to tray", alert and call pop-ups, Focus and "Do not disturb", battery and sleep (after
+waking up the phone is looked for at once), the Windows media controls (new switch, off by default) and the generic toast.
+
+Decided on the way: a click on the tray icon always shows the window; it does not hide it again, because Windows gives the
+focus to the taskbar first and Conduit can't tell whether its window was in front. The tray menu has "Quit Conduit".
+The window remembers its place, not that it was maximized.
+
+To try by hand (`WINDOWS-LIVE-CHECK.md`, part A4): everything there needs eyes or a phone.
+
+## A5 to A7 (2027-01-02): mirror, PC Mode, Remote PC
+
+Built and tested with stand-ins for scrcpy, adb and the phone. **Nothing of it has run against a real phone.**
+
+- **Mirror and camera** run the bundled scrcpy 5.0.1, only when its files are the ones this build was made for. One window
+  each. A recording goes to `Videos\Conduit`. scrcpy finishes a file only when it ends, so "Stop recording" closes the window.
+- **Without the cable:** the phone's adb listens on 5555, which it shares with Shizuku, and is reached only through the
+  encrypted tunnel. Nothing is tried before the user's click; after that, at each connection. Turning it off leaves 5555 open.
+  The app from before the contract used other ports and `adb usb`; that part of it is switched off.
+- **PC Mode** shows Conduit's desktop on a second display of the phone, as large as the chosen monitor allows. Apps open on it;
+  without PC Mode, in windows of their own. The phone settings it needs are written down first and put back afterwards,
+  also after a crash (at the next connection).
+- **Levels** (volume, brightness) need adb. Setting the brightness turns adaptive brightness off until PC Mode or Conduit ends.
+- **Remote PC** asks on this PC for each session. While it is on, a sign with "Stop" stays on the screen; if that can't be
+  shown, the session ends. It also ends when the phone leaves its page or the connection, and when this PC is locked.
+
+Not built: our own taskbar next to PC Mode (the choice of its place has no effect yet), snapping, a window place remembered per
+phone, Game Mode, sound for Remote PC (the phone's app can't take it; the switch is hidden), D13.
+
+## A8 and A9 (2027-01-02): command line, packaging, Windows-only features
+
+- **`conduit-cli`** (`rust/cli`) works on the bridge crate, so pairing, files and adb have one set of rules. It has no
+  `connect` and `disconnect`: it keeps no connection. While the app runs, the commands that need the phone refuse, because
+  the phone has one control session; `send` goes to the app.
+- **Diagnostics** (`conduit_host::doctor`): adb, scrcpy, cable, pairings, settings, Bluetooth, Hello. The text holds words and
+  numbers of our own only.
+- **Installer:** asks to quit Conduit first; the uninstaller runs `conduit-cli cleanup` and asks about pairings and settings.
+  Inno Setup is not on this PC, so it is **not compiled and not tried**.
+- **Release:** `.github/workflows/windows-release.yml`, started by hand, publishes nothing. `release.yml` is unchanged.
+- **Send to > Conduit** (off until switched on): the files wait for a yes in the window. Folders are refused.
+- **Jump list and badge** are on by default. Thumbnail buttons are not built.
+- **Windows Hello lock:** guards forgetting a phone and turning the lock off. It protects against somebody at the unlocked PC,
+  not against programs of the same user. There is no second encrypted store: the keys are in Credential Manager already.
 
 ## Baseline audit (2026-12-31, Windows 11 x64)
 

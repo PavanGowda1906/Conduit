@@ -36,24 +36,27 @@ abstract class AdbBridgeApi {
   Future<void> setSerial(String? serial);
 }
 
+/// Switched off: this class moved adbd away from port 5555, which Shizuku shares. The app on the contract does it right
+/// (`rust/host/src/wireless.rs`).
 class RustAdbBridgeApi implements AdbBridgeApi {
   const RustAdbBridgeApi();
+  static const _off = rb.AdbBridgeState(supported: false, enabled: false, ready: false);
   @override
-  rb.AdbBridgeState state() => rb.adbBridgeState();
+  rb.AdbBridgeState state() => _off;
   @override
-  Stream<rb.AdbBridgeState> watch() => rb.watchAdbBridge();
+  Stream<rb.AdbBridgeState> watch() => const Stream.empty();
   @override
-  Future<rb.AdbBridgeState> setEnabled(bool enabled) => rb.adbBridgeSetEnabled(enabled: enabled);
+  Future<rb.AdbBridgeState> setEnabled(bool enabled) async => _off;
   @override
-  Future<rb.AdbBridgeState> arm(int port) => rb.adbBridgeArm(port: port);
+  Future<rb.AdbBridgeState> arm(int port) => throw UnsupportedError('wireless scrcpy');
   @override
-  Future<rb.AdbBridgeState> disarm() => rb.adbBridgeDisarm();
+  Future<rb.AdbBridgeState> disarm() async => _off;
   @override
-  Future<int> start() => rb.startAdbBridge();
+  Future<int> start() => throw UnsupportedError('wireless scrcpy');
   @override
-  Future<void> stop() => rb.stopAdbBridge();
+  Future<void> stop() async {}
   @override
-  Future<void> setSerial(String? serial) => rb.setAdbBridgeSerial(serial: serial);
+  Future<void> setSerial(String? serial) async {}
 }
 
 enum WirelessOperation {
@@ -99,7 +102,7 @@ class WirelessScrcpyController extends ChangeNotifier {
   final Duration retryBackoff;
   final Duration pollInterval;
 
-  rb.AdbBridgeState info = const rb.AdbBridgeState(supported: false, enabled: false);
+  rb.AdbBridgeState info = const rb.AdbBridgeState(supported: false, enabled: false, ready: false);
 
   /// `127.0.0.1:<port>` once connected and verified; scrcpy uses it while off the cable.
   String? bridgeSerial;
@@ -335,7 +338,7 @@ class WirelessScrcpyController extends ChangeNotifier {
     unawaited(_teardownBridge());
     _armedSerialNo = null;
     _armedPort = null;
-    info = const rb.AdbBridgeState(supported: false, enabled: false);
+    info = const rb.AdbBridgeState(supported: false, enabled: false, ready: false);
     _notify();
   }
 

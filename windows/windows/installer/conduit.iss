@@ -31,21 +31,69 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+LicenseFile={#SourceDir}\LICENSE.txt
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-Name: "startup"; Description: "Start Conduit when I sign in"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\Conduit"; Filename: "{app}\conduit_windows.exe"
-Name: "{autodesktop}\Conduit"; Filename: "{app}\conduit_windows.exe"; Tasks: desktopicon
-Name: "{userstartup}\Conduit"; Filename: "{app}\conduit_windows.exe"; Tasks: startup
+; The same id as in windows\runner\main.cpp and rust\host\src\shell\mod.rs.
+Name: "{group}\Conduit"; Filename: "{app}\conduit_windows.exe"; AppUserModelID: "Conduit.Windows"
+Name: "{autodesktop}\Conduit"; Filename: "{app}\conduit_windows.exe"; AppUserModelID: "Conduit.Windows"; Tasks: desktopicon
+
+[Registry]
+; Written by the app: where its window was, and its name for notifications.
+Root: HKCU; Subkey: "Software\Conduit\Windows"; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Conduit"; Flags: dontcreatekey uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Conduit.Windows"; Flags: dontcreatekey uninsdeletekey
 
 [Run]
 Filename: "{app}\conduit_windows.exe"; Description: "Launch Conduit"; Flags: nowait postinstall skipifsilent
 
-; Pairing lives in Credential Manager and settings in %APPDATA%\Conduit; both are kept on
-; uninstall so a reinstall stays paired. Unpair in Settings first to remove them.
+[Code]
+{ "Start with Windows" is a switch in Conduit's settings; setup does not ask for it. }
+
+function ConduitRuns: Boolean;
+begin
+  Result := FindWindowByClassName('ConduitShell') <> 0;
+end;
+
+{ Closing its window only hides it, so the user quits it. False when they would rather stop here. }
+function WaitForQuit: Boolean;
+begin
+  Result := True;
+  while Result and ConduitRuns do
+    Result := SuppressibleMsgBox('Conduit is running. Quit it first: right-click its icon next to the clock and choose "Quit Conduit".',
+      mbInformation, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  if not WaitForQuit then
+    Result := 'Conduit is still running.';
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := WaitForQuit;
+end;
+
+{ Sign-in, Send to and the taskbar always; paired phones and settings only when the user wants that. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Arguments: String;
+  Code: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    exit;
+  Arguments := 'cleanup';
+  if SuppressibleMsgBox('Also remove your paired phones and Conduit''s settings from this PC?' + #13#10 +
+    'Choose No to stay paired if you install Conduit again. On the phone, tap Unpair yourself.',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
+    Arguments := 'cleanup --data';
+  if not Exec(ExpandConstant('{app}\conduit-cli.exe'), Arguments, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    SuppressibleMsgBox('Some of Conduit''s entries could not be removed. README.md names them.', mbError, MB_OK, IDOK);
+end;

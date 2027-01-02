@@ -49,8 +49,8 @@ Keep the checkout out of folders that sync (OneDrive): a sync client can lock or
 cd windows
 flutter pub get
 flutter run -d windows --dart-define=CONDUIT_FAKE=demo    # the UI with a fake phone
-flutter run -d windows                                    # the app on the Rust core (connection and pairing so far)
-flutter run -d windows -t lib/legacy_main.dart             # the older app, with alerts, files and mirroring
+flutter run -d windows                                    # the app on the Rust core
+flutter run -d windows -t lib/legacy_main.dart             # the older app, for comparison
 ```
 
 `flutter pub get` may rewrite `windows/flutter/generated_plugin_*` and `macos/Flutter/GeneratedPluginRegistrant.swift` with
@@ -58,7 +58,7 @@ other line endings only. Restore them with `git checkout -- <file>` unless a plu
 
 ## Test
 
-From the repository root:
+`scripts\test-windows.ps1` runs all of these and sums them up. By hand, from the repository root:
 
 ```powershell
 cargo test --workspace                                                    # the shared core
@@ -80,6 +80,28 @@ Close that window afterwards, so nothing else uses these settings.
 
 Without `--workspace`, the second command tests the bridge crate only and skips `conduit_host`.
 
+## From the command line
+
+`conduit-cli.exe` lies next to the app. It keeps no connection: each command connects, does its work and ends. The phone
+takes one connection, so while Conduit runs (also in the tray) the commands that need it say so; `send` hands the files to
+the app, which asks in its window.
+
+| Command | What |
+|---|---|
+| `status [--json]` | connects and says how |
+| `devices [--json]` | phones on the cable, and whether Conduit is on them |
+| `pair` | pairs by the phone's link, pasted when asked; nothing is saved before you compared the codes |
+| `send <file>... [--to <folder>]` | copies files to the phone (`Download/Conduit`); replaces nothing |
+| `ls [<folder>] [--json]` | lists a folder of the phone |
+| `get <file> [<file or folder here>] [--force]` | copies a file from the phone |
+| `rm <path> [--recursive] [--yes]` | deletes on the phone, after a question |
+| `clip get`, `clip set` | prints the phone's clipboard; puts text from the input there |
+| `mirror [--record]` | the phone's screen over the cable; recordings go to `Videos\Conduit` |
+| `doctor [--json]`, `diagnostics` | checks this PC; the text names no phone, address or folder |
+| `cleanup [--data]` | what the uninstaller runs: removes Conduit from sign-in, Send to and the taskbar; `--data` also pairings and settings |
+
+Exit codes: 0 done, 1 failed, 2 wrong use, 3 no phone or not paired, 4 adb missing, 5 not allowed, 6 timeout.
+
 ## Build the zip and the installer
 
 ```powershell
@@ -88,8 +110,9 @@ powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Zip [-Instal
 ```
 
 It runs the tests, downloads scrcpy, builds the release app and writes `build\dist\Conduit-Windows-<version>-x64.zip`
-(portable) and `Conduit-Setup-<version>.exe` (per user, no admin rights). Both are **unsigned** for now: SmartScreen warns
-on first run.
+(portable), `Conduit-Setup-<version>.exe` (per user, no admin rights, needs Inno Setup 6) and `SHA256SUMS.txt`. Both are
+**unsigned** for now: SmartScreen warns on first run. On GitHub the same build is started by hand ("Windows release build");
+it publishes nothing. What Conduit leaves on a PC and how it goes away: `docs/PLATFORM.md`.
 
 ### The phone app (optional)
 
@@ -149,4 +172,5 @@ It prints the serial of the one USB phone that has the companion, or fails; with
 | [`docs/UI.md`](docs/UI.md) | the Flutter UI and its demo |
 | [`docs/BRIDGE-CONTRACT.md`](docs/BRIDGE-CONTRACT.md) | the interface between UI and platform, with changelog |
 | [`docs/SECURITY-WINDOWS.md`](docs/SECURITY-WINDOWS.md) | Windows-specific security rules |
+| [`docs/WINDOWS-LIVE-CHECK.md`](docs/WINDOWS-LIVE-CHECK.md) | what to try by hand on a real PC and phone |
 | [`docs/WINDOWS-PORT-PLAN.md`](docs/WINDOWS-PORT-PLAN.md) | the plan |

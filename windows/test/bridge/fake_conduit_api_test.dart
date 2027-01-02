@@ -117,6 +117,8 @@ void main() {
       await hit(() => api.renamePath('/sdcard/a', '/sdcard/b'));
       await hit(() => api.installApk(r'C:\x.apk'));
       await hit(() => api.cancelTransfer('x'));
+      await hit(() => api.launchApp('com.example'));
+      await hit(() => api.enqueueDownload('/sdcard/x', r'C:\x'));
       await hit(() => api.startPcMode(const PcModeRequest(phoneId: demoPhoneId)));
       await hit(() => api.startRemotePc(const RemotePcRequest()));
       await hit(api.runDiagnostics);

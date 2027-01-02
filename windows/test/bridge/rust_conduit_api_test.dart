@@ -12,111 +12,19 @@ import 'package:conduit_windows/shell/conduit_shell.dart';
 import 'package:conduit_windows/src/rust/api/client.dart' as client;
 import 'package:conduit_windows/src/rust/api/system.dart' as sys;
 import 'package:conduit_windows/src/rust/api/types.dart' as rust;
-import 'package:conduit_windows/src/rust/frb_generated.dart';
 import 'package:flutter/widgets.dart' hide ClipboardStatus;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/harness.dart';
+import '../support/rust_stand_in.dart';
 
-const _link = 'conduit://pair?v=1&tok=abc';
-
-rust.BridgeError _error(rust.ErrorKind k) => rust.BridgeError(kind: k, message: r'C:\Users\someone', status: 0);
-
-class _Rust implements RustLibApi {
-  final calls = <String>[];
-  List<rust.SavedPhone> phones = [];
-  bool hasClient = false;
-  bool usbEnabled = false;
-  String stored = '{"oldKey":1}';
-  Completer<rust.HeldPairing> held = Completer();
-  Object? confirmError;
-  Completer<void>? confirmGate;
-  StreamController<client.SessionInfo> session = StreamController();
-  final offers = StreamController<rust.UsbOffer>.broadcast();
-  sys.TransportMode? mode;
-
-  @override
-  Future<List<rust.SavedPhone>> crateApiPairingSavedPhones() async => phones;
-  @override
-  Future<bool> crateApiPairingStartSavedClient() async => hasClient = phones.isNotEmpty;
-  @override
-  bool crateApiClientHasClient() => hasClient;
-  @override
-  Stream<client.SessionInfo> crateApiClientWatchSession() {
-    calls.add('watchSession');
-    return (session = StreamController()).stream;
-  }
-
-  @override
-  String crateApiClientBridgeVersion() => 'test';
-  @override
-  String crateApiPrefsLoadPrefs() => stored;
-  @override
-  Future<void> crateApiPrefsSavePrefs({required String json}) async => stored = json;
-  @override
-  Future<void> crateApiSystemSetTransportMode({required sys.TransportMode mode}) async => this.mode = mode;
-  @override
-  Future<void> crateApiSystemSetCableInterface({int? index}) async {}
-  @override
-  Future<void> crateApiNotificationsSetHideSensitiveApps({required bool enabled}) async {}
-  @override
-  Future<void> crateApiDiscoveryStartDiscovery() async {}
-  @override
-  Future<void> crateApiClientDropClient() async => hasClient = false;
-  @override
-  Future<void> crateApiUsbOffersStopUsbOffers() async => calls.add('stopUsbOffers');
-  @override
-  bool crateApiUsbOffersUsbPairingEnabled() => usbEnabled;
-  @override
-  Stream<rust.UsbOffer> crateApiUsbOffersWatchUsbOffers() => offers.stream;
-
-  @override
-  rust.PairingCodeInfo crateApiPairingParsePairingCode({required String code}) =>
-      code == _link ? const rust.PairingCodeInfo(deviceName: 'Phone', host: '127.0.0.1', port: 1, overUsb: true) : throw _error(rust.ErrorKind.invalidArgument);
-  @override
-  Future<rust.HeldPairing> crateApiPairingBeginLinkPairing({required String id, required String code, String? usbSerial}) {
-    calls.add('beginLink');
-    return held.future;
-  }
-
-  @override
-  Future<rust.HeldPairing> crateApiPairingBeginUsbPairing({required String id, required String offerId}) {
-    calls.add('beginUsb $offerId');
-    return held.future;
-  }
-
-  @override
-  List<rust.PairingNetwork> crateApiPairingPairingNetworks() => const [];
-  @override
-  void crateApiPairingCancelPairing({required String id}) => calls.add('cancel');
-  @override
-  Future<rust.SavedPhone> crateApiPairingConfirmPairing({required String id}) async {
-    calls.add('confirm');
-    await confirmGate?.future;
-    if (confirmError case final e?) throw e;
-    hasClient = true;
-    const p = rust.SavedPhone(id: 'peer', name: 'Phone', inUse: true);
-    phones = [p];
-    return p;
-  }
-
-  @override
-  Future<void> crateApiPairingForgetPhone({required String id}) async {
-    phones = [];
-    hasClient = false;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation i) => throw UnimplementedError('${i.memberName}');
-}
+const _link = pairLink;
 
 Matcher _fails(FailureCode c) => throwsA(isA<ConduitFailure>().having((f) => f.code, 'code', c));
 
 void main() {
-  late _Rust lib;
-  final proxy = _Proxy();
-  setUpAll(() => RustLib.initMock(api: proxy));
-  setUp(() => proxy.to = lib = _Rust());
+  late RustStandIn lib;
+  setUp(() => lib = RustStandIn.install());
 
   Future<RustConduitApi> start() async {
     final api = RustConduitApi.loaded();
@@ -196,7 +104,7 @@ void main() {
     expect(lib.calls, isNot(contains('beginLink')));
     lib.held
       ..future.ignore()
-      ..completeError(_error(rust.ErrorKind.oldPhoneApp));
+      ..completeError(bridgeError(rust.ErrorKind.oldPhoneApp));
     final r = await api.submitPairingCode(s.id, _link);
     expect((r.stage, r.failure), (PairingStage.failed, FailureCode.unsupported));
 
@@ -204,7 +112,7 @@ void main() {
       lib.held = Completer();
       return codes();
     }();
-    lib.confirmError = _error(rust.ErrorKind.notSavedHere);
+    lib.confirmError = bridgeError(rust.ErrorKind.notSavedHere);
     final r2 = await api2.confirmPairing(s2.id);
     expect((r2.stage, r2.failure), (PairingStage.failed, FailureCode.hostUnavailable));
   });
@@ -260,8 +168,8 @@ void main() {
 
   test('what is not wired says so; the version matches pubspec.yaml', () async {
     final api = await start();
-    await expectLater(api.startPcMode(const PcModeRequest(phoneId: 'x')), _fails(FailureCode.notSupported));
-    await api.sendTestAlert().catchError((Object _) {}); // A typed future: the handler may return nothing.
+    await expectLater(api.listSurfaces(), _fails(FailureCode.notSupported));
+    await expectLater(api.sendTestAlert(), _fails(FailureCode.notPaired));
     final version = RegExp(r'^version: (\S+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync())!.group(1);
     expect('$appVersionName+$appBuildNumber', version);
     expect(RustConduitApi.windowsBuildOf('"Windows 11 Home" 10.0 (Build 26100)'), 26100);
@@ -282,42 +190,4 @@ void main() {
     await t.pumpWidget(const SizedBox());
     env.dispose();
   });
-}
-
-/// RustLib takes its API once per process; each test swaps what is behind it.
-class _Proxy extends _Rust {
-  late _Rust to;
-
-  @override
-  Future<List<rust.SavedPhone>> crateApiPairingSavedPhones() => to.crateApiPairingSavedPhones();
-  @override
-  Future<bool> crateApiPairingStartSavedClient() => to.crateApiPairingStartSavedClient();
-  @override
-  bool crateApiClientHasClient() => to.crateApiClientHasClient();
-  @override
-  Stream<client.SessionInfo> crateApiClientWatchSession() => to.crateApiClientWatchSession();
-  @override
-  String crateApiPrefsLoadPrefs() => to.crateApiPrefsLoadPrefs();
-  @override
-  Future<void> crateApiPrefsSavePrefs({required String json}) => to.crateApiPrefsSavePrefs(json: json);
-  @override
-  Future<void> crateApiSystemSetTransportMode({required sys.TransportMode mode}) => to.crateApiSystemSetTransportMode(mode: mode);
-  @override
-  Future<void> crateApiClientDropClient() => to.crateApiClientDropClient();
-  @override
-  Future<void> crateApiUsbOffersStopUsbOffers() => to.crateApiUsbOffersStopUsbOffers();
-  @override
-  bool crateApiUsbOffersUsbPairingEnabled() => to.crateApiUsbOffersUsbPairingEnabled();
-  @override
-  Stream<rust.UsbOffer> crateApiUsbOffersWatchUsbOffers() => to.crateApiUsbOffersWatchUsbOffers();
-  @override
-  Future<rust.HeldPairing> crateApiPairingBeginLinkPairing({required String id, required String code, String? usbSerial}) => to.crateApiPairingBeginLinkPairing(id: id, code: code);
-  @override
-  Future<rust.HeldPairing> crateApiPairingBeginUsbPairing({required String id, required String offerId}) => to.crateApiPairingBeginUsbPairing(id: id, offerId: offerId);
-  @override
-  void crateApiPairingCancelPairing({required String id}) => to.crateApiPairingCancelPairing(id: id);
-  @override
-  Future<rust.SavedPhone> crateApiPairingConfirmPairing({required String id}) => to.crateApiPairingConfirmPairing(id: id);
-  @override
-  Future<void> crateApiPairingForgetPhone({required String id}) => to.crateApiPairingForgetPhone(id: id);
 }

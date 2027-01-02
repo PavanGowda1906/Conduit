@@ -80,7 +80,8 @@ class RemotePcTab extends StatelessWidget {
           )
         else
           const SettingsInfoRow(title: 'Monitor to share', subtitle: 'The main monitor.'),
-        SettingsSwitchRow(title: 'Send this PC\'s sound', subtitle: 'Off unless you turn it on, every session.', value: consent.audio, onChanged: (v) => consent.set(audio: v)),
+        if (env.capabilities.remotePcAudioAvailable)
+          SettingsSwitchRow(title: 'Send this PC\'s sound', subtitle: 'Off unless you turn it on, every session.', value: consent.audio, onChanged: (v) => consent.set(audio: v)),
       ],
       if (r.lastError != null) FailureLine(r.lastError!),
       ActionRow([
@@ -169,7 +170,8 @@ class _ConsentCard extends StatelessWidget {
                 label: (i) => i == 0 ? 'Monitor 1 (main)' : 'Monitor ${i + 1}',
                 onSelect: (i) => consent.set(monitor: i),
               ),
-              SettingsSwitchRow(title: 'Send this PC\'s sound', value: consent.audio, onChanged: (v) => consent.set(audio: v)),
+              if (env.capabilities.remotePcAudioAvailable)
+                SettingsSwitchRow(title: 'Send this PC\'s sound', value: consent.audio, onChanged: (v) => consent.set(audio: v)),
             ]),
           ],
           const SizedBox(height: 16),

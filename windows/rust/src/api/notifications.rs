@@ -23,6 +23,8 @@ pub struct Notif {
     pub post_time_ms: i64,
     pub is_ongoing: bool,
     pub is_silent: bool,
+    /// The phone's own alert for a call.
+    pub is_call: bool,
     pub is_sensitive: bool,
     pub redacted: bool,
     pub title: String,
@@ -46,6 +48,7 @@ impl From<conduit_ffi::NotificationItem> for Notif {
             post_time_ms: n.post_time_ms,
             is_ongoing: n.is_ongoing,
             is_silent: n.is_silent,
+            is_call: n.is_call,
             is_sensitive: n.is_sensitive,
             redacted: n.redacted,
             title: n.title,

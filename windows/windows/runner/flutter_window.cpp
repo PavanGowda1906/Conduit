@@ -1,8 +1,53 @@
 #include "flutter_window.h"
 
+#include <algorithm>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+constexpr wchar_t kSettingsKey[] = L"Software\\Conduit\\Windows";
+constexpr wchar_t kPlacementValue[] = L"WindowPlacement";
+
+}  // namespace
+
+void FlutterWindow::RestorePlacement() {
+  HWND window = GetHandle();
+  WINDOWPLACEMENT placement = {sizeof(WINDOWPLACEMENT)};
+  if (!::GetWindowPlacement(window, &placement)) return;
+  RECT saved = {};
+  DWORD size = sizeof(saved);
+  const bool known =
+      ::RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, kPlacementValue,
+                     RRF_RT_REG_BINARY, nullptr, &saved,
+                     &size) == ERROR_SUCCESS &&
+      size == sizeof(saved) && saved.right - saved.left >= 200 &&
+      saved.bottom - saved.top >= 200 &&
+      ::MonitorFromRect(&saved, MONITOR_DEFAULTTONULL) != nullptr;
+  if (!known) {
+    MONITORINFO monitor = {sizeof(MONITORINFO)};
+    HMONITOR on = ::MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
+    if (!::GetMonitorInfoW(on, &monitor)) return;
+    const RECT &work = monitor.rcWork;
+    const double scale = ::GetDpiForWindow(window) / 96.0;
+    const LONG width =
+        (std::min)(static_cast<LONG>(1180 * scale), work.right - work.left);
+    const LONG height =
+        (std::min)(static_cast<LONG>(780 * scale), work.bottom - work.top);
+    // Placements count from the work area's corner.
+    saved.left = monitor.rcMonitor.left + (work.right - work.left - width) / 2;
+    saved.top = monitor.rcMonitor.top + (work.bottom - work.top - height) / 2;
+    saved.right = saved.left + width;
+    saved.bottom = saved.top + height;
+  }
+  placement.rcNormalPosition = saved;
+  placement.showCmd = SW_HIDE;
+  // Twice: on a monitor with another scale the first one changes the size.
+  ::SetWindowPlacement(window, &placement);
+  ::SetWindowPlacement(window, &placement);
+  remember_placement_ = true;
+}
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -50,6 +95,16 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Before the plugins, which may keep the message to themselves.
+  if (message == WM_EXITSIZEMOVE && remember_placement_) {
+    WINDOWPLACEMENT placement = {sizeof(WINDOWPLACEMENT)};
+    if (::GetWindowPlacement(hwnd, &placement)) {
+      ::RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, kPlacementValue,
+                        REG_BINARY, &placement.rcNormalPosition,
+                        sizeof(placement.rcNormalPosition));
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

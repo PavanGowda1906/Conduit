@@ -8,16 +8,11 @@ import 'shell/window_controls.dart';
 import 'startup.dart';
 import 'theme/terminal_themes.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
   await BundledThemes.load();
   await windowManager.ensureInitialized();
-  await windowManager.waitUntilReadyToShow(
-    const WindowOptions(size: Size(1180, 780), minimumSize: Size(720, 560), center: true, title: 'Conduit', titleBarStyle: TitleBarStyle.hidden),
-    () async {
-      await windowManager.show();
-      await windowManager.focus();
-    },
-  );
-  runApp(const ConduitStartup(create: createConduitApi, controls: NativeWindowControls()));
+  // The runner places the window (windows/runner/main.cpp); ConduitStartup shows it.
+  await windowManager.waitUntilReadyToShow(const WindowOptions(minimumSize: Size(720, 560), title: 'Conduit', titleBarStyle: TitleBarStyle.hidden));
+  runApp(ConduitStartup(create: () => createConduitApi(launchArguments: arguments), controls: NativeWindowControls(), tray: fakeScenarioFromEnvironment == null));
 }

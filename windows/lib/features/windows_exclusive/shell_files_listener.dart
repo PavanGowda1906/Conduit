@@ -170,7 +170,10 @@ class ShellFilesCard extends StatelessWidget {
         ? null
         : (f.code == FailureCode.notSupported
             ? 'Sending from File Explorer is not available yet. $laterWindowsUpdate Nothing was sent.'
-            : '${failureTitle(f.code)}. ${failureHint(f.code)} Nothing was sent.');
+            // A folder among the files: the host says so in its own words.
+            : f.code == FailureCode.invalidArgument
+                ? '${f.message} Nothing was sent.'
+                : '${failureTitle(f.code)}. ${failureHint(f.code)} Nothing was sent.');
     return Semantics(
       container: true,
       liveRegion: true,

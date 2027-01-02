@@ -17,8 +17,8 @@ String? get fakeScenarioFromEnvironment => switch (_fakeDefine.trim()) {
     };
 
 /// Throws [ConduitFailure] when the real platform cannot start; calling it again tries again.
-Future<ConduitApi> createConduitApi({String? fakeScenario, bool realTimers = true}) async {
+Future<ConduitApi> createConduitApi({String? fakeScenario, bool realTimers = true, List<String> launchArguments = const []}) async {
   final scenario = fakeScenario ?? fakeScenarioFromEnvironment;
   if (scenario != null) return FakeConduitApi(scenario: scenario, realTimers: realTimers);
-  return RustConduitApi.create();
+  return RustConduitApi.create(launchArguments: launchArguments);
 }

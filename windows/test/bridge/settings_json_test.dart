@@ -36,7 +36,7 @@ void main() {
         engine: MirrorEngine.native,
         options: MirrorOptions(maxSize: 1, bitrate: 2, maxFps: 3, rotation: MirrorRotation.rot90, screenOff: true, stayAwake: false, showTouches: true, engine: MirrorEngine.native),
       ),
-      shell: ShellSettings(startMinimized: true, startOnLogin: true, closeToTray: false, hotkeys: [HotkeyBinding(actionId: 'mirror', chord: 'Ctrl+Alt+M', enabled: false)]),
+      shell: ShellSettings(startMinimized: true, startOnLogin: true, closeToTray: false, mediaControls: true, jumpList: false, taskbarBadge: false, hotkeys: [HotkeyBinding(actionId: 'mirror', chord: 'Ctrl+Alt+M', enabled: false)]),
       appearance: AppearanceSettings(look: AppLook.liquidGlass, themeId: 'monet:sage', reduceMotion: true, compact: true, colorMode: ColorMode.light, glassTint: 1),
       advanced: AdvancedSettings(vaultLockEnabled: true, bleProximityLock: true, proximityGraceSeconds: 5),
     );
