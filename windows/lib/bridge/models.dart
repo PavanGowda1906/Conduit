@@ -521,14 +521,20 @@ enum CallPhase { idle, ringing, active }
 
 /// Call state with no caller identity, by design.
 class CallState extends ContractValue {
-  const CallState({required this.phase, required this.since, required this.sequence});
+  const CallState({required this.phase, required this.since, required this.sequence, this.shared = true, this.canControl = true});
 
   final CallPhase phase;
   final DateTime since;
   final int sequence;
 
+  /// False while "Calls" is off in Conduit on the phone: a call is an ordinary alert then (X1 2027-01-02).
+  final bool shared;
+
+  /// Whether the phone lets this PC answer and end the call (X1 2027-01-02).
+  final bool canControl;
+
   @override
-  List<Object?> get props => [phase, since, sequence];
+  List<Object?> get props => [phase, since, sequence, shared, canControl];
 }
 
 // ---------------------------------------------------------------------------------------------------

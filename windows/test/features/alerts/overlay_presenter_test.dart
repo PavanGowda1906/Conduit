@@ -216,6 +216,17 @@ void main() {
       expect(r.alertsShown.last.actions.map((a) => a.id), isNot(contains(OverlayActions.copyOtp)));
     });
 
+    test('a call this PC cannot answer says what to do instead of showing dead buttons', () {
+      const s = AppSettings();
+      final panel = callOverlaySpec(s, canControl: false);
+      expect(panel.actions.map((a) => a.id), [OverlayActions.dismiss]);
+      expect(panel.body, startsWith('Answer it on the phone.'));
+      final ring = AlertItem(id: 'c', phoneId: demoPhoneId, packageName: 'com.example.dialer', title: 'Robin', body: 'Incoming call', when: DateTime.utc(2027, 1, 2), kind: AlertKind.call);
+      expect(alertOverlaySpec(ring, s, callsOff: true).body, contains('turn on Calls in Conduit on the phone'));
+      expect(alertOverlaySpec(ring, s).body, 'Incoming call');
+      expect(alertOverlaySpec(alert('m'), s, callsOff: true).body, 'See you at 6');
+    });
+
     test('the call panel shows no identity and leaves when the call stops ringing', () async {
       final r = await rig(scenario: 'ringingCall');
       final s = r.shown.single;

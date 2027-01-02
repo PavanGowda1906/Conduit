@@ -58,7 +58,8 @@ bool isHiddenAlert(AlertItem a, AppSettings s) => (a.title == null && a.body == 
 
 /// The spec for an alert card. Sensitive alerts carry no title or body; a code gets "Copy code" only when the
 /// OTP setting is on and the PC can copy it privately.
-OverlaySpec alertOverlaySpec(AlertItem a, AppSettings s, {bool canCopyOtp = false}) {
+/// With [callsOff] the card of a call says what to turn on for Answer and Decline.
+OverlaySpec alertOverlaySpec(AlertItem a, AppSettings s, {bool canCopyOtp = false, bool callsOff = false}) {
   final hidden = isHiddenAlert(a, s);
   final otp = !hidden && a.otp != null && s.alerts.otpActions && canCopyOtp;
   return OverlaySpec(
@@ -67,7 +68,9 @@ OverlaySpec alertOverlaySpec(AlertItem a, AppSettings s, {bool canCopyOtp = fals
     variant: s.alerts.overlayPosition == OverlayPosition.topCenter ? OverlayVariant.banner : OverlayVariant.toast,
     appLabel: a.appLabel ?? 'Phone',
     title: hidden ? 'Hidden for privacy' : a.title,
-    body: hidden ? 'Content from this app is not shown on the PC.' : a.body,
+    body: callsOff && a.kind == AlertKind.call
+        ? 'To answer or decline here, turn on Calls in Conduit on the phone.'
+        : (hidden ? 'Content from this app is not shown on the PC.' : a.body),
     actions: [
       if (otp) const OverlayActionSpec(id: OverlayActions.copyOtp, label: 'Copy code', kind: OverlayActionKind.primary),
       const OverlayActionSpec(id: OverlayActions.open, label: 'Open Alerts', kind: OverlayActionKind.secondary),
@@ -81,17 +84,19 @@ OverlaySpec alertOverlaySpec(AlertItem a, AppSettings s, {bool canCopyOtp = fals
 
 /// The spec for the call panel. The phone does not share who is calling, so neither does the panel. It stays
 /// until the call stops ringing.
-OverlaySpec callOverlaySpec(AppSettings s) => OverlaySpec(
+OverlaySpec callOverlaySpec(AppSettings s, {bool canControl = true}) => OverlaySpec(
       overlayId: callOverlayId,
       kind: OverlayKind.call,
       variant: OverlayVariant.callPanel,
       appLabel: 'Phone',
       title: 'Incoming call',
-      body: 'Answer or decline on this PC.',
-      actions: const [
-        OverlayActionSpec(id: OverlayActions.answer, label: 'Answer', kind: OverlayActionKind.primary),
-        OverlayActionSpec(id: OverlayActions.decline, label: 'Decline', kind: OverlayActionKind.secondary),
-      ],
+      body: canControl ? 'Answer or decline on this PC.' : 'Answer it on the phone. To do it here, allow Conduit the Phone permission there.',
+      actions: canControl
+          ? const [
+              OverlayActionSpec(id: OverlayActions.answer, label: 'Answer', kind: OverlayActionKind.primary),
+              OverlayActionSpec(id: OverlayActions.decline, label: 'Decline', kind: OverlayActionKind.secondary),
+            ]
+          : const [OverlayActionSpec(id: OverlayActions.dismiss, label: 'Dismiss', kind: OverlayActionKind.dismiss)],
       position: s.alerts.overlayPosition,
       tokenSet: tokenSetFor(s),
     );
@@ -204,7 +209,7 @@ class AlertOverlayPresenter extends ChangeNotifier {
   }
 
   void _present(AlertItem a) {
-    final spec = alertOverlaySpec(a, _settings, canCopyOtp: copyOtp != null);
+    final spec = alertOverlaySpec(a, _settings, canCopyOtp: copyOtp != null, callsOff: !(env.call.value?.shared ?? true));
     final replace = _overlayAlert.containsKey(spec.overlayId);
     _overlayAlert[spec.overlayId] = a.id;
     unawaited(_quiet(() async {
@@ -240,7 +245,7 @@ class AlertOverlayPresenter extends ChangeNotifier {
     if (ringing && !_callShown) {
       if (overlayDecision(focus: _focus, settings: _settings.alerts, kind: OverlayKind.call) != OverlayDecision.show) return;
       _callShown = true;
-      unawaited(_quiet(() => api.showOverlay(callOverlaySpec(_settings))));
+      unawaited(_quiet(() => api.showOverlay(callOverlaySpec(_settings, canControl: env.call.value?.canControl ?? true))));
       _genericToast(GenericToastKind.call);
     } else if (!ringing && _callShown) {
       _callShown = false;

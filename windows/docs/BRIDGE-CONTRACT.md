@@ -53,6 +53,7 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | 2027-01-02 | v1.0 | X1 add-only: `HostCapabilities.remotePcAudioAvailable` (default false): the phone's app can't take this PC's sound, so the page hides that switch. `startRemotePc` with `audio` throws `notSupported`. | Manoj | A7 | yes | yes |
 | 2027-01-02 | v1.0 | X1 add-only: `shellIntegrations()` (every `ShellIntegrationKind`; `shellIntegrationStatus()` answers for `sendToPhone` only), `ShellSettings.jumpList` and `taskbarBadge` (with patch fields; both on by default). D15 works for the Hello lock, Send to, jump list and badge. `updateSettings` refuses a change of `vaultLockEnabled` (`permissionDenied`): only `setVaultLockEnabled` changes it, after Windows Hello. | Manoj | A9 | yes | yes |
 | 2027-01-02 | v1.0 | X1 add-only: `FailureCode.connectionFailed`: the connection fails without a reason (a phone that was unpaired there only hangs up). Copy in `core/failure_copy.dart`. Was shown as "something went wrong". | Manoj | A3 | yes | yes |
+| 2027-01-02 | v1.0 | X1 add-only: `CallState.shared` (false while "Calls" is off on the phone) and `CallState.canControl`, both true by default: the cards say what to turn on instead of showing buttons that cannot work. | Manoj | A4 | yes | yes |
 
 ---
 

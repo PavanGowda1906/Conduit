@@ -512,6 +512,25 @@ void main() {
       expect(lib.calls.where((c) => c.startsWith('dismiss')), isEmpty);
     });
 
+    test('calls: says when they are off on the phone, and when this PC may not answer', () async {
+      final api = await start();
+      Future<(bool, bool)> after({bool supported = true, bool on = true, bool control = true, device.CallPhase phase = device.CallPhase.ringing}) async {
+        lib.telemetry.add(device.TelemetryEvent(
+          kind: device.TelemetryKind.call,
+          isRinging: false,
+          call: device.Call(supported: supported, permissionGranted: on, enabled: on, canControl: control, phase: phase, isIncoming: true, sinceMs: 5),
+        ));
+        await pumpEventQueue();
+        final c = await api.callSnapshot();
+        return (c.shared, c.canControl);
+      }
+
+      expect(await after(on: false, control: false, phase: device.CallPhase.idle), (false, true));
+      expect(await after(control: false), (true, false));
+      expect(await after(), (true, true));
+      expect(await after(supported: false, on: false, control: false, phase: device.CallPhase.idle), (true, true), reason: 'a tablet has nothing to turn on');
+    });
+
     test('calls: answered only while ringing, and idle once the phone is gone', () async {
       final api = await start();
       await expectLater(api.answerCall(), _fails(FailureCode.conflict));

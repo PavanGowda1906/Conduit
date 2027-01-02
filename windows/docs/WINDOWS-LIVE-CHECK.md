@@ -30,7 +30,7 @@ With a phone:
 - [ ] An alert pops up while typing in another program: the typing goes on there; no taskbar button, not in Alt+Tab.
 - [ ] The pop-up is missing in a screenshot (Win+Shift+S) and in a shared screen.
 - [ ] Dismiss, Open Alerts and Copy code do what they say; the time stops while the pointer is on the card.
-- [ ] A call stays until it ends; Answer and Decline work.
+- [x] A call stays until it ends; Answer and Decline work. 2027-01-02, Windows 11, realme RMX3867, Android 16; needs "Calls" on in the phone app.
 - [ ] All three positions, 100 % and 150 % scale, a high-contrast theme.
 - [ ] "Do not disturb", a presentation and a full-screen app: alerts follow Settings > Alerts.
 - [ ] Sleep and wake: connected again within seconds.
@@ -38,6 +38,8 @@ With a phone:
 - [ ] Generic notification on: it says only "New alert on your phone"; clicking opens Alerts; none left after Quit.
 
 ## A5: mirror, camera, without the cable (Manoj)
+
+The mirror runs without noticeable lag since the 60 fps limit: 2027-01-02, Windows 11, realme RMX3867, Android 16; by eye, route not noted.
 
 - [ ] Mirror over USB: opens without a console flash, title is the phone's name, closing it says "idle". Size, rotation, screen off, touches.
 - [ ] Record 30 s, "Stop recording": the file is in `Videos\Conduit` and plays. The same by quitting Conduit meanwhile.

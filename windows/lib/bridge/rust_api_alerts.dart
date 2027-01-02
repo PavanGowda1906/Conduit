@@ -204,13 +204,14 @@ mixin _Alerts on _Shared {
       device.CallPhase.ringing => CallPhase.ringing,
       device.CallPhase.offHook => CallPhase.active,
     };
-    _setCall(phase, sinceMs: c.sinceMs);
+    // A device without calls has nothing to turn on.
+    _setCall(phase, sinceMs: c.sinceMs, shared: !c.supported || (c.enabled && c.permissionGranted), canControl: c.canControl || phase == CallPhase.idle);
   }
 
-  void _setCall(CallPhase phase, {int sinceMs = 0}) {
-    if (_disposed || phase == _callState.phase) return;
+  void _setCall(CallPhase phase, {int sinceMs = 0, bool shared = true, bool canControl = true}) {
+    if (_disposed || (phase, shared, canControl) == (_callState.phase, _callState.shared, _callState.canControl)) return;
     final since = sinceMs > 0 ? DateTime.fromMillisecondsSinceEpoch(sinceMs, isUtc: true) : _now();
-    _callState = CallState(phase: phase, since: since, sequence: _nextSequence());
+    _callState = CallState(phase: phase, since: since, sequence: _nextSequence(), shared: shared, canControl: canControl);
     _callOut.add(_callState);
   }
 

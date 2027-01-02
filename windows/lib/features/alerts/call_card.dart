@@ -37,13 +37,17 @@ class CallCard extends StatelessWidget {
             Semantics(liveRegion: true, child: Text(ringing ? 'Incoming call' : 'On a call', style: PixelType.titleLarge.copyWith(color: ringing ? p.onPrimaryContainer : p.onSurface))),
             const SizedBox(height: 2),
             Text(
-              ringing ? 'Your phone is ringing. It does not share who is calling.' : 'Talk on the phone. Hang up here or on the phone.',
+              !call.canControl
+                  ? 'Use the phone. To do it here, allow Conduit the Phone permission there.'
+                  : (ringing ? 'Your phone is ringing. It does not share who is calling.' : 'Talk on the phone. Hang up here or on the phone.'),
               style: PixelType.bodyMedium.copyWith(color: ringing ? p.onPrimaryContainer.withValues(alpha: 0.8) : p.onSurfaceVariant),
             ),
           ]),
         ),
         const SizedBox(width: 12),
-        if (ringing) ...[
+        if (!call.canControl)
+          const SizedBox.shrink()
+        else if (ringing) ...[
           PixelPillButton('Decline', icon: 'call_end', role: PillRole.destructive, height: 42, onPressed: () => env.messages.run(env.api.declineCall, done: 'Call declined')),
           const SizedBox(width: 8),
           PixelPillButton('Answer', icon: 'call', role: PillRole.surface, height: 42, onPressed: () => env.messages.run(env.api.answerCall, done: 'Answered: talk on the phone')),
