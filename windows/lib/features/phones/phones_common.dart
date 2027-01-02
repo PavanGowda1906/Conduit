@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:flutter/widgets.dart' hide ClipboardStatus;
 import 'package:material_ui/material_ui.dart' show Dialog, showDialog;
 
+import '../../bridge/conduit_api.dart';
+import '../../core/failure_copy.dart';
 import '../../theme/pixel_icon.dart';
 import '../../theme/pixel_theme.dart';
 import '../../theme/typography.dart';
@@ -27,6 +29,23 @@ DateTime pairingDeadline(DateTime? expiresAt) {
   if (left < const Duration(seconds: -5) || left > const Duration(minutes: 15)) return now.add(pairingWindow);
   return expiresAt;
 }
+
+/// Shown before anything is sent to the phone, always next to a Cancel button.
+const replaceWarning = 'A phone pairs with one computer at a time. If it is paired with another computer, this PC takes its place '
+    'and the other computer loses access to the phone.';
+
+/// After a cancel or a pairing that ended late: the phone may have saved this PC already.
+const unpairHint = 'Nothing was saved on this PC. On the phone, open Conduit > Connect. If this PC is shown there, tap Unpair.';
+
+/// What to do about a failed pairing, where the general hint would not fit.
+String pairingHint(FailureCode c) => switch (c) {
+      FailureCode.pairingFailed => 'The link or code may be used up or too old. Get a new one on the phone and try again.',
+      FailureCode.phoneOffline => 'Plug in one phone with Conduit on it and allow USB debugging, or put both on the same Wi-Fi.',
+      FailureCode.permissionDenied => 'Conduit is turned off or paused on the phone. Turn it on there, then try again.',
+      FailureCode.unsupported => 'Update the Conduit app on the phone, then try again.',
+      FailureCode.hostUnavailable => 'The pairing could not be saved on this PC. On the phone, open Conduit > Connect and tap Unpair, then pair again.',
+      _ => failureHint(c),
+    };
 
 /// "1:58".
 String formatCountdown(Duration d) {

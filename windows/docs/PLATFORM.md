@@ -21,15 +21,17 @@ It has no Flutter dependency, so its tests run without a Flutter build.
 | Module | What | Next step |
 |---|---|---|
 | `adb` | find adb, paired-phone serial rules, the few adb calls the app makes | |
-| `clipboard`, `dib` | the PC clipboard: every write private, one-time codes for 45 s, clear if ours; the bitmap layout | A3, A4: call `clear_if_ours` on unpair and quit |
+| `clipboard`, `dib` | the PC clipboard: every write private, one-time codes for 45 s, clear if ours; the bitmap layout | A4: call `clear_if_ours` on quit |
 | `creds` | the pairings in Credential Manager (`CNDW` v1), on this PC only, one entry per phone | |
-| `prefs` | `%LOCALAPPDATA%\Conduit\settings.json` | A3: `AppSettings` defaults |
+| `hold` | a finished pairing waits here, in memory, for "Codes match" | |
+| `usb_pair` | the phone's side of USB pairing, asked through adb; both sides hold | try it with a phone, then turn it on (`PORTING-STATUS.md`, A3) |
+| `prefs` | `%LOCALAPPDATA%\Conduit\settings.json`; the app's settings are under `app` | |
 | `proc` | children without a window that end with the app; stopping one gently | A5: scrcpy joins through `attach_pid` |
 | `diag` | rotating log in `%LOCALAPPDATA%\Conduit\logs`; takes names from the code and numbers only | |
 | `crash` | keeps memory out of crash reports | A4: call it first thing at start |
 | `names` | safe names for files from the phone, same rules as `windows_safety.dart` | A9 |
 | `companion` | the bundled phone app, SHA-256 checked | A8: bundle it |
-| `adapters` | the PC's network adapters, which are real, and which cable may be used | A3: `networkAdapters`, cable setting |
+| `adapters` | the PC's network adapters, which are real, and which cable may be used | |
 | `discovery` | recognises the paired phones' mDNS adverts; the one list of addresses to dial | A3: names for the sources |
 | `upstream` | finds the phone when it is the internet source of this PC's router | A3: run it while disconnected |
 | `ble` | asks the phone for its addresses over Bluetooth LE | A3: `BleStatus` |

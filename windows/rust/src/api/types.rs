@@ -73,6 +73,18 @@ pub enum ErrorKind {
     NoClient,
     /// A host-platform failure (runtime, credential store, clipboard...).
     Platform,
+    /// Not enough free space, on the phone or on this PC.
+    StorageFull,
+    AdbMissing,
+    /// The user ended it, or something newer took its place.
+    Cancelled,
+    /// The phone's user turned Conduit off or disconnected this PC.
+    PhoneRefused,
+    PhoneBusy,
+    /// The Conduit app on the phone is too old for this.
+    OldPhoneApp,
+    /// The phone accepted the pairing, but this PC could not save it.
+    NotSavedHere,
 }
 
 /// Thrown into Dart as an exception. `message` never carries phone content.
@@ -112,6 +124,7 @@ impl From<conduit_ffi::ConduitError> for BridgeError {
             E::PermissionDenied { reason } => Self::new(ErrorKind::PermissionDenied, reason),
             E::Conflict => Self::new(ErrorKind::Conflict, "conflict"),
             E::FileSystem { message } => Self::new(ErrorKind::FileSystem, message),
+            E::StorageFull => Self::new(ErrorKind::StorageFull, "not enough free space"),
             E::FocusRequired => Self::new(ErrorKind::FocusRequired, "open Conduit on the phone"),
         }
     }
@@ -136,13 +149,28 @@ pub struct PairingCodeInfo {
     pub over_usb: bool,
 }
 
-/// Result of a successful pairing, for the confirmation screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairOutcome {
+/// A finished pairing that waits for the user: nothing is saved or connected until
+/// `confirm_pairing`. Carries no key.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HeldPairing {
     pub device_name: String,
     /// Short code both screens show; the user compares them.
     pub sas_code: String,
-    pub peer_short: String,
+}
+
+/// A phone on USB that can be paired over the cable. The serial stays in Rust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbOffer {
+    pub id: String,
+    pub model: String,
+}
+
+/// A saved phone (no secrets). `id` is the public name of the pairing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedPhone {
+    pub id: String,
+    pub name: String,
+    pub in_use: bool,
 }
 
 /// The saved pairing (no secrets).

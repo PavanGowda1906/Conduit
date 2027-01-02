@@ -91,7 +91,8 @@ them only after looking at the images.
 | Mirror & Camera | `features/mirror/*` (Mirror, Camera, PC Mode, Remote PC tabs) | Remote PC red bar on every tab |
 | Activity | `features/activity/*` (timeline, in-memory action log) | |
 | Settings | `features/settings/settings_page.dart` + `sections/*`, `theme_studio.dart` | `WindowsIntegrationSettings` in General |
-| Phones (in Settings) | `features/phones/*` | `UsbOfferListener` over the shell |
+| Phones (in Settings) | `features/phones/*` (paste box, "Pair with this phone?", QR, security codes) | `UsbOfferListener` over the shell |
+| Start | `startup.dart` (loading screen, error screen with Try again) | wraps `ConduitApp` |
 | Search | `features/search/*` | `CommandPaletteHost` (Ctrl+K) in the shell |
 | First run | `features/onboarding/*` | `OnboardingGate` in `ConduitApp` (until `AppSettings.onboardingDone`) |
 | Explorer files | `features/windows_exclusive/*` | `ShellFilesListener` in `ConduitApp` (fills `ShellHooks.sendToPhone`) |

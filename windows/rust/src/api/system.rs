@@ -21,6 +21,44 @@ pub fn set_transport_mode(mode: TransportMode) -> Result<(), BridgeError> {
     Ok(())
 }
 
+/// Binds Wi-Fi connections to one network adapter ("Use the network cable"); `None` is automatic.
+pub fn set_cable_interface(index: Option<u32>) -> Result<(), BridgeError> {
+    core::client()?.set_cable_interface(index);
+    Ok(())
+}
+
+/// A Wi-Fi or wired adapter of this PC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterInfo {
+    pub index: u32,
+    pub name: String,
+    pub description: String,
+    pub is_wired: bool,
+    pub is_up: bool,
+    /// Private and link-local addresses only.
+    pub addresses: Vec<String>,
+    pub gateway: Option<String>,
+}
+
+/// This PC's real network adapters (no virtual ones).
+pub fn network_adapters() -> Result<Vec<AdapterInfo>, BridgeError> {
+    use conduit_host::adapters::{self, AdapterKind};
+    let all = adapters::list().ok_or_else(|| BridgeError::platform("the network adapters could not be read"))?;
+    Ok(all
+        .into_iter()
+        .filter(|a| a.kind != AdapterKind::Other)
+        .map(|a| AdapterInfo {
+            index: a.index,
+            is_wired: a.kind == AdapterKind::Wired,
+            is_up: a.is_up,
+            addresses: a.addresses.iter().map(ToString::to_string).collect(),
+            gateway: a.gateway.map(|g| g.to_string()),
+            name: a.name,
+            description: a.description,
+        })
+        .collect())
+}
+
 /// Candidate phone addresses for Wi-Fi (IP literals on private/link-local networks).
 pub fn set_lan_endpoints(hosts: Vec<String>, port: u16) -> Result<(), BridgeError> {
     let eps = hosts.into_iter().map(|host| conduit_ffi::LanEndpoint { host, port }).collect();
@@ -89,22 +127,27 @@ pub struct ConnectionProblem {
     pub message: String,
 }
 
+impl From<conduit_ffi::ConnectionProblem> for ConnectionProblem {
+    fn from(p: conduit_ffi::ConnectionProblem) -> Self {
+        use conduit_ffi::ConnectionProblem as P;
+        let (problem, message) = match p {
+            P::LocalNetworkBlocked => (Problem::LocalNetworkBlocked, String::new()),
+            P::NoLanAddress => (Problem::NoLanAddress, String::new()),
+            P::PhoneUnreachable => (Problem::PhoneUnreachable, String::new()),
+            P::ConnectionRefused => (Problem::ConnectionRefused, String::new()),
+            P::AuthRejected => (Problem::AuthRejected, String::new()),
+            P::UsbUnavailable => (Problem::UsbUnavailable, String::new()),
+            P::PausedOnPhone => (Problem::PausedOnPhone, String::new()),
+            P::TurnedOffOnPhone => (Problem::TurnedOffOnPhone, String::new()),
+            P::Other { message } => (Problem::Other, message),
+        };
+        Self { problem, message }
+    }
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn connection_problem() -> Option<ConnectionProblem> {
-    use conduit_ffi::ConnectionProblem as P;
-    let p = core::client().ok()?.connection_problem()?;
-    let (problem, message) = match p {
-        P::LocalNetworkBlocked => (Problem::LocalNetworkBlocked, String::new()),
-        P::NoLanAddress => (Problem::NoLanAddress, String::new()),
-        P::PhoneUnreachable => (Problem::PhoneUnreachable, String::new()),
-        P::ConnectionRefused => (Problem::ConnectionRefused, String::new()),
-        P::AuthRejected => (Problem::AuthRejected, String::new()),
-        P::UsbUnavailable => (Problem::UsbUnavailable, String::new()),
-        P::PausedOnPhone => (Problem::PausedOnPhone, String::new()),
-        P::TurnedOffOnPhone => (Problem::TurnedOffOnPhone, String::new()),
-        P::Other { message } => (Problem::Other, message),
-    };
-    Some(ConnectionProblem { problem, message })
+    core::client().ok()?.connection_problem().map(ConnectionProblem::from)
 }
 
 /// Phone identity from `sys.hello`.
@@ -117,6 +160,11 @@ pub struct PhoneInfo {
 
 #[flutter_rust_bridge::frb(sync)]
 pub fn phone_info() -> Option<PhoneInfo> {
-    let p = core::client().ok()?.peer_info()?;
-    Some(PhoneInfo { model: p.device_model, sdk_int: p.sdk_int, app_version: p.app_version })
+    core::client().ok()?.session().peer.map(PhoneInfo::from)
+}
+
+impl From<conduit_ffi::PeerInfo> for PhoneInfo {
+    fn from(p: conduit_ffi::PeerInfo) -> Self {
+        Self { model: p.device_model, sdk_int: p.sdk_int, app_version: p.app_version }
+    }
 }

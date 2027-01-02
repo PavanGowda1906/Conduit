@@ -491,9 +491,9 @@ class _PairStep extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const _Lead('Connect and pair', 'Pairing happens once, in Settings > Phones. Setup waits for you and comes back with one click.'),
-            const _Point('usb', 'On USB with USB debugging on, Conduit offers one-click pairing.'),
-            const _Point('wifi', 'On the same Wi-Fi, pair with a code or a QR code instead.'),
-            const _Point('lock', 'Either way you confirm the same 6-digit code on both screens. Nothing pairs on its own.'),
+            const _Point('wifi', 'On the same Wi-Fi, pair with a QR code, or with the link the phone gives you.'),
+            const _Point('usb', 'On USB with USB debugging on, the link works without Wi-Fi.'),
+            const _Point('lock', 'Either way you compare the security codes on both screens first. This PC saves and connects nothing before you click Codes match.'),
             const SizedBox(height: 4),
             Wrap(
               spacing: 8,

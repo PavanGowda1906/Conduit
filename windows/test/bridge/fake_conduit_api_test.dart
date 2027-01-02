@@ -52,7 +52,7 @@ void main() {
     });
 
     test('the factory picks the fake for a scenario and never needs Rust', () async {
-      final api = createConduitApi(fakeScenario: 'connectedUsb', realTimers: false);
+      final api = await createConduitApi(fakeScenario: 'connectedUsb', realTimers: false);
       expect(api, isA<FakeConduitApi>());
       expect((await api.sessionSnapshot()).route, ConnectionRoute.usb);
       await api.dispose();
@@ -109,7 +109,7 @@ void main() {
       await hit(() => api.setActivePhone(demoPhoneId));
       await hit(() => api.submitPairingCode('x', '123456'));
       await hit(api.startQrPairing);
-      await hit(() => api.acceptUsbPair('x'));
+      await hit(() => api.startUsbPairing('x'));
       await hit(() => api.sendTextToPhone('x'));
       await hit(api.copyClipboardToPhone);
       await hit(() => api.listDirectory('/sdcard'));
@@ -204,15 +204,20 @@ void main() {
   });
 
   group('pairing', () {
-    test('code pairing: wrong code fails, right code pairs and connects', () async {
+    test('link pairing: a used-up link fails; the right one pairs only after confirmPairing', () async {
       final api = await _api('pairingCode');
       final stages = <PairingStage>[];
       api.pairing.listen((p) => stages.add(p.stage));
       final s = await api.startCodePairing();
-      expect((await api.submitPairingCode(s.id, '000000')).failure, FailureCode.pairingFailed);
+      expect((await api.submitPairingCode(s.id, 'conduit://pair?old=1')).failure, FailureCode.pairingFailed);
       final s2 = await api.startCodePairing();
       await expectLater(api.submitPairingCode(s2.id, '12ab'), _fails(FailureCode.invalidArgument));
-      expect((await api.submitPairingCode(s2.id, FakeConduitApi.pairingCode)).stage, PairingStage.confirmSas);
+      expect((await api.submitPairingCode(s2.id, FakeConduitApi.pairingLink)).stage, PairingStage.confirmSas);
+      api.advance(const Duration(seconds: 60));
+      await _flush();
+      expect((await api.phoneRoster()).phones, isEmpty);
+      await api.confirmPairing(s2.id);
+      await expectLater(api.confirmPairing(s2.id), _fails(FailureCode.conflict));
       api.advance(const Duration(seconds: 3));
       await _flush();
       expect(stages.last, PairingStage.paired);
@@ -240,7 +245,8 @@ void main() {
       await _flush();
       expect((await api.phoneRoster()).phones, isEmpty);
       api.advance(const Duration(seconds: 130));
-      await expectLater(api.acceptUsbPair(offers.single.offerId), _fails(FailureCode.notFound));
+      await expectLater(api.startUsbPairing(offers.single.offerId), _fails(FailureCode.notFound));
+      await expectLater(api.acceptUsbPair(offers.single.offerId), _fails(FailureCode.notSupported));
     });
 
     test('multiPhone: switching and removing the active phone falls back', () async {

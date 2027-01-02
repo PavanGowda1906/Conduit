@@ -382,7 +382,21 @@ class PairingSession extends ContractValue {
   List<Object?> get props => [id, method, stage, sas, code, qrPayload, qrPng, expiresAt, phoneLabel, failure];
 }
 
-/// Zero-click USB pairing offer. Only for a phone that passes the paired-phone rules; never auto-accepted.
+/// What a pasted pairing link points at. The link itself (a secret) stays with the caller. X1 2027-01-02.
+class PairingLinkInfo extends ContractValue {
+  const PairingLinkInfo({required this.phoneLabel, required this.overUsb});
+
+  /// The name in the link: what the phone says, not proof of which phone it is.
+  final String phoneLabel;
+
+  /// The link works through the USB cable only.
+  final bool overUsb;
+
+  @override
+  List<Object?> get props => [phoneLabel, overUsb];
+}
+
+/// USB pairing offer; never auto-accepted. [sas] is empty: the codes exist only after `startUsbPairing`.
 class UsbPairOffer extends ContractValue {
   const UsbPairOffer({required this.offerId, this.deviceLabel, required this.sas, required this.expiresAt});
 

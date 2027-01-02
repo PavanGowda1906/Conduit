@@ -14,7 +14,7 @@ import 'types.dart';
 Future<String?> pcClipGetText() =>
     RustLib.instance.api.crateApiPcClipboardPcClipGetText();
 
-/// `concealed`: one-time codes (hidden from clipboard monitors too).
+/// `concealed`: one-time codes; they are removed again after 45 s.
 Future<void> pcClipSetText({required String text, required bool concealed}) =>
     RustLib.instance.api.crateApiPcClipboardPcClipSetText(
       text: text,

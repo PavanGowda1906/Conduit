@@ -49,12 +49,9 @@ Keep the checkout out of folders that sync (OneDrive): a sync client can lock or
 cd windows
 flutter pub get
 flutter run -d windows --dart-define=CONDUIT_FAKE=demo    # the UI with a fake phone
-flutter run -d windows                                    # the inherited app on the Rust bridge
+flutter run -d windows                                    # the app on the Rust core (connection and pairing so far)
+flutter run -d windows -t lib/legacy_main.dart             # the older app, with alerts, files and mirroring
 ```
-
-Both need the Rust bridge to compile, which it does not until step A3 (`docs/PORTING-STATUS.md`, Baseline audit). To see
-the demo before that, remove the `rust_lib_conduit_windows` dependency from `pubspec.yaml` locally, run the first command,
-then `git checkout -- pubspec.yaml pubspec.lock`. Never commit that removal.
 
 `flutter pub get` may rewrite `windows/flutter/generated_plugin_*` and `macos/Flutter/GeneratedPluginRegistrant.swift` with
 other line endings only. Restore them with `git checkout -- <file>` unless a plugin really changed.

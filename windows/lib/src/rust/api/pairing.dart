@@ -9,7 +9,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adb_err`, `adb_path`, `cred_err`, `is_private_host`, `pick_serial`, `qr_slot`, `start_client`
+// These functions are ignored because they are not marked as `pub`: `adb_err`, `adb_path`, `all_phones`, `cred_err`, `desk`, `ended`, `finished`, `hold`, `is_private_host`, `pair_over_forward`, `pick_serial`, `qr_slot`, `refuse`, `save_and_start`, `shown_name`, `spawned`, `start_client`, `usb_err`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Finished`, `PhoneSide`
 
 /// Phones on USB with whether the companion is installed. Empty when adb is missing.
 Future<List<UsbPhoneInfo>> listUsbPhones() =>
@@ -19,29 +20,64 @@ Future<List<UsbPhoneInfo>> listUsbPhones() =>
 PairingCodeInfo parsePairingCode({required String code}) =>
     RustLib.instance.api.crateApiPairingParsePairingCode(code: code);
 
-/// Pairs with the phone that shows `code`. A loopback code is reached over USB through a
-/// temporary `adb -s <serial> forward`. Saves the pairing and starts the client.
-Future<PairOutcome> pairWithCode({required String code, String? usbSerial}) =>
-    RustLib.instance.api.crateApiPairingPairWithCode(
-      code: code,
-      usbSerial: usbSerial,
-    );
+/// Pairs with the phone whose "Pair with a code" link is `code`. A loopback link is reached over
+/// USB through a temporary `adb -s <serial> forward`. `id` names the attempt. Saves nothing.
+Future<HeldPairing> beginLinkPairing({
+  required String id,
+  required String code,
+  String? usbSerial,
+}) => RustLib.instance.api.crateApiPairingBeginLinkPairing(
+  id: id,
+  code: code,
+  usbSerial: usbSerial,
+);
+
+/// Pairs over the cable with the phone of a USB offer. Both sides hold the result.
+Future<HeldPairing> beginUsbPairing({
+  required String id,
+  required String offerId,
+}) => RustLib.instance.api.crateApiPairingBeginUsbPairing(
+  id: id,
+  offerId: offerId,
+);
+
+/// The user clicked "Codes match": the phone is told (USB), then the pairing is saved and the
+/// client starts. The only way a pairing is ever saved. Works once per attempt.
+Future<SavedPhone> confirmPairing({required String id}) =>
+    RustLib.instance.api.crateApiPairingConfirmPairing(id: id);
+
+/// "Cancel", "They don't match", closing the window: nothing of attempt `id` is left on this PC,
+/// also when the phone answers later.
+void cancelPairing({required String id}) =>
+    RustLib.instance.api.crateApiPairingCancelPairing(id: id);
 
 /// Local networks to pair on, best first (Wi-Fi first).
 List<PairingNetwork> pairingNetworks() =>
     RustLib.instance.api.crateApiPairingPairingNetworks();
 
 /// Starts a pairing listener on `bind_ip` and returns the `conduit://pair?...` URI to show as a
-/// QR code. Replaces (cancels) any previous session. Rust enforces the 120 s expiry.
-Future<String> startQrPairing({required String bindIp}) =>
-    RustLib.instance.api.crateApiPairingStartQrPairing(bindIp: bindIp);
+/// QR code. Ends any attempt before it. Rust enforces the 120 s expiry.
+Future<String> startQrPairing({required String id, required String bindIp}) =>
+    RustLib.instance.api.crateApiPairingStartQrPairing(id: id, bindIp: bindIp);
 
-/// Waits for the phone to scan and finish pairing; saves the pairing and starts the client.
-Future<PairOutcome> awaitQrPairing() =>
-    RustLib.instance.api.crateApiPairingAwaitQrPairing();
+/// Waits for the phone to scan and finish pairing. Saves nothing.
+Future<HeldPairing> awaitQrPairing({required String id}) =>
+    RustLib.instance.api.crateApiPairingAwaitQrPairing(id: id);
 
-/// Stops showing the QR code (closing the dialog, retry, network switch).
-void cancelQrPairing() => RustLib.instance.api.crateApiPairingCancelQrPairing();
+/// All phones paired with this PC.
+Future<List<SavedPhone>> savedPhones() =>
+    RustLib.instance.api.crateApiPairingSavedPhones();
+
+/// Disconnects from the phone in use and connects to another saved one.
+Future<void> usePhone({required String id}) =>
+    RustLib.instance.api.crateApiPairingUsePhone(id: id);
+
+Future<void> renamePhone({required String id, required String name}) =>
+    RustLib.instance.api.crateApiPairingRenamePhone(id: id, name: name);
+
+/// Forgets one phone on this PC (the phone keeps its side until its user taps Unpair there).
+Future<void> forgetPhone({required String id}) =>
+    RustLib.instance.api.crateApiPairingForgetPhone(id: id);
 
 /// The saved pairing, or `None`.
 Future<PairedInfo?> pairedInfo() =>
@@ -51,7 +87,7 @@ Future<PairedInfo?> pairedInfo() =>
 Future<bool> startSavedClient() =>
     RustLib.instance.api.crateApiPairingStartSavedClient();
 
-/// Forgets the pairing locally (the phone keeps its key until it pairs again).
+/// Forgets the phone in use (the old app's Unpair).
 Future<void> unpair() => RustLib.instance.api.crateApiPairingUnpair();
 
 /// Where adb was found (Settings > Local Tools), or `None`.

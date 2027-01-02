@@ -16,4 +16,5 @@ pub mod phone_apps;
 pub mod prefs;
 pub mod system;
 pub mod types;
+pub mod usb_offers;
 pub mod window;

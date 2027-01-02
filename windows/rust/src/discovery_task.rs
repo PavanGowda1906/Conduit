@@ -41,7 +41,7 @@ pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, browser: Option<
             _ = status_tick.tick() => {
                 if status_supported {
                     if let Ok(c) = core::client() {
-                        if c.state() == conduit_ffi::ConnState::Active {
+                        if c.session().state == conduit_ffi::ConnState::Active {
                             match c.get_lan_status().await {
                                 Ok(s) if s.wireless_enabled && s.listening && s.port > 0 => {
                                     reported = s.hosts.iter().filter_map(|h| Some((h.parse().ok()?, s.port))).collect();
@@ -63,20 +63,17 @@ pub(crate) async fn run(peer: String, mut last: Option<IpAddr>, browser: Option<
             }
             _ = route_tick.tick() => {
                 let Ok(c) = core::client() else { continue };
-                let active = c.state() == conduit_ffi::ConnState::Active;
+                let active = c.session().state == conduit_ffi::ConnState::Active;
                 if active && !was_active {
                     status_tick.reset_immediately();
                 }
                 was_active = active;
                 // Remember the host of a connected Wi-Fi route (the Mac app's lastLanHost).
-                if let conduit_ffi::ActiveRoute::Wifi { host, .. } = c.active_route() {
+                if let conduit_ffi::ActiveRoute::Wifi { host, .. } = c.session().route {
                     if let Ok(ip) = host.parse::<IpAddr>() {
                         if disc::is_allowed_peer_host(&ip) && last != Some(ip) {
                             last = Some(ip);
-                            if let Ok(Some(mut saved)) = creds::load() {
-                                saved.last_lan_host = Some(host.clone());
-                                let _ = creds::save(&saved);
-                            }
+                            let _ = creds::set_last_lan_host(&peer, &host);
                         }
                     }
                 }

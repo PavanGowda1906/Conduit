@@ -61,7 +61,7 @@ class PhonesSectionState extends State<PhonesSection> {
               PixelGroupRow(
                 position: SegmentPosition.single,
                 child: Row(children: [
-                  Expanded(child: Text('A code needs the phone on USB. A QR code works over Wi-Fi.', style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant))),
+                  Expanded(child: Text('A code is a link you copy on the phone. A QR code is scanned with the phone on the same Wi-Fi.', style: PixelType.labelMedium.copyWith(color: p.onSurfaceVariant))),
                   const SizedBox(width: 12),
                   buttons,
                 ]),

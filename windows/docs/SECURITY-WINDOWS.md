@@ -40,13 +40,14 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 | 3.2 | `settings.json`, the app-icon cache and any cache live in `%LOCALAPPDATA%\Conduit`, not Roaming. No phone serial in settings (`conduit.wirelessScrcpy.armedSerialNo` moves to the credential store). Icon cache file names are hashed, not package names. Folder: done (`rust/host/src/prefs.rs`); serial and icon names are open. | A + B | ⬜ |
 | 3.3 | Opt out of Windows Error Reporting dumps (`WerAddExcludedApplication` / `WerSetFlags`, `SetErrorMode`), so no memory with phone content lands in `%LOCALAPPDATA%\CrashDumps` or goes to Microsoft. `rust/host/src/crash.rs` does it; the app has to call it at start (A4). | A | ⬜ |
 | 3.4 | Test fixtures use obviously fake values only: serials like `TESTSERIAL00001`, addresses from the documentation ranges (`192.0.2.x`), or textbook private ones (`10.0.0.2`, `172.16.0.20`) where the code under test accepts private addresses only. | A | ✅ (`rust/host`; Track B files: see `PORTING-STATUS.md`) |
+| 3.5 | **A new pairing gives nothing before "Codes match".** The PC keeps the finished pairing in memory (`rust/host/src/hold.rs`): not saved, not connected, wiped on cancel, on a newer attempt and after 120 s. `confirm_pairing` is the only function that saves one. Over USB the phone holds it too (`HeldPairing.kt`, 150 s) and accepts this PC only after the confirm; a phone app that cannot hold is refused, never paired the old way. **Left open:** after a link or QR pairing the *phone* saves this PC at once, as for the Mac and Linux apps, so a wrong computer that used the link has access until the phone's user taps Unpair. | A + B | ✅ on the PC; phone side: USB only |
 
 ## 4. Clipboard
 
 | # | Rule | Owner | Status |
 |---|---|---|---|
 | 4.1 | Every write of phone content sets **all three**: `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0`, for text **and** images . A Windows-only test reads the formats back, on a clipboard of its own. `windows/rust/host/src/clipboard.rs` | A | ✅ |
-| 4.2 | On quit and on unpair, clear the clipboard if it still holds our own write (a marker checked under the clipboard lock; a sequence number leaves a gap). One-time codes copied from alerts clear after 45 s. The API is there (`clear_if_ours`, `set_one_time_code`); the calls on quit and unpair are open (A3, A4). | A (API) + B (calls) | ⬜ |
+| 4.2 | On quit and on unpair, clear the clipboard if it still holds our own write (a marker checked under the clipboard lock; a sequence number leaves a gap). One-time codes copied from alerts clear after 45 s. The API is there (`clear_if_ours`, `set_one_time_code`); unpair calls it (`forget_phone`); the call on quit is open (A4). | A (API) + B (calls) | ⬜ |
 
 ## 5. What other users and programs on the PC can reach
 
@@ -69,7 +70,7 @@ treats `name:stream` as an alternate data stream, and reserves `CON`, `NUL`, `CO
 
 | # | Rule | Owner | Status |
 |---|---|---|---|
-| 7.1 | When a phone serial is pinned, use only that serial; never fall back to "the only phone with the companion" (`windows/rust/src/api/phone_apps.rs`). Honour `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. Written (`adb::paired_phone`); ticked when the bridge compiles again (A3). | A | ⬜ |
+| 7.1 | When a phone serial is pinned, use only that serial; never fall back to "the only phone with the companion" (`windows/rust/src/api/phone_apps.rs`). Honour `CONDUIT_PHONE_SERIAL` / `ANDROID_SERIAL`. `adb::paired_phone`. | A | ✅ |
 | 7.2 | Wireless scrcpy follows root rule 3: arm or reuse **5555**, never move adbd to another port, never run `adb usb` / close 5555 on disarm. Fix `windows/rust/src/api/adb_bridge.rs`, `lib/scrcpy/wireless_scrcpy.dart` (`windows/CLAUDE.md` is fixed). | A (Rust, CLAUDE.md) + B (Dart) | ⬜ |
 
 ## 8. Build and release

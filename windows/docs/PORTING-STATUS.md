@@ -18,11 +18,11 @@ The living status page of the Windows port. Platform rows belong to Track A (Man
 | Feature | Platform part | Status | Prompt |
 |---|---|---|---|
 | W-P0-03 | Root and Windows docs, ignore rules | done | A0 |
-| W-P0-04 | Audit, Windows CI | in progress: the `windows-rust` bridge step and the `windows` job stay red until A3 compiles | A0, A3 |
+| W-P0-04 | Audit, Windows CI | in progress: the `windows-rust` bridge step and the `windows` job should turn green with A3 (not run on CI yet) | A0, A3 |
 | W-P0-05 | `check-toolchain.ps1`, `phone-serial.ps1`, clean-machine steps | done | A0 |
 | W-P1-02/03/10 | Credentials, clipboard, prefs, adb, processes, logs | done in `conduit_host`; the app uses it from A3 | A1 |
 | W-P2-03/04 | mDNS, adapters, gateway, router probes, cable choice, BLE | in `conduit_host`, not in the app yet; not tried with a phone or a cable | A2, A3 |
-| W-P1-01..06, 11, 12, W-P2-01/02/05/06 | Bridge v1 and `RustConduitApi` | todo | A3 |
+| W-P1-01..06, 11, 12, W-P2-01/02/05/06 | Bridge v1 and `RustConduitApi` | in progress: connection, phones, pairing and settings are on the real platform (section A3) | A3 |
 | W-P1-09 | Tray, hotkeys, single instance, overlay host | todo | A4 |
 | W-P1-07/08, W-P2-09 | Mirror, camera, ADB bridge, wireless scrcpy | todo | A5 |
 | W-P2-07/08/11 | PC Mode, app windows, levels | todo | A6 |
@@ -38,15 +38,15 @@ Audited 2026-12-31 against `upstream/opt/audit-sweep` (4314d83; `crates/` here i
 | Capability | Core source | Old bridge | Contract | Plan item |
 |---|---|---|---|---|
 | Client, connect, disconnect, ping, shutdown | `lib.rs` | wrapped | D1, D2 | W-P1-01 |
-| Session snapshot, epoch, peer, problem (`subscribe_session`, `session`) | `lib.rs` | missing: still imports the removed `StateListener` / `RouteListener` / `RouteSubscription` | D2 | W-P1-01 |
-| Probe now, route hold | `lib.rs` | missing | D2 | W-P1-01 |
+| Session snapshot, epoch, peer, problem (`subscribe_session`, `session`) | `lib.rs` | wrapped (`watch_session`) | D2 | W-P1-01 |
+| Probe now, route hold | `lib.rs` | wrapped | D2 | W-P1-01 |
 | USB presence, cable owner and policy (`watch_usb_cable`, `set_usb_phone_policy`) | `lib.rs`, `phones.rs` | missing | D2 `usbPresence` | W-P2-02 |
 | Transport mode, LAN endpoints, `sys.lan`, permissions | `lib.rs` | wrapped | D2 (permissions: no member) | W-P1-01, W-P2-03 |
-| Cable binding (`set_cable_interface`, `redial_when_idle`, `lan_local_address`) | `lib.rs` | missing | D2 | W-P2-03 |
-| Several phones (`for_paired_phone`, `for_phone`) | `phones.rs`, `lib.rs` | missing: one saved phone | D3 roster | W-P2-01 |
-| Pairing from a copied `conduit://pair` link, QR listener | `pairing.rs` | wrapped | D3 (see blocker 1) | W-P1-02 |
+| Cable binding (`set_cable_interface`, `redial_when_idle`, `lan_local_address`) | `lib.rs` | wrapped | D2 | W-P2-03 |
+| Several phones (`for_paired_phone`, `for_phone`) | `phones.rs`, `lib.rs` | wrapped: saved phones, switch, rename, forget | D3 roster | W-P2-01 |
+| Pairing from a copied `conduit://pair` link, QR listener | `pairing.rs` | wrapped, held until "Codes match" | D3 | W-P1-02 |
 | QR pairing when the phone cannot reach the PC (`dial_phone`) | `pairing.rs` | missing | D3, inside QR pairing | W-P2-04 |
-| Zero-click USB pairing (`pair_over_usb`, `UsbPhoneWatcher`) | `usb_pair.rs` | missing | D3 (see blocker 2) | W-P2-02 |
+| Zero-click USB pairing (`pair_over_usb`, `UsbPhoneWatcher`) | `usb_pair.rs` | own version: both sides hold (`conduit_host::usb_pair`); **switched off** | D3 | W-P2-02 |
 | New phone on USB without the companion (`NewUsbPhone`, `subscribe_new_phone`) † | `usb_pair.rs`, `lib.rs` | missing | none | W-P2-05, W-P3-13 |
 | BLE finder and rotating tags (`BleLink`) | `ble.rs` | missing | D3 | W-P2-04 |
 | Notifications: list, live/stale events, quiet rows, hide sensitive, dismiss | `lib.rs` | partial: no list call, no silent or call flags | D4 | W-P1-04 |
@@ -84,18 +84,18 @@ Audited 2026-12-31 against `upstream/opt/audit-sweep` (4314d83; `crates/` here i
 No contract model exposes a generated type, and no `toString()` prints content (`ContractValue` prints the type name
 only). Decisions on the changelog entries are in `BRIDGE-CONTRACT.md`. Members that cannot be built as they are:
 
-1. **Blocker: `submitPairingCode` expects 6 digits.** The phone's "Pair via code" gives a whole `conduit://pair?…` link
+1. **Solved 2027-01-02** (`submitPairingCode` takes the link, `readPairingLink` names the phone first). `submitPairingCode` expected 6 digits. The phone's "Pair via code" gives a whole `conduit://pair?…` link
    (address, one-time token, key fingerprint), and the core pairs only from that (`pair_from_uri`). There is no 6-digit
    pairing in the protocol; the 6 digits are the security code shown afterwards. The method can stay as it is if `code`
    may be the link; the pairing page has to accept a pasted link instead of six digits. The link is a secret: never logged.
-2. **Blocker: `UsbPairOffer.sas` is required before the user accepts.** The core knows the security code only when
+2. **Solved 2027-01-02** (`startUsbPairing`, then `confirmPairing`; the phone app got a held form of USB pairing, `crates/` did not change). `UsbPairOffer.sas` was required before the user accepts. The core knows the security code only when
    `pair_over_usb` has finished, and the phone asks its own user. Choices: an empty `sas` in the offer and the code in the
    `pairing` stream afterwards, or a split of the core call into two steps (a change to `crates/` and maybe Android).
 
 Buildable, with a limit the UI should know:
 
 3. **`startRemotePc`**: the phone starts Remote PC (`Open`, `ViewStart`). The PC can allow it and wait; it cannot start it.
-4. **`createConduitApi()` is synchronous**, `RustConduitApi.create()` is not. A3 needs an agreed way to wait for it.
+4. **Solved 2027-01-02:** `createConduitApi()` is async; the window shows a loading or an error screen meanwhile.
 5. **App details, launch, stop, uninstall, install, volume, brightness** need adb: USB or an armed ADB bridge. Over plain
    Wi-Fi they fail with an honest code.
 6. **`copyAlertOtp`** answers `notFound` for hidden alerts: the core removes the code from redacted ones.
@@ -105,6 +105,29 @@ Buildable, with a limit the UI should know:
 The core can do these and the contract has no member (candidates for add-only entries): notification reply, action
 buttons, open on phone and picture; running-call controls and caller name; ring the phone; thumbnails and app icons; media
 queries; phone permissions; the new-phone guide.
+
+## A3 (2027-01-02): what runs on the real platform
+
+`flutter run -d windows` starts the contract app on `RustConduitApi`: D1, D2 (`usbPresence`, `lanEndpoints` and
+`setLanEndpoints` still missing), D3 without Bluetooth, and the settings of D14. Every other member answers
+`notSupported`, and the pages say "Not available". The app from before the contract, with its alerts, files and mirroring,
+is `flutter run -d windows -t lib/legacy_main.dart` until those parts are moved; its pairing goes through the same block.
+
+**USB pairing is switched off** (`USB_PAIRING` in `rust/src/api/usb_offers.rs`): it was tested without a phone only. To
+turn it on, install the phone app from this branch, start Conduit with `CONDUIT_USB_PAIRING=1` and check on a real phone:
+
+1. Plug in: the warning comes first, and the phone shows nothing yet.
+2. Continue: the same code on both. Before the click, the PC list is empty and the old computer still connects.
+3. Codes match: both paired, connected, the old computer refused.
+4. Again with Cancel, with "Don't pair" on the phone, with the cable pulled, and with no answer for two minutes: nothing
+   saved on either side, and the old computer still connects.
+5. With an older phone app: "Update the Conduit app on the phone", and nothing paired.
+
+Not tried yet at all: any real phone, Android 9 to 16, any brand.
+
+Checked 2027-01-02 without a phone: `flutter test` 675 passed, analyzer clean, `conduit_host` 71 and bridge 3 passed, shared
+core 535 passed, release build made and opened. Phone app on Windows: 697 of 706 passed; the other 9 (`AndroidVfsBackendTest`,
+`CompanionSessionTest` file tests, `PathJailTest`) fail on this PC without the A3 change too. Not run on Linux or CI yet.
 
 ## Baseline audit (2026-12-31, Windows 11 x64)
 
@@ -120,7 +143,7 @@ Toolchain: Rust 1.101.0 (MSVC), Visual Studio 2022 Build Tools, Flutter 3.50.1, 
 | `conduit_host` tests | 18 passed; after A1: 44 passed, 1 ignored (needs adb; passed by hand with a server of its own); after A2: 63 passed, 7 ignored (they look at the PC itself) |
 | A2 checks on this PC (Bluetooth off, no Ethernet port) | adapters: Wi-Fi real, Hyper-V and VPN not offered; made-up phone found over mDNS on loopback; no real phone advertising; one router probe: no answer; Bluetooth: reported as off, so nothing was listened for |
 | `conduit_host` check for MSVC | compiles |
-| Bridge crate (`windows/rust`) | **does not compile**: `RouteListener`, `StateListener`, `RouteSubscription` are gone from `conduit-ffi` (first job of A3) |
+| Bridge crate (`windows/rust`) | compiles since A3; before: **did not compile**: `RouteListener`, `StateListener`, `RouteSubscription` are gone from `conduit-ffi` (first job of A3) |
 | `build-windows.ps1 -Zip`, smoke run of the inherited app | not run: the bridge has to compile first (A3) |
 
 Two Windows-only fixes in the shared core, **waiting for Pavan's sign-off** (`crates/conduit-transport`):

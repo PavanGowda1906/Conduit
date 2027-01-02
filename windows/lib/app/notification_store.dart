@@ -294,6 +294,8 @@ class NotificationStore extends ChangeNotifier {
         return 'Not allowed on the phone';
       case ErrorKind.conflict:
         return "Conflicts with the phone's current state";
+      case ErrorKind.storageFull:
+        return 'Not enough free space';
       case ErrorKind.fileSystem:
         return 'File error on the phone';
       case ErrorKind.focusRequired:
@@ -308,6 +310,12 @@ class NotificationStore extends ChangeNotifier {
         };
       case ErrorKind.noClient:
         return 'Not paired';
+      case ErrorKind.adbMissing:
+      case ErrorKind.cancelled:
+      case ErrorKind.phoneRefused:
+      case ErrorKind.phoneBusy:
+      case ErrorKind.oldPhoneApp:
+      case ErrorKind.notSavedHere:
       case ErrorKind.platform:
         return e.message;
     }

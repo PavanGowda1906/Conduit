@@ -14,6 +14,7 @@ pub mod diag;
 pub mod dib;
 pub mod discovery;
 pub mod gateway;
+pub mod hold;
 pub mod host;
 pub mod hotkeys;
 pub mod lan;
@@ -21,6 +22,7 @@ pub mod names;
 pub mod prefs;
 pub mod proc;
 pub mod upstream;
+pub mod usb_pair;
 pub mod window;
 pub mod winmgmt;
 

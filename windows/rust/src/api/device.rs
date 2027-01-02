@@ -171,10 +171,11 @@ impl TelemetryEvent {
     }
 }
 
-impl From<conduit_ffi::TelemetryUpdate> for TelemetryEvent {
-    fn from(u: conduit_ffi::TelemetryUpdate) -> Self {
+impl TelemetryEvent {
+    /// `None` for what this app does not show yet.
+    fn from_update(u: conduit_ffi::TelemetryUpdate) -> Option<Self> {
         use conduit_ffi::TelemetryUpdate as U;
-        match u {
+        Some(match u {
             U::Snapshot { snapshot } => Self { snapshot: Some(snapshot.into()), ..Self::base(TelemetryKind::Snapshot) },
             U::Battery { battery } => Self { battery: Some(battery.into()), ..Self::base(TelemetryKind::Battery) },
             U::Media { media } => Self { media: Some(media.into()), ..Self::base(TelemetryKind::Media) },
@@ -182,7 +183,8 @@ impl From<conduit_ffi::TelemetryUpdate> for TelemetryEvent {
             U::Ring { is_ringing } => Self { is_ringing, ..Self::base(TelemetryKind::Ring) },
             U::Theme { theme } => Self { theme: Some(theme.into()), ..Self::base(TelemetryKind::Theme) },
             U::Offline => Self::base(TelemetryKind::Offline),
-        }
+            U::Player { .. } | U::CallControls { .. } => return None,
+        })
     }
 }
 
@@ -190,7 +192,9 @@ struct TelemetryForwarder(StreamSink<TelemetryEvent>);
 
 impl TelemetryListener for TelemetryForwarder {
     fn on_update(&self, update: conduit_ffi::TelemetryUpdate) {
-        let _ = self.0.add(update.into());
+        if let Some(event) = TelemetryEvent::from_update(update) {
+            let _ = self.0.add(event);
+        }
     }
 }
 

@@ -129,7 +129,7 @@ const errorScanFailures = {
   'setActivePhone': FailureCode.notPaired,
   'submitPairingCode': FailureCode.pairingFailed,
   'startQrPairing': FailureCode.pairingTimeout,
-  'acceptUsbPair': FailureCode.adbUnauthorized,
+  'startUsbPairing': FailureCode.adbUnauthorized,
   'sendTextToPhone': FailureCode.phoneOffline,
   'copyClipboardToPhone': FailureCode.phoneBusy,
   'listDirectory': FailureCode.permissionDenied,

@@ -17,9 +17,9 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 ## How the fake and the factory behave
 
 - `createConduitApi()` returns `FakeConduitApi` when `--dart-define=CONDUIT_FAKE=<scenario>` is set (`1` or
-  `true` mean `demo`) or a scenario is passed in. The factory imports no generated code, so fake runs never
-  load the Rust library. Until A3 lands it throws `UnsupportedError` without `CONDUIT_FAKE`;
-  **A3 replaces that line with `RustConduitApi.create()`**.
+  `true` mean `demo`) or a scenario is passed in. Without it, it returns `RustConduitApi.create()`. Only that
+  call loads the Rust library, so fake runs never do. What the Windows host cannot do yet answers `notSupported`
+  (`unwired_conduit_api.dart`), never with made-up data.
 - Ordering: subscribe to a stream, then read its snapshot. Streams never replay; each emitted value has a
   larger `sequence` than the snapshot before it. Transfer progress ticks at 10 Hz.
 - The fake has its own clock: tests call `advance(Duration)`, and demo mode passes `realTimers: true`.
@@ -46,6 +46,8 @@ track. `conduitApiVersion` stays 1 for add-only changes.
 | 2026-12-31 | v1.0 | X1 add-only: `AppSettings.onboardingDone` (default false) + `SettingsPatch.onboardingDone`, so first-run setup does not come back after a restart (B8). | Yashas | B8 | – | yes |
 | 2026-12-31 | v1.0 | Security: `windows/docs/SECURITY-WINDOWS.md` adds rules both sides implement (file names from the phone, Mark-of-the-Web, open allowlist, capture exclusion, clipboard lifecycle). | Yashas | Windows threat model | – | partly |
 | 2026-12-31 | v1.0 | Review from the Rust side (A0): both renames and every add-only entry above accepted. Open before A3: `submitPairingCode` takes the phone's `conduit://pair` link, not 6 digits, and `UsbPairOffer.sas` is not known before pairing ends. No member changed; details in `PORTING-STATUS.md`, Contract review. | Manoj | A0 | – | – |
+| 2027-01-02 | v1.0 | X1 add-only: `confirmPairing(sessionId)`, `readPairingLink(link)` with `PairingLinkInfo`, `startUsbPairing(offerId)`. Every way of pairing stops at `confirmSas`; only `confirmPairing` saves and connects (SECURITY-WINDOWS 3.5). `submitPairingCode` takes the phone's whole `conduit://pair` link. `UsbPairOffer.sas` is empty. `acceptUsbPair` stays but always throws `notSupported`: it has no place to compare the codes. | Manoj, approved by Yashas | the two blockers of the A0 review | – | yes |
+| 2027-01-02 | v1.0 | `createConduitApi()` returns `Future<ConduitApi>` and throws `ConduitFailure` when the platform cannot start; `lib/startup.dart` shows the loading and error screens. | Manoj, approved by Yashas | Rust loads asynchronously | – | yes |
 
 ---
 

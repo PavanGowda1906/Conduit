@@ -178,6 +178,15 @@ impl Store<'_> {
         self.set_active(&creds.peer_id)
     }
 
+    /// Writes a changed entry back. False, and nothing written, when the phone was forgotten meanwhile.
+    fn update(&self, peer_id: &str, change: impl FnOnce(&mut Credentials)) -> Result<bool, CredError> {
+        let Some(mut creds) = self.load_phone(peer_id)? else { return Ok(false) };
+        change(&mut creds);
+        creds.peer_id = peer_id.to_string();
+        backend::write(self.service, &phone_entry(peer_id)?, &creds.encode()?)?;
+        Ok(true)
+    }
+
     fn set_active(&self, peer_id: &str) -> Result<(), CredError> {
         phone_entry(peer_id)?;
         backend::write(self.service, ACTIVE, peer_id.as_bytes())
@@ -215,13 +224,34 @@ pub fn load() -> Result<Option<Credentials>, CredError> {
     APP.load()
 }
 
+/// Changes of the entries are read-then-write: one at a time, or a late address update would bring
+/// back a phone that was just forgotten.
+fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Saves a pairing and makes it the phone in use. Other phones stay saved.
 pub fn save(creds: &Credentials) -> Result<(), CredError> {
+    let _one = changing();
     APP.save(creds)
+}
+
+/// Remembers a phone's last Wi-Fi address. Nothing happens when it was forgotten meanwhile.
+pub fn set_last_lan_host(peer_id: &str, host: &str) -> Result<(), CredError> {
+    let _one = changing();
+    APP.update(peer_id, |c| c.last_lan_host = Some(host.to_string())).map(|_| ())
+}
+
+/// Gives a saved phone another name.
+pub fn rename_phone(peer_id: &str, name: &str) -> Result<(), CredError> {
+    let _one = changing();
+    if APP.update(peer_id, |c| c.device_name = name.to_string())? { Ok(()) } else { Err(CredError::Invalid("unknown phone")) }
 }
 
 /// Forgets the phone in use (local only, like the Mac app's Unpair).
 pub fn delete() -> Result<(), CredError> {
+    let _one = changing();
     APP.delete()
 }
 
@@ -232,6 +262,7 @@ pub fn load_phone(peer_id: &str) -> Result<Option<Credentials>, CredError> {
 
 /// Makes a saved phone the one in use.
 pub fn use_phone(peer_id: &str) -> Result<(), CredError> {
+    let _one = changing();
     match APP.load_phone(peer_id)? {
         Some(_) => APP.set_active(peer_id),
         None => Err(CredError::Invalid("unknown phone")),
@@ -240,6 +271,7 @@ pub fn use_phone(peer_id: &str) -> Result<(), CredError> {
 
 /// Forgets one saved phone.
 pub fn delete_phone(peer_id: &str) -> Result<(), CredError> {
+    let _one = changing();
     APP.delete_phone(peer_id)
 }
 

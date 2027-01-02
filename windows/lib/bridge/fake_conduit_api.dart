@@ -93,8 +93,8 @@ class FakeConduitApi implements ConduitApi {
   List<String> nextPickedFiles = const [r'C:\Demo\Documents\slides.pdf', r'C:\Demo\Pictures\photo.jpg'];
   String? nextPickedFolder = r'C:\Demo\Downloads';
 
-  /// The code the fake phone shows during code pairing.
-  static const pairingCode = '246810';
+  /// The link the fake phone gives for "Pair with a code" (not a real one: the core would refuse it).
+  static const pairingLink = 'conduit://pair?demo=1';
 
   /// Simulates a click on an overlay action button.
   void simulateOverlayAction(String overlayId, String actionId) => _emit(_overlayActions, OverlayAction(overlayId: overlayId, actionId: actionId, timestamp: _now));
@@ -374,8 +374,7 @@ class FakeConduitApi implements ConduitApi {
   @override
   Future<PairingSession> startCodePairing() async {
     _enter('startCodePairing');
-    if (!_w.usb.attached) throw const ConduitFailure(FailureCode.phoneOffline, 'Connect the phone with a USB cable first.');
-    final s = PairingSession(id: _id('pair'), method: PairingMethod.code, stage: PairingStage.awaitingCode, expiresAt: _now.add(const Duration(seconds: 120)), phoneLabel: 'Demo Phone');
+    final s = PairingSession(id: _id('pair'), method: PairingMethod.code, stage: PairingStage.awaitingCode, expiresAt: _now.add(const Duration(seconds: 120)));
     _startPairing(s);
     return s;
   }
@@ -386,13 +385,44 @@ class FakeConduitApi implements ConduitApi {
     final s = _pairings[sessionId];
     if (s == null) throw const ConduitFailure.notFound();
     if (s.isFinished) throw ConduitFailure(s.stage == PairingStage.expired ? FailureCode.pairingTimeout : FailureCode.conflict, 'This pairing has ended.');
-    if (!RegExp(r'^\d{6}$').hasMatch(code)) throw const ConduitFailure(FailureCode.invalidArgument, 'Enter the 6-digit code shown on the phone.');
-    if (code != pairingCode) {
+    if (s.stage != PairingStage.awaitingCode) throw const ConduitFailure(FailureCode.conflict, 'This pairing already has a link.');
+    final link = _readLink(code);
+    // Any other link is one the phone no longer accepts.
+    if (code.trim() != pairingLink) {
       return _updatePairing(s.copyWith(stage: PairingStage.failed, failure: FailureCode.pairingFailed));
     }
-    final next = _updatePairing(s.copyWith(stage: PairingStage.confirmSas, sas: '135 790'));
-    _schedule(const Duration(seconds: 1), () => _finishPairing(sessionId));
-    return next;
+    if (link.overUsb && !_w.usb.attached) return _updatePairing(s.copyWith(stage: PairingStage.failed, failure: FailureCode.phoneOffline));
+    return _hold(s.copyWith(phoneLabel: link.phoneLabel));
+  }
+
+  @override
+  Future<PairingLinkInfo> readPairingLink(String link) async {
+    _enter('readPairingLink');
+    return _readLink(link);
+  }
+
+  PairingLinkInfo _readLink(String link) {
+    if (!link.trim().startsWith('conduit://pair?')) throw const ConduitFailure(FailureCode.invalidArgument, 'That is not a Conduit pairing link.');
+    return const PairingLinkInfo(phoneLabel: 'Demo Phone', overUsb: true);
+  }
+
+  /// The phone answered: both sides wait for the user, for two minutes from now.
+  PairingSession _hold(PairingSession s) {
+    final held = PairingSession(id: s.id, method: s.method, stage: PairingStage.confirmSas, sas: '135 790', phoneLabel: s.phoneLabel, expiresAt: _now.add(const Duration(seconds: 120)));
+    _expireLater(held);
+    return _updatePairing(held);
+  }
+
+  @override
+  Future<PairingSession> confirmPairing(String sessionId) async {
+    _enter('confirmPairing');
+    final s = _pairings[sessionId];
+    if (s == null) throw const ConduitFailure.notFound();
+    if (s.isFinished) throw ConduitFailure(s.stage == PairingStage.expired ? FailureCode.pairingTimeout : FailureCode.conflict, 'This pairing has ended.');
+    if (s.stage != PairingStage.confirmSas) throw const ConduitFailure(FailureCode.conflict, 'There is no security code to confirm yet.');
+    final done = _updatePairing(s.copyWith(stage: PairingStage.paired));
+    _addPhone(s.phoneLabel ?? 'Demo Phone');
+    return done;
   }
 
   @override
@@ -409,7 +439,7 @@ class FakeConduitApi implements ConduitApi {
     // The fake phone scans the code after 5 s.
     _schedule(const Duration(seconds: 5), () {
       final cur = _pairings[s.id];
-      if (cur != null && !cur.isFinished) _finishPairing(s.id);
+      if (cur != null && !cur.isFinished) _hold(cur.copyWith(phoneLabel: 'Demo Phone'));
     });
     return s;
   }
@@ -430,10 +460,17 @@ class FakeConduitApi implements ConduitApi {
   @override
   Future<void> acceptUsbPair(String offerId) async {
     _enter('acceptUsbPair');
+    throw const ConduitFailure.notSupported();
+  }
+
+  @override
+  Future<PairingSession> startUsbPairing(String offerId) async {
+    _enter('startUsbPairing');
     final o = _offers.remove(offerId);
     if (o == null) throw const ConduitFailure(FailureCode.notFound, 'This offer has expired.');
-    if (o.expiresAt.isBefore(_now)) throw const ConduitFailure(FailureCode.pairingTimeout, 'This offer has expired.');
-    _addPhone(o.deviceLabel ?? 'New Phone');
+    final s = PairingSession(id: _id('pair'), method: PairingMethod.usbZeroClick, stage: PairingStage.awaitingPhone, phoneLabel: o.deviceLabel, expiresAt: _now.add(const Duration(seconds: 120)));
+    _startPairing(s);
+    return _hold(s);
   }
 
   @override
@@ -1605,7 +1642,7 @@ class FakeConduitApi implements ConduitApi {
   void _runTimeline(String action) {
     switch (action) {
       case timelineUsbOffer:
-        final o = UsbPairOffer(offerId: _id('offer'), deviceLabel: 'Demo Phone', sas: '482 913', expiresAt: _now.add(const Duration(seconds: 120)));
+        final o = UsbPairOffer(offerId: _id('offer'), deviceLabel: 'Demo Phone', sas: '', expiresAt: _now.add(const Duration(seconds: 120)));
         _offers[o.offerId] = o;
         _emit(_usbOffers, o);
         _schedule(const Duration(seconds: 120), () => _offers.remove(o.offerId));
@@ -1666,23 +1703,18 @@ class FakeConduitApi implements ConduitApi {
   void _startPairing(PairingSession s) {
     _pairings[s.id] = s;
     _emit(_pairing, s);
-    _schedule(const Duration(seconds: 120), () {
-      final cur = _pairings[s.id];
-      if (cur != null && !cur.isFinished) _updatePairing(cur.copyWith(stage: PairingStage.expired, failure: FailureCode.pairingTimeout));
-    });
+    _expireLater(s);
   }
+
+  void _expireLater(PairingSession s) => _schedule(const Duration(seconds: 120), () {
+        final cur = _pairings[s.id];
+        if (cur != null && !cur.isFinished && cur.expiresAt == s.expiresAt) _updatePairing(cur.copyWith(stage: PairingStage.expired, failure: FailureCode.pairingTimeout));
+      });
 
   PairingSession _updatePairing(PairingSession s) {
     _pairings[s.id] = s;
     _emit(_pairing, s);
     return s;
-  }
-
-  void _finishPairing(String sessionId) {
-    final s = _pairings[sessionId];
-    if (s == null || s.isFinished) return;
-    _updatePairing(s.copyWith(stage: PairingStage.paired));
-    _addPhone(s.phoneLabel ?? 'Demo Phone');
   }
 
   void _patchSettings(SettingsPatch p) {

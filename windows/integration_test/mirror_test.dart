@@ -3,7 +3,7 @@
 // touched (turning it on with a cable attached arms `adb tcpip`).
 
 import 'package:conduit_windows/app/env.dart';
-import 'package:conduit_windows/main.dart';
+import 'package:conduit_windows/legacy_main.dart';
 import 'package:conduit_windows/src/rust/frb_generated.dart';
 import 'package:conduit_windows/ui/shell/nav_pill.dart';
 import 'package:conduit_windows/ui/shell/workspace.dart';

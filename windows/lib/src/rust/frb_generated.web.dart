@@ -23,6 +23,7 @@ import 'api/phone_apps.dart';
 import 'api/prefs.dart';
 import 'api/system.dart';
 import 'api/types.dart';
+import 'api/usb_offers.dart';
 import 'api/window.dart';
 
 import 'dart:async';
@@ -74,6 +75,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RustStreamSink<Screenshot> dco_decode_StreamSink_screenshot_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<SessionInfo> dco_decode_StreamSink_session_info_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<TelemetryEvent> dco_decode_StreamSink_telemetry_event_Sse(
     dynamic raw,
   );
@@ -84,7 +90,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<UsbOffer> dco_decode_StreamSink_usb_offer_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
+
+  @protected
+  AdapterInfo dco_decode_adapter_info(dynamic raw);
 
   @protected
   AdbBridgeState dco_decode_adb_bridge_state(dynamic raw);
@@ -135,6 +147,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_u_16(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
   BridgeError dco_decode_bridge_error(dynamic raw);
 
   @protected
@@ -171,6 +186,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilePage dco_decode_file_page(dynamic raw);
 
   @protected
+  HeldPairing dco_decode_held_pairing(dynamic raw);
+
+  @protected
   int dco_decode_i_16(dynamic raw);
 
   @protected
@@ -187,6 +205,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<AdapterInfo> dco_decode_list_adapter_info(dynamic raw);
 
   @protected
   List<AppIcon> dco_decode_list_app_icon(dynamic raw);
@@ -223,6 +244,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<SavedPhone> dco_decode_list_saved_phone(dynamic raw);
 
   @protected
   List<SharedFile> dco_decode_list_shared_file(dynamic raw);
@@ -300,6 +324,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_16(dynamic raw);
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
@@ -307,9 +334,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OrientationEvent dco_decode_orientation_event(dynamic raw);
-
-  @protected
-  PairOutcome dco_decode_pair_outcome(dynamic raw);
 
   @protected
   PairedInfo dco_decode_paired_info(dynamic raw);
@@ -348,7 +372,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RouteKind dco_decode_route_kind(dynamic raw);
 
   @protected
+  SavedPhone dco_decode_saved_phone(dynamic raw);
+
+  @protected
   Screenshot dco_decode_screenshot(dynamic raw);
+
+  @protected
+  SessionInfo dco_decode_session_info(dynamic raw);
 
   @protected
   ShareKind dco_decode_share_kind(dynamic raw);
@@ -391,6 +421,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void dco_decode_unit(dynamic raw);
+
+  @protected
+  UsbOffer dco_decode_usb_offer(dynamic raw);
 
   @protected
   UsbPhoneInfo dco_decode_usb_phone_info(dynamic raw);
@@ -439,6 +472,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<SessionInfo> sse_decode_StreamSink_session_info_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<TelemetryEvent> sse_decode_StreamSink_telemetry_event_Sse(
     SseDeserializer deserializer,
   );
@@ -449,7 +487,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<UsbOffer> sse_decode_StreamSink_usb_offer_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
+
+  @protected
+  AdapterInfo sse_decode_adapter_info(SseDeserializer deserializer);
 
   @protected
   AdbBridgeState sse_decode_adb_bridge_state(SseDeserializer deserializer);
@@ -504,6 +550,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   BridgeError sse_decode_bridge_error(SseDeserializer deserializer);
 
   @protected
@@ -540,6 +589,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FilePage sse_decode_file_page(SseDeserializer deserializer);
 
   @protected
+  HeldPairing sse_decode_held_pairing(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_i_16(SseDeserializer deserializer);
 
   @protected
@@ -556,6 +608,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<AdapterInfo> sse_decode_list_adapter_info(SseDeserializer deserializer);
 
   @protected
   List<AppIcon> sse_decode_list_app_icon(SseDeserializer deserializer);
@@ -596,6 +651,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<SavedPhone> sse_decode_list_saved_phone(SseDeserializer deserializer);
 
   @protected
   List<SharedFile> sse_decode_list_shared_file(SseDeserializer deserializer);
@@ -687,6 +745,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_16(SseDeserializer deserializer);
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
@@ -694,9 +755,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OrientationEvent sse_decode_orientation_event(SseDeserializer deserializer);
-
-  @protected
-  PairOutcome sse_decode_pair_outcome(SseDeserializer deserializer);
 
   @protected
   PairedInfo sse_decode_paired_info(SseDeserializer deserializer);
@@ -735,7 +793,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RouteKind sse_decode_route_kind(SseDeserializer deserializer);
 
   @protected
+  SavedPhone sse_decode_saved_phone(SseDeserializer deserializer);
+
+  @protected
   Screenshot sse_decode_screenshot(SseDeserializer deserializer);
+
+  @protected
+  SessionInfo sse_decode_session_info(SseDeserializer deserializer);
 
   @protected
   ShareKind sse_decode_share_kind(SseDeserializer deserializer);
@@ -778,6 +842,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
+
+  @protected
+  UsbOffer sse_decode_usb_offer(SseDeserializer deserializer);
 
   @protected
   UsbPhoneInfo sse_decode_usb_phone_info(SseDeserializer deserializer);
@@ -837,6 +904,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_session_info_Sse(
+    RustStreamSink<SessionInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_telemetry_event_Sse(
     RustStreamSink<TelemetryEvent> self,
     SseSerializer serializer,
@@ -849,7 +922,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_usb_offer_Sse(
+    RustStreamSink<UsbOffer> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_adapter_info(AdapterInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_adb_bridge_state(
@@ -924,6 +1006,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_16(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bridge_error(BridgeError self, SseSerializer serializer);
 
   @protected
@@ -969,6 +1054,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_file_page(FilePage self, SseSerializer serializer);
 
   @protected
+  void sse_encode_held_pairing(HeldPairing self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_16(int self, SseSerializer serializer);
 
   @protected
@@ -985,6 +1073,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_adapter_info(
+    List<AdapterInfo> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_app_icon(List<AppIcon> self, SseSerializer serializer);
@@ -1043,6 +1137,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_saved_phone(
+    List<SavedPhone> self,
     SseSerializer serializer,
   );
 
@@ -1155,6 +1255,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_16(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
@@ -1168,9 +1271,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     OrientationEvent self,
     SseSerializer serializer,
   );
-
-  @protected
-  void sse_encode_pair_outcome(PairOutcome self, SseSerializer serializer);
 
   @protected
   void sse_encode_paired_info(PairedInfo self, SseSerializer serializer);
@@ -1215,7 +1315,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_route_kind(RouteKind self, SseSerializer serializer);
 
   @protected
+  void sse_encode_saved_phone(SavedPhone self, SseSerializer serializer);
+
+  @protected
   void sse_encode_screenshot(Screenshot self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_info(SessionInfo self, SseSerializer serializer);
 
   @protected
   void sse_encode_share_kind(ShareKind self, SseSerializer serializer);
@@ -1261,6 +1367,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usb_offer(UsbOffer self, SseSerializer serializer);
 
   @protected
   void sse_encode_usb_phone_info(UsbPhoneInfo self, SseSerializer serializer);
